@@ -67,7 +67,7 @@ def _project_commands(record, source, path, design, target, facts, max_events):
     """One pass over the verified command stream across all dispatches, sharing a single budget."""
     from merlin.compiler.lower.checks import check_schedules
     from merlin.compiler.target.common.loops.scf_commands import read_schedules
-    from merlin.compiler.target.systolic.dense.products import resolve, routine
+    from merlin.compiler.target.systolic.dense.products import routine
     from merlin.compiler.target.systolic.dense.weight_staging import geometry
     from merlin.oot.repository.command_level import verify_products
     from merlin.tools.cca import counted, profitability
@@ -100,7 +100,7 @@ def _project_commands(record, source, path, design, target, facts, max_events):
         if schedule.window or schedule.offset is not None or "contract" in row or "elementwise" in row:
             row["command_coverage"] = "logical_dispatch_only"
             continue
-        projection = counted._project(schedule, resolve(design), max_events, bank_rows=layout[1] if layout else None)
+        projection = counted._project(schedule, design, max_events, bank_rows=layout[1] if layout else None)
         max_events -= sum(projection["commands"].values())
         row.update(commands=projection, costs=profitability.issue_costs(schedule, design, binding))
 

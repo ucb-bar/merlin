@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_convolution_output_groups.py
 """Every live M/N tile has a private row window until complete readout."""
 
 from dataclasses import replace
@@ -47,8 +46,8 @@ def test_unknown_or_overflowing_extent_and_expansion_bound_refuse(pixels, maximu
         plan_convolution_output_group(panel, pixels, max_row_blocks=maximum)
 
 
-# Fig. 11 layouts: 3x3 SAME int8 convolutions (batch, height, CI, CO), height == width.
-FIG11 = [(4, 28, 128, 128), (2, 28, 128, 128), (4, 29, 128, 128), (4, 28, 128, 129)]
+# Wide-row layouts: 3x3 SAME int8 convolutions (batch, height, CI, CO), height == width.
+WIDE_ROW_LAYOUTS = [(4, 28, 128, 128), (2, 28, 128, 128), (4, 29, 128, 128), (4, 28, 128, 129)]
 
 
 def rolling(shape, cout, *, primitive=4, operand_rows=1024, accumulator_rows=128, max_output_rows=1, bias=False):
@@ -107,7 +106,7 @@ def rolling(shape, cout, *, primitive=4, operand_rows=1024, accumulator_rows=128
     return schedule, rhs, rows, readout, array
 
 
-@pytest.mark.parametrize("batch,height,ci,co", FIG11)
+@pytest.mark.parametrize("batch,height,ci,co", WIDE_ROW_LAYOUTS)
 @pytest.mark.parametrize("output_rows", [1, 4])
 def test_group_planner_declines_when_live_columns_exceed_free_accumulator_rows(batch, height, ci, co, output_rows):
     from merlin.compiler.target.systolic.convolution.output_groups import (

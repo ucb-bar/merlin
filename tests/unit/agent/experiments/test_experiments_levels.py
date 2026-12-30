@@ -22,7 +22,6 @@ def test_levels_are_discovered_and_nested():
         if level.parent is not None:
             assert set(level_tools(level.parent)) < set(level_tools(number))
     assert level_tools(1) == ()
-    assert "remapped" in LEVELS[2].note.lower()
 
 
 def test_every_level_names_only_known_tools():

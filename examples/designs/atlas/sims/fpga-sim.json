@@ -2,7 +2,7 @@
   "schema": "merlin.oot.sims",
   "target": "atlas",
   "fidelity": "fpga-sim",
-  "about": "Atlas FireSim experiments include an older untethered recipe and the shared Penguin26 TL100 image.",
+  "about": "Atlas on FireSim: the Penguin26 configuration with its bring-up host first, then the EE290SimConfigFast SoC, which has no image.",
   "options": [
     {
       "name": "firesim-atlas-tl100",
@@ -11,7 +11,7 @@
       "sources": [
         {
           "name": "bringup-chipyard",
-          "repo": "git@github.com:ucb-ee194-tapeout/bringup-chipyard.git",
+          "repo": "https://github.com/ucb-ee194-tapeout/bringup-chipyard.git",
           "commit": "245f2a9d203be685176cc01e26e28029c5593202"
         },
         {
@@ -24,7 +24,7 @@
         "target_config": "FireSimTetheredPenguin26TL100Config",
         "platform_config": "FRFCFS16GBQuadRank_BaseF2Config",
         "deploy_quintuplet": "f2-firesim-FireSim-FireSimTetheredPenguin26TL100Config-FRFCFS16GBQuadRank_BaseF2Config",
-        "afi": "afi-03d2a4e63ba6b6357",
+        "afi": {"env": "MERLIN_EXT_ATLAS_TL100_AFI"},
         "instance_type": "f2.6xlarge",
         "guest_chip_mhz": 500,
         "serial_tl_mhz": 100,
@@ -57,7 +57,7 @@
       },
       "binaries": {},
       "run": {
-        "wrapper": "fpga-run-atlas-tl100",
+        "wrapper": {"env": "MERLIN_EXT_ATLAS_TL100_WRAPPER"},
         "region": "us-east-1",
         "batch": 1,
         "max_cycles": 2000000000,
@@ -66,24 +66,24 @@
       },
       "remote": {
         "hw_config": "penguin26_rpmu_tethered_tl100_frfcfs_f2",
-        "agfi": "agfi-01801609946571cda",
+        "agfi": {"env": "MERLIN_EXT_ATLAS_TL100_AGFI"},
         "host_mhz": 30.0
       }
     },
     {
       "name": "firesim-atlas",
       "driver": "firesim",
-      "about": "FireSim on the host's single AWS F2 slot, through the fpga-run-elf wrapper, which owns launch and teardown. The target is bringup-chipyard's EE290SimConfigFast (EE290SimConfig without the Tacit trace path, which has no FireSim bridge) with FireSim's default bridges and tweaks.",
-      "unavailable": "no Atlas AGFI exists yet: the F2 bitstream for the recipe in this option's build has not been built, and fpga-run-elf runs only the Gemmini image (see sims/README.md)",
+      "about": "FireSim on an AWS F2 FPGA, through the host's launch command, which owns launch and teardown. The target is bringup-chipyard's EE290SimConfigFast (EE290SimConfig without the Tacit trace path, which has no FireSim bridge) with FireSim's default bridges and tweaks.",
+      "unavailable": "no FPGA image has been built for the recipe in this option's build (see sims/README.md)",
       "sources": [
         {
           "name": "bringup-chipyard",
-          "repo": "git@github.com:ucb-ee194-tapeout/bringup-chipyard.git",
+          "repo": "https://github.com/ucb-ee194-tapeout/bringup-chipyard.git",
           "commit": "245f2a9d203be685176cc01e26e28029c5593202"
         },
         {
           "name": "atlas-npu",
-          "repo": "git@github.com:ucb-bar/atlas-npu.git",
+          "repo": "https://github.com/ucb-bar/atlas-npu.git",
           "commit": "eee27e2113e832ea9678500b1f33fb89fc29d569",
           "env": "MERLIN_EXT_ATLAS_CHIPYARD",
           "path": "generators/atlas-npu"
@@ -107,9 +107,8 @@
       },
       "binaries": {},
       "run": {
-        "wrapper": "fpga-run-elf",
         "region": "us-west-2",
-        "results": "s3://mb-artifacts-366258938248-usw2/firesim-runs/",
+        "results": {"env": "MERLIN_EXT_FIRESIM_RESULTS"},
         "batch": 3,
         "max_cycles": 2000000000
       },

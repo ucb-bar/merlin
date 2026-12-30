@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_panel_tile_loads.py
 """Final wide commands are expanded through every real panel epoch band."""
 
 from dataclasses import replace

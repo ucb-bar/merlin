@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_panel_readout.py
 """Readout batches retain source cover and finite-queue numerical execution."""
 
 from dataclasses import replace

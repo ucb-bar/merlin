@@ -11,12 +11,12 @@ from merlin.tools.cca import counted, feedback
 
 def test_replay_pinned_dense_offer_and_refuse_swapped_grade(tmp_path):
     if not (root := os.getenv("MERLIN_CCA_DENSE_PAIR")) or not (facts := os.getenv("MERLIN_GEMMINI_FACTS")):
-        pytest.skip("set MERLIN_CCA_DENSE_PAIR and MERLIN_GEMMINI_FACTS for the Figure 10 replay")
+        pytest.skip("set MERLIN_CCA_DENSE_PAIR and MERLIN_GEMMINI_FACTS for the single-shape replay")
     root = Path(root)
     target = Path(__file__).resolve().parents[4] / "examples/designs/gemmini/spec"
     before, after = (root / arm / "grade/candidate/000" for arm in ("wide", "retain"))
     plan = counted.inspect(commands=before / "compile/ir/2-commands.mlir", target=target, facts=facts,
-                           entry="gemmini_device_0", expert_catalog=root / "catalog.json", expert_id="paper")
+                           entry="gemmini_device_0", expert_catalog=root / "catalog.json", expert_id="reference")
     assert [s["extent"] for s in plan["schedule"]["product_order"]["outer_to_inner"]] == [32,128,4]
     assert plan["expert"]["plan_minus_expert"]["lhs"]["footprint_bytes"] == 31 * 32768
     assert plan["schedule"]["first_compute"]["known_bytes"] == 160 * 1024

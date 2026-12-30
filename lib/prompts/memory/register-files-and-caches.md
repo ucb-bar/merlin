@@ -4,7 +4,7 @@ title: Register files and caches
 requires: []
 any: ["register_file", "cache"]
 facts: ["Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.memories[].banks", "Machine.units[].lanes", "Machine.latencies[]", "Machine.hierarchy.levels[].extent"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json"]
+sources: []
 ---
 
 # Register files and caches

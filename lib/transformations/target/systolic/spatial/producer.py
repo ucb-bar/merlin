@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/spatial/producer.py
 """Compact pure-convolution halo stripes feeding exact spatial maximum.
 
 Only one halo rectangle and one channel tile are retained in private raw
@@ -17,8 +16,6 @@ from merlin.compiler.schedule.blocks import SpatialMaxReadout
 from merlin.compiler.target.systolic.convolution.windows import CountedConvolutionPlan, emit_convolution_tile
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
 from merlin.compiler.target.systolic.spatial.readouts import SpatialReadoutChain, prove_spatial_readout
-
-# ---- spatial_producer --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

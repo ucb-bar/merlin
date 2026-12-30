@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_retained_reduction.py
 """Full-K immutable operands, ordered accumulator commits and explicit drains."""
 
 from dataclasses import replace

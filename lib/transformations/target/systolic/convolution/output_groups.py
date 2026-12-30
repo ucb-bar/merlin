@@ -1,5 +1,4 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/output_groups.py
-"""Bound live spatial/output-channel tiles around a complete resident RHS panel."""
+"""Choose how many output rows and channels of a convolution to compute at once while its whole weight panel stays loaded."""
 
 from __future__ import annotations
 
@@ -312,7 +311,6 @@ def emit_rolling_convolution_output_group(
     ready_readout=False,
     readout_transfer_law=None,
     defer_consumer=False,
-    pending_input=None,
 ):
     """K,N,M original products with one fresh RHS then checked array stays.
 
@@ -511,12 +509,6 @@ def emit_rolling_convolution_output_group(
                 for transfer in transfers
             )
         )
-    if pending_input is not None:
-        from merlin.compiler.target.systolic.convolution.input_residency import PendingConvolutionInput
-
-        if type(pending_input) is not PendingConvolutionInput:
-            raise ValueError("first-use input requires its original typed pending owner")
-        pending_input.start(schedule, group, input_rows, origins, row_counts, builder, issue, columns=len(output_tiles))
     if p.bias:
         for row in outputs:
             for out in row:
@@ -532,14 +524,15 @@ def emit_rolling_convolution_output_group(
     fragment_count = sum(map(len, coordinates))
     total = kh * kw * chunks * len(output_tiles) * fragment_count
 
-    def panel(ky, kx, c, depth, after_run=None):
+    def panel(ky, kx, channel_index, depth, after_run=None):
+        c = builder.op("mul", channel_index, p.channel_tile)
         reduction = builder.op("add", builder.op("mul", builder.op("add", builder.op("mul", ky, kw), kx), ci), c)
         first = builder.op("and", builder.cmp("eq", ky, 0), builder.cmp("eq", kx, 0), "i1")
         first = builder.op("and", first, builder.cmp("eq", c, 0), "i1")
         chunk = builder.op(
             "add",
             builder.op("mul", builder.op("add", builder.op("mul", ky, kw), kx), chunks),
-            builder.op("udiv", c, p.channel_tile),
+            channel_index,
         )
         if ready_readout:
             # This is the actual original last-K producer, not an
@@ -561,8 +554,6 @@ def emit_rolling_convolution_output_group(
                         if fragments
                         else original_out
                     )
-                    if pending_input is not None and f == 0:
-                        pending_input.before_reader(builder, issue, ky, kx, c, m, n=n)
                     issue(
                         "load_weight",
                         dict(
@@ -623,9 +614,9 @@ def emit_rolling_convolution_output_group(
         def column(kx):
             whole, tail = divmod(ci, p.channel_tile)
             if whole:
-                builder.loop(0, whole, 1, lambda i: panel(ky, kx, builder.op("mul", i, p.channel_tile), p.channel_tile))
+                builder.loop(0, whole, 1, lambda i: panel(ky, kx, i, p.channel_tile))
             if tail:
-                panel(ky, kx, whole * p.channel_tile, tail)
+                panel(ky, kx, whole, tail)
 
         builder.loop(0, kw, 1, column)
 
@@ -642,10 +633,10 @@ def emit_rolling_convolution_output_group(
                     channel,
                     full_stop,
                     1,
-                    lambda i: panel(ky, kx, builder.op("mul", i, p.channel_tile), p.channel_tile, after_run),
+                    lambda i: panel(ky, kx, i, p.channel_tile, after_run),
                 )
             if end - tap * chunks > ci // p.channel_tile:
-                panel(ky, kx, (ci // p.channel_tile) * p.channel_tile, ci % p.channel_tile, after_run)
+                panel(ky, kx, ci // p.channel_tile, ci % p.channel_tile, after_run)
             first = end
 
     def finish():
@@ -654,10 +645,7 @@ def emit_rolling_convolution_output_group(
                 for out in row:
                     issue("store", out)
         completion_fields = dict(rows=sum(row_counts), output_row=output_row)
-        if pending_input is None:
-            complete("spatial_group_last_use", completion_fields)
-        else:
-            pending_input.finish(complete, completion_fields)
+        complete("spatial_group_last_use", completion_fields)
         if before != (
             schedule.identity,
             asdict(group),

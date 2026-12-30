@@ -37,7 +37,7 @@ def target():
     return load_target(MX / "spec", _facts())
 
 
-def _pair(target, *, reload=False, fence=True, dst=128, half=0, seed=False, b_end=256, max_events=200):
+def _pair(target, *, reload=False, fence=True, dst=128, half=0, seed=False, b_end=256, max_events=200, late=False):
     """Issue two 32x32 products using four A and four B tiles. Reuse B in the second."""
     code, data = bytearray(), bytearray()
 
@@ -59,9 +59,12 @@ def _pair(target, *, reload=False, fence=True, dst=128, half=0, seed=False, b_en
         issue(8, int(acc), c << 32 | 0x238)
         wait()
 
-    issue(0, 0x1c004, 1 << 48)
+    if not late:
+        issue(0, 0x1c004, 1 << 48)
     issue(27, 0x4000, 32)
     issue(27, 0x5000, 1 << 32 | 32)
+    if late:
+        issue(0, 0x1c004, 1 << 48)
     wait()
     issue(0, 0x100101, 32)
     for start in (0, 192):
@@ -224,3 +227,26 @@ def test_unknown_output_format_cannot_inherit_a_tiled_footprint(target):
     result = analyze_mx(lifted)
     assert result["coverage"] == "prefix_only" and not result["witnesses"]
     assert result["barriers"][0]["reason"] == "unsupported output encoding"
+
+
+def test_entry_state_is_a_condition_on_reuse(target):
+    from merlin.tools.cca.block_scaled import compare
+
+    early = analyze_mx(_pair(target, reload=True))
+    late = analyze_mx(_pair(target, late=True))
+    assert late["coverage"] == "conditional_on_reset"
+    assert early["coverage"] == "declared_path"
+    assert late["conditions"][0]["reads"][0]["producers"][0]["reset_layout"] == 0
+    assert late["witnesses"][0]["kind"] == "resident_requantization"
+    hints = []
+    compare({"block_scaled": early}, {"block_scaled": late}, hints)
+    assert not hints
+
+
+def test_graph_checks_reaching_scale_owner(target):
+    lifted = _pair(target)
+    reads = lifted["hardware_loops"][-1]["planes"]["reads"]
+    reads[0]["producers"][0]["step"] -= 1
+    graph = analyze_mx(lifted)
+    assert graph["coverage"] == "prefix_only" and not graph["witnesses"]
+    assert "scale producer disagrees" in graph["barriers"][0]["reason"]

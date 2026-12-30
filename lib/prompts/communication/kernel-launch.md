@@ -4,7 +4,7 @@ title: Kernel launch and self-hosted programs
 requires: []
 any: ["kernel_launch", "self_hosted", "simt"]
 facts: ["Design.software.programming.ingress", "Design.software.programming.completion", "Design.software.programming.retirement", "Design.software.address_spaces", "Machine.hierarchy.levels", "Machine.syncs[]", "Machine.units[].lanes"]
-sources: ["merlin-full-model@e7df771e8: src/merlin/targetgen/generate_prompt.py"]
+sources: []
 ---
 
 # Kernel launch and self-hosted programs

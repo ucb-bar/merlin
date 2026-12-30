@@ -20,3 +20,6 @@ m2m capture tests/fixtures/frontend/attention-workload --format int8 \
 ```
 
 The tests read them as stored; regenerating them changes their hashes and `bundle.json`.
+
+`attention-int8/recipe.json` differs from a fresh capture in one field, the `reviewed_by` note of its
+methodology variant, and in the recipe digest that `recipe.json` and `bundle.json` record for it.

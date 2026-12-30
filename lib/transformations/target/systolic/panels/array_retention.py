@@ -1,5 +1,4 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/array_retention.py
-"""Counted array-weight reuse with a conservative, source-bound proof projection.
+"""Keep the weights a matrix product already loaded into the compute array for its later tiles, and check that rewrite.
 
 Only a pure K,N,M descriptor/compute run is rewritten. The first M consume
 captures the RHS; later consumes keep it. The unchanged source/epoch verifier
@@ -30,8 +29,6 @@ from merlin.compiler.schedule.commands.primitives import _bound_vars, _loop_at, 
 from merlin.compiler.schedule.blocks import Compute, Preload
 from merlin.compiler.target.common.library_sources import admission_point
 from merlin.compiler.target.systolic.panels.pipeline import DRAIN, dense_retained_compute_nests
-
-# ---- dense_array_retention ---------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_source_catalog.py
 """Neutral source-bound catalog for exercising ordinary compilation.
 
 The byte-memory implementation below is a test execution model, not a target
@@ -6,16 +5,11 @@ backend, hardware capability, private reference compiler or timing model.
 """
 
 import hashlib
-import json
 import subprocess
-import time
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 
-from merlin.compiler.target.systolic.dense.source import DenseSourceUnavailable, schedule_source_dense
-from merlin.compiler.linalg.linalg_mlir import parse_mlir_file
 from merlin.compiler.schedule.commands.ir import InstrDef, InstructionSet, Operand, Ptr
-from merlin.compiler.target.systolic.planning import DenseResources
 
 
 def digest(path):
@@ -192,190 +186,6 @@ class Catalog:
         self.streaming, self.lose_continuation = streaming, lose_continuation
         self.results, self.commands = [], []
         self.manifest = None
-
-    def __call__(self, prepared, work):
-        from merlin.compiler.lower.model.toolchain import clang
-        from merlin.runtime.backends.spike import gcc_path
-
-        work = Path(work)
-        work.mkdir(parents=True)
-        source_digest = digest(prepared)
-        (work / "admitted-source.mlir").write_bytes(Path(prepared).read_bytes())
-        module = parse_mlir_file(prepared)
-        bindings, kernels, objects = [], [], []
-        for ordinal, op in enumerate(module.walk()):
-            if op.name != "linalg.generic":
-                continue
-            symbol = f"neutral_kernel_{len(kernels)}"
-            resources = (
-                DenseResources(1 << 20, 1 << 20, 1, 1, 2, partial_output_tiles=True, partial_output_blocks=True)
-                if self.streaming
-                else None
-            )
-            try:
-                result = schedule_source_dense(
-                    module,
-                    op,
-                    selected_contracts=self.selected,
-                    storage=self.storage,
-                    adapter=self.adapter,
-                    name=symbol,
-                    static_budget=80,
-                    external_buffers_disjoint=True,
-                    verification_timeout_ms=20_000,
-                    resources=resources,
-                )
-            except DenseSourceUnavailable:
-                continue
-            if result is None:
-                raise ValueError("neutral provider needs an explicit host fallback for unavailable tiling")
-            # Recover dimensions from the admitted current source, not a benchmark table.
-            m, k = op.inputs[0].type.get_shape()
-            _, n = op.inputs[1].type.get_shape()
-            problem = self.selected.dense.problem(m, k, n)
-            source = work / f"{symbol}.c"
-            source.write_text(
-                implementation(
-                    result,
-                    problem,
-                    self.storage,
-                    self.selected.dense.dtypes,
-                    symbol,
-                    lose_continuation=self.lose_continuation,
-                )
-            )
-            obj = work / f"{symbol}.o"
-            self.run(
-                [
-                    str(clang()),
-                    "--target=riscv64-unknown-elf",
-                    "-march=rv64gc",
-                    "-mabi=lp64d",
-                    "-mcmodel=medany",
-                    "-O2",
-                    "-ffreestanding",
-                    "-fno-builtin",
-                    "-c",
-                    str(source),
-                    "-o",
-                    str(obj),
-                ],
-                obj,
-            )
-            objects.append(obj)
-            tag = getattr(op.attributes.get("prov.region_id"), "data", "")
-            if not tag:
-                raise ValueError("source-bound catalog needs an explicit original region identity")
-            bindings.append(
-                dict(
-                    region=tag,
-                    symbol=symbol,
-                    source_operation_ordinal=ordinal,
-                    tensor_types=[str(v.type) for v in (*op.inputs, op.results[0])],
-                )
-            )
-            kernels.append(dict(symbol=symbol, dimensions=dict(batch=1, m=m, n=n, k=k), batched=False))
-            self.results.append((result, problem, source, symbol))
-        if not kernels:
-            raise ValueError("no supported source contractions for the neutral catalog")
-        obj = work / "catalog.o"
-        ld = gcc_path().with_name("riscv64-unknown-elf-ld")
-        self.run([str(ld), "-r", *[str(o) for o in objects], "-o", str(obj)], obj)
-        for result, *_ in self.results:
-            result.revalidate()
-        self.selected.revalidate()
-        if digest(prepared) != source_digest:
-            raise ValueError("prepared source changed during neutral catalog compilation")
-        self.manifest = work / "catalog.json"
-        self.manifest.write_text(
-            json.dumps(
-                dict(
-                    source_sha256=source_digest,
-                    coverage_complete=True,
-                    covered_contractions=len(bindings),
-                    matched_contractions=len(bindings),
-                    unique_kernels=len(kernels),
-                    bindings=bindings,
-                    kernels=kernels,
-                    abi=dict(
-                        argument_order=["lhs", "rhs", "out"],
-                        pointee_layout="dense_row_major",
-                        batch_call="whole_batch",
-                        dtypes=list(self.selected.dense.dtypes),
-                    ),
-                    compilation=dict(object_sha256=digest(obj)),
-                ),
-                indent=2,
-            )
-        )
-        (work / "provider-commands.json").write_text(json.dumps(self.commands, indent=2))
-        (work / "scheduling.json").write_text(
-            json.dumps(
-                [
-                    dict(
-                        source_stamp=asdict(r.source_stamp),
-                        source_passes=[asdict(step) for step in r.source_passes],
-                        realization=r.compiled.realization,
-                    )
-                    for r, *_ in self.results
-                ],
-                indent=2,
-            )
-        )
-        return self.manifest, obj
-
-    def fresh_writers(self, prepared, sidecar, work):
-        """Explicit test-qualified full-write/borrowed effects, not name inference."""
-        from merlin.compiler.lower.host.writers import FreshTensorWriterContract, rewrite_fresh_tensor_writers
-        from merlin.compiler.ir.certificates import ir_text
-
-        data = json.loads(Path(sidecar).read_text())
-        bindings = {row["region"]: row["symbol"] for row in json.loads(self.manifest.read_text())["bindings"]}
-        contracts = []
-        for row in data["routed"]:
-            original = row["symbol"]
-            kernel = bindings[row["source_region"]]
-            contracts.append(
-                FreshTensorWriterContract(
-                    original,
-                    2,
-                    (2,),
-                    "borrowed_" + kernel,
-                    64,
-                    declaration_abi="expanded_memref",
-                    wrapper_symbol=original + "_fresh",
-                    allow_initialized_writers=True,
-                )
-            )
-        module = parse_mlir_file(prepared)
-        report = rewrite_fresh_tensor_writers(module, contracts)
-        work = Path(work)
-        work.mkdir(parents=True, exist_ok=True)
-        result = work / "fresh-writers.mlir"
-        result.write_text(ir_text(module))
-        (work / "fresh-writers.json").write_text(json.dumps(report, indent=2))
-        return result
-
-    def run(self, argv, output):
-        started = time.perf_counter()
-        inputs = [
-            dict(path=str(path), sha256=digest(path))
-            for arg in argv[1:]
-            if (path := Path(arg)).suffix in (".c", ".o") and path != output and path.is_file()
-        ]
-        result = subprocess.run(argv, check=True, capture_output=True)
-        if any(digest(item["path"]) != item["sha256"] for item in inputs):
-            raise ValueError("neutral provider compiler inputs changed during compilation")
-        self.commands.append(
-            dict(
-                inputs=inputs,
-                argv=argv,
-                returncode=result.returncode,
-                output=str(output),
-                sha256=digest(output),
-                wall_seconds=time.perf_counter() - started,
-            )
-        )
 
 
 def qualify_native(provider, w0, w1, data, state, position, directory):

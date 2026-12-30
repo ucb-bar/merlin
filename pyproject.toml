@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=69"]
+# setuptools 77 is the first release that reads the license expression and license-files below.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,17 +8,58 @@ name = "merlin"
 version = "0.0.0"
 description = "Merlin compiler and development tools"
 readme = "README.md"
-license = { file = "LICENSE" }
+# LICENSE is the Apache License 2.0 followed by the LLVM exceptions.
+license = "Apache-2.0 WITH LLVM-exception"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "UC Berkeley Architecture Research (UCB-BAR)" }]
+keywords = ["compiler", "MLIR", "xDSL", "accelerator", "machine learning", "RISC-V", "code generation", "verification"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Compilers",
+]
 requires-python = ">=3.11"
 # xDSL 0.80.0 (2026-12-18): the first release whose implicit builders, and so its parser, are safe to use
 # from several threads at once. Merlin parses on the grader's worker threads and relies on this.
 # xDSL 0.74 dropped Python 3.10, hence requires-python >= 3.11.
 dependencies = ["xdsl==0.80.0", "numpy>=1.26", "pyyaml>=6"]
 
+# Each extra installs what one optional part of Merlin imports.
 [project.optional-dependencies]
+# Type and style checks of design files (`merlin design lint --python`).
 spec = ["mypy>=1.15", "ruff>=0.11"]
+# Reference results in reduced floating-point formats such as BF16.
 float-reference = ["ml-dtypes>=0.5"]
+# The test suite. z3 also backs the solver checks of the transformation library.
 test = ["pytest>=8", "z3-solver"]
+# Capturing PyTorch models and generating tests from them (`merlin.testgen`, for example
+# `merlin design module-tests` and `merlin design support`). These parts also import `m2m`, the model2MLIR
+# frontend, which is installed from its submodule and not from PyPI:
+#   git submodule update --init third_party/model2MLIR
+#   pip install -e third_party/model2MLIR
+# That install selects the PyTorch release the frontend supports, so no version is fixed here.
+frontend = ["torch", "safetensors"]
+# TorchAO quantizers built from a design (`merlin.compiler.quantization`, `merlin design quant-search`).
+# Use it together with `frontend`; `pip install -e 'third_party/model2MLIR[quant]'` selects the TorchAO release.
+quantization = ["torch", "torchao"]
+# `merlin agent activity --plot`.
+plots = ["matplotlib"]
+# Finished runs compress their logs with zstd, and with gzip when it is missing. Python 3.14 has zstd built in.
+zstd = ["zstandard; python_version < '3.14'"]
+# Two optional imports have no extra: `mxq`, the MXQuant reference, is loaded from a pinned checkout or archive,
+# and the Codex Python SDK is needed only by the `sdk` agent runner, which says how to install it.
+
+[project.urls]
+Repository = "https://github.com/ucb-bar/merlin"
+Documentation = "https://github.com/ucb-bar/merlin/tree/main/docs"
 
 [project.scripts]
 merlin = "merlin.cli:main"
@@ -34,7 +76,11 @@ testpaths = ["tests"]
 [tool.setuptools.package-data]
 "merlin.runtime" = ["memref_copy.c", "rv64_libc.c", "rv64_session.ld"]
 "merlin.compiler.discovery" = ["proofs/*.lean", "proofs/*.smt2"]
+# Lean proofs that sit beside the Python they are about, and the files `python -m merlin.verification.proofs` builds from.
+"merlin.compiler.schedule.commands" = ["*.lean"]
+"merlin.compiler.target" = ["**/*.lean"]
+"merlin.verification" = ["*.lean"]
+"merlin.verification.proofs" = ["*.lean", "lean-toolchain", "theorems.json"]
 "merlin.agent.prompts" = ["**/*.md"]
 "merlin.agent.experiments" = ["defaults/*.yaml"]
 "merlin._optimization_prompts" = ["**/*.md", "**/*.json"]
-"merlin.oot.engines" = ["pins/*.json"]

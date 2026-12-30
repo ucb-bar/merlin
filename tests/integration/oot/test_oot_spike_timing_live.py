@@ -29,7 +29,7 @@ def _available() -> bool:
     return (tools.bin / "riscv64-unknown-elf-objdump").is_file()
 
 
-pytestmark = pytest.mark.skipif(not _available(), reason="no toolchain or spike-timing build")
+pytestmark = pytest.mark.skipif(not _available(), reason="needs the RISC-V toolchain (set MERLIN_EXT_CHIPYARD) and the spike-timing build (set MERLIN_EXT_SPIKE_TIMING)")
 
 
 def _compiler(root: Path, cheat: str | None = None) -> Path:

@@ -30,7 +30,7 @@ repository declares                     schema                       Merlin
 For a separate global pass order and fusion policy, use ``global-opt/pipeline.json``
 and ``global-opt/fusion/policy.json`` in place of the combined plan.
 
-Who decides what follows ``docs/lowering.md``: anything that decides what the program
+Who decides what follows ``docs/05-lower-a-program/README.md``: anything that decides what the program
 computes (numerics, legality, normalization) is fixed by model2MLIR and Merlin; the
 repository chooses among exact alternatives (plan), implements its own passes, and
 states its costs (knobs). A plan cannot make an illegal region legal; a scheme cannot
@@ -354,23 +354,23 @@ def staged_pass_names(hooks: Hooks, through: str | None = None) -> list[str]:
 
 
 def _plan(hooks: Hooks) -> None:
-    legacy = (hooks.root / PLAN).exists()
+    combined = (hooks.root / PLAN).exists()
     split = any((hooks.root / name).exists() for name in (GLOBAL_PIPELINE, PLACEMENT_POLICY))
     if hooks.manifest.input not in PLACED_INPUTS:
-        if legacy or split:
+        if combined or split:
             hooks.warnings.append(("plan", f"shared passes and placement are unused for {hooks.manifest.input}"))
         return
-    if legacy and split:
+    if combined and split:
         hooks.problems.append(("plan", f"found both {PLAN} and the split pipeline and placement policy"))
         return
-    if not (legacy or split):
+    if not (combined or split):
         hooks.problems.append(("plan", f"{PLAN} is missing: provide a combined plan or a split pipeline and policy"))
         return
     from merlin.compiler.pipeline import PlanError, load_plan
     from merlin.compiler.placement import PlacementError, _validate
 
-    source = PLAN if legacy else f"{GLOBAL_PIPELINE} and {PLACEMENT_POLICY}"
-    if legacy:
+    source = PLAN if combined else f"{GLOBAL_PIPELINE} and {PLACEMENT_POLICY}"
+    if combined:
         raw = _read(hooks.root / PLAN, hooks, "plan")
     else:
         pipeline = _plan_part(hooks, GLOBAL_PIPELINE, GLOBAL_PIPELINE_SCHEMA, "passes")
@@ -584,7 +584,8 @@ def _family_admission(family: str, design: Any) -> str | None:
 
 def check_families(manifest: Manifest, design: Path | None) -> tuple[list[str], list[str]]:
     """(errors, warnings) for the manifest's ``families`` against the library and, given one, the design."""
-    if not manifest.families:
+    mappings = getattr(manifest, "elementwise_mappings", ())
+    if not manifest.families and not mappings:
         return [], []
     known = family_requirements()
     errors = [f"family {f!r} is not a library family ({', '.join(sorted(known))})"
@@ -597,6 +598,11 @@ def check_families(manifest: Manifest, design: Path | None) -> tuple[list[str], 
     from merlin.contracts.hardware.traits import derive
 
     spec = load_design(design)
+    unknown = set(mappings) - spec.software.get("elementwise_mappings", {}).keys()
+    if unknown:
+        errors.append(f"unknown elementwise_mappings for {spec.name}: {', '.join(sorted(unknown))}")
+    if not manifest.families:
+        return errors, []
     traits = derive(spec)
     for family in manifest.families:
         missing = sorted(set(known[family]) - traits.present)
@@ -737,11 +743,11 @@ def refused_forms(manifest: Manifest, rows) -> list[dict[str, Any]]:
 
 
 def _accepts_dispatch(manifest: Manifest, row: dict) -> bool:
-    from merlin.oot.repository.forms import accepts_form
+    from merlin.oot.repository.forms import accepts_form, accepts_mapping
 
     body = row.get("body")
     return accepts_form(manifest.accepts, row["form"]) and (
-        row["form"] != "dispatch_tile" or row["mapping"] in manifest.tile_mappings
+        accepts_mapping(manifest, row["form"], row.get("mapping"))
     ) and ("schedule" not in row or row["schedule"] in manifest.dispatch_schedules) and (
         body == "outlined" if manifest.outlined_dispatches else
         body is None or (body == "structured" and manifest.structured_dispatches)

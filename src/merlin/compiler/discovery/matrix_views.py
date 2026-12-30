@@ -1,8 +1,7 @@
 """Prove that static matrix views read the same values by tracing their coordinates.
 
-Based on the repeated RHS analysis in merlin-full-model@e7df771e8,
-src/merlin/transforms/shared_rhs_views.py. This version also traces pure
-elementwise maps over the repeat, including quantization with shared scales.
+The trace also follows pure elementwise maps over a repeated operand,
+including quantization with shared scales.
 """
 
 import math

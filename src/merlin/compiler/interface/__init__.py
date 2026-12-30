@@ -141,18 +141,11 @@ def _check_dispatch(op: Any, units: set[str]) -> dict[str, Any]:
         return _check_structured(op, unit, block)
     if schedule := op.attributes.get("schedule"):
         if (schedule.data != "direct_convolution" or len(op.operands) not in (2, 3) or len(op.results) != 1
-                or tuple(map(op_name, inner)) not in ((CONV2D, COMMIT, YIELD), (MATMUL, COMMIT, YIELD))
+                or tuple(map(op_name, inner)) != (CONV2D, COMMIT, YIELD)
                 or tuple(inner[0].operands) != tuple(block.args)
                 or tuple(inner[1].operands) != tuple(inner[0].results)
                 or tuple(inner[-1].operands) != tuple(inner[1].results)):
             raise InterfaceError("direct convolution requires one convolution, commit and yield")
-        if op_name(inner[0]) == MATMUL:
-            # Saved interface programs used a schedule attribute on the flattened dot.
-            from merlin.compiler.discovery.convolution_window import match
-
-            if (len(op.operands) != 2 or "epilogue" not in inner[1].attributes
-                    or _strings(inner[1].attributes["epilogue"]) or match(*op.operands, op.results[0]) is None):
-                raise InterfaceError("legacy direct convolution has no verified window")
     defined = {id(a) for a in block.args}
     contractions = 0
     convolution = None

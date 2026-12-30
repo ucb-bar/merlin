@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/tile_transfers.py
 """Explicit convolution issue, retention and readout premises."""
 
 from __future__ import annotations
@@ -7,6 +6,7 @@ import hashlib
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
+from merlin.compiler.target.common.movement.windows import emit_window_spans
 from merlin.compiler.target.common.transfers import TransferBounds
 from merlin.compiler.target.systolic.convolution.input_rows import (
     ConvolutionGatherRuns,
@@ -498,13 +498,15 @@ del _definition
 # Emit original counted convolution tiles through checked transfer callbacks.
 
 
-def emit_counted_convolution(plan: CountedConvolutionPlan, builder, lower, *, synchronous_completion: bool):
+def emit_counted_convolution(plan: CountedConvolutionPlan, builder, lower, *, synchronous_completion: bool,
+                             strided_spans=False):
     """Emit the checked counted plan through actual target operation callbacks.
 
     ``builder`` supplies integer op/cmp, loop and branch, retaining counted loops
     in an IR implementation. ``lower(kind, fields)`` implements each effect and
     its synchronous completion. Interior rows use one affine input DMA; boundary
-    tiles use checked one-row transfers or explicit zero-source transfers. No
+    tiles use single rows unless the lowerer accepts dynamic multi-row loads
+    at the window pitch and multi-row zero fills (``strided_spans=True``). No
     input payload is copied or read by this shared host control emitter.
     """
     from merlin.compiler.target.systolic.convolution.windows import CountedConvolutionPlan
@@ -513,6 +515,8 @@ def emit_counted_convolution(plan: CountedConvolutionPlan, builder, lower, *, sy
         raise ValueError("counted convolution requires an explicit synchronous target realization")
     plan.__post_init__()
     identity = plan.identity
+    if type(strided_spans) is not bool or (strided_spans and not callable(getattr(builder, "select", None))):
+        raise ValueError("strided spans require an explicit choice and a select builder")
     if any(not callable(getattr(builder, n, None)) for n in ("op", "cmp", "loop", "branch")) or not callable(lower):
         raise ValueError("counted convolution needs an index/control builder and target callback")
     window = plan.window
@@ -545,6 +549,7 @@ def emit_counted_convolution(plan: CountedConvolutionPlan, builder, lower, *, sy
                         columns=columns,
                         accumulator_row=plan.accumulator_row,
                         synchronous_completion=True,
+                        strided_spans=strided_spans,
                     )
 
                 split(plan.output_channels, plan.column_tile, n_body)
@@ -577,6 +582,7 @@ def emit_convolution_tile(
     synchronous_completion,
     gather_runs=None,
     input_rows=None,
+    strided_spans=False,
 ):
     """Emit one original convolution rectangle into caller-assigned private rows.
 
@@ -589,6 +595,10 @@ def emit_convolution_tile(
 
     if type(plan) is not CountedConvolutionPlan or synchronous_completion is not True:
         raise ValueError("convolution tile requires an exact plan and synchronous realization")
+    if type(strided_spans) is not bool or (strided_spans and (
+        not callable(getattr(builder, "select", None)) or gather_runs is not None or input_rows is not None
+    )):
+        raise ValueError("strided spans require a select builder and exclusive input ownership")
     return _emit_convolution_tile_effects(
         plan,
         builder,
@@ -600,6 +610,7 @@ def emit_convolution_tile(
         accumulator_row=accumulator_row,
         gather_runs=gather_runs,
         input_rows=input_rows,
+        strided_spans=strided_spans,
     )
 
 
@@ -616,6 +627,7 @@ def _emit_convolution_tile_effects(
     output_tiles=None,
     gather_runs=None,
     input_rows=None,
+    strided_spans=False,
 ):
     """Canonical source partition; completion is owned by the public wrapper."""
     plan.__post_init__()
@@ -696,6 +708,10 @@ def _emit_convolution_tile_effects(
                     transfer(run["first_element"], run["row_stride_elements"], plan.lhs_row, rows, False)
 
                 def boundary():
+                    if strided_spans:
+                        emit_window_spans(window, builder, transfer, start=output_row, rows=rows,
+                                          tap=(ky, kx), channel=channel, base=plan.lhs_row)
+                        return
                     def one(index):
                         item = window.emit_row_run(builder, op("add", output_row, index), 1, ky, kx, channel, depth)
                         local = op("add", plan.lhs_row, index)

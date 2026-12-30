@@ -488,24 +488,3 @@ def test_the_unused_tools_treatment_lists_granted_tools_not_called(tmp_path):
     (tmp_path / "run.json").write_text(json.dumps(raw))
     with raises(ConfigError, contains="feedback diagnosis and library need oot.design_input"):
         load_config(tmp_path / "run.json")
-
-
-def test_cli_install_beside_checkout_keeps_other_task_inputs_hidden(tmp_path, monkeypatch):
-    from merlin.agent import architect
-
-    task = tmp_path / "tasks" / "development"
-    root = task / "checkout"
-    install = task / "tools" / "cli"
-    for path in (tmp_path / "repos", root, install, install.parent / "archives", task / "other"):
-        path.mkdir(parents=True)
-    binary = install / "codex"
-    binary.touch()
-    monkeypatch.setattr(architect, "repo_root", lambda: root)
-    monkeypatch.setattr(architect.shutil, "which", lambda name: str(binary))
-    config = dataclasses.replace(load_config(EXAMPLE, run_dir=root / "run"),
-                                 compiler_profile="dispatch", native_target="test")
-    hidden = architect.hidden_paths(config)
-    assert all(path not in binary.parents for path in hidden)
-    assert install.parent / "archives" in hidden
-    assert task / "other" in hidden
-    assert install in architect.hidden_paths(config, [install])

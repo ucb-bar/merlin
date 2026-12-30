@@ -671,7 +671,7 @@ the rewrites before running end-to-end compilation.
 
 The OOT driver reads [its target dialect pipeline](dialect/transforms/pipeline.json). Merlin reads
 [heuristic knobs](global-opt/heuristics/knobs.json) and [quantization schemes](global-opt/quantization/schemes.json).{fusion}
-See `docs/oot-repository-format.md` in the Merlin checkout for the integration contract.
+See `docs/07-out-of-tree-compilers/README.md` in the Merlin checkout for the integration contract.
 
 ## Build and compile
 

@@ -5,7 +5,7 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.testgen import generate_matmul
-from merlin.testgen.capsule_proofs import write_program_evidence
+from merlin.testgen.capsules.proofs import write_program_evidence
 
 
 def test_program_proofs_are_bound_to_source_and_preserve_existing_output(tmp_path):

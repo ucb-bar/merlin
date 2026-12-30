@@ -1,5 +1,6 @@
-# Migrated from merlin@ea7e4ba2b: src/merlin/compiler/build/materialization.py
-"""Conservative identities for provider-owned, invocation-local materialization.
+"""Give a kernel request a stable key, so a compiler can reuse what it already built for an equal request.
+
+Compiler repositories that build on Merlin import this module; nothing inside this tree does.
 
 This module does not copy, relabel, or authenticate compiled artifacts. A target
 provider must replay its publication checks and explicitly support rebinding

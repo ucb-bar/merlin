@@ -7,7 +7,7 @@ everything target-specific: binaries, arguments, memory map, platform identifier
 ``verilator``        a chipyard RTL test harness binary (Verilator or any simulator with the same plusargs)
 ``gsim``             a gsim-emitted emulator, checked against its build receipt
 ``annotated-spike``  Spike with a timing model that estimates the timed window's cycles
-``firesim``          FireSim through the host's ``fpga-run-elf`` wrapper (final tiers only)
+``firesim``          FireSim through a wrapper command you provide (final tiers only)
 """
 
 # isort: off

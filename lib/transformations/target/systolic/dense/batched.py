@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/dense/batched.py
 """Independent matrix products over explicit shared batch/plane views.
 
 Batch axes describe logical products, not physical accelerator dimensions.
@@ -10,8 +9,6 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
 from math import prod
-
-# ---- batched_dense -----------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

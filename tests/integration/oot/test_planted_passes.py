@@ -15,7 +15,7 @@ from merlin.oot.grading import run as execution
 from merlin.oot.repository import hooks, scaffold
 from tests.integration.oot.test_pass_checks_live import DESIGN, _ready
 
-pytestmark = pytest.mark.skipif(not _ready(), reason="no toolchain or spike")
+pytestmark = pytest.mark.skipif(not _ready(), reason="needs the RISC-V toolchain and Spike of a Chipyard checkout (set MERLIN_EXT_CHIPYARD)")
 
 EDIT = "import re\n\n\ndef run(text):\n    lines = text.splitlines()\n    at = lambda name: next(i for i, l in enumerate(lines) if name in l)\n    {}\n    return '\\n'.join(lines) + '\\n'\n"
 COMMANDS = """from dataclasses import replace

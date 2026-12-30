@@ -60,8 +60,8 @@ def parse_native_dma(text):
     for op in tuple(module.walk()):
         if ir.op_name(op) != "memref.load":
             continue
-        # Native MemRef emits an explicit false invariant property. The
-        # pinned xDSL predates that property; preserve ordinary load semantics.
+        # Native MemRef emits an explicit false invariant property, which the
+        # pinned xDSL does not model; preserve ordinary load semantics.
         properties = {name: value for name, value in op.properties.items() if name != "invariant"}
         invariant = op.properties.get("invariant")
         if invariant is not None and invariant != builtin.IntegerAttr.from_bool(False):

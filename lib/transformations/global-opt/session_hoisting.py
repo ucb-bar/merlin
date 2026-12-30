@@ -1,6 +1,5 @@
 """Move pure preparation of invariant inputs out of a repeated session step.
 
-Adapted from Merlin 5aea0193e, src/merlin/semantic_compiler/session_hoisting.py.
 The caller supplies the session's invariant input identities and selects this
 transform before physical layout or target placement.
 """

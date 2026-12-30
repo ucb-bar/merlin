@@ -29,7 +29,7 @@ def _tools():
 
 
 TOOLS = _tools()
-needs_spike = pytest.mark.skipif(TOOLS is None or not (TOOLS.bin / "spike").is_file(), reason="no spike/toolchain")
+needs_spike = pytest.mark.skipif(TOOLS is None or not (TOOLS.bin / "spike").is_file(), reason="needs the RISC-V toolchain and Spike of a Chipyard checkout (set MERLIN_EXT_CHIPYARD)")
 
 
 def _has_simulator() -> bool:
@@ -58,7 +58,7 @@ def test_an_unchanged_compiler_is_not_run_again(tmp_path, monkeypatch):
     repo = _compiler(tmp_path / "r")
     first = execution.run(repo, engine="spike", count=3, seed=5, out=tmp_path / "one")
     if not (first.engine_build or {}).get("pinned"):
-        pytest.skip("spike on this host is not its pinned build: outcomes are not reused")
+        pytest.skip("the installed Spike is not the build examples/designs/gemmini/sims/functional.json declares, so outcomes are not reused")
     second = execution.run(repo, engine="spike", count=3, seed=5, out=tmp_path / "two")
     assert not any(r.reused for r in first.results) and all(r.reused for r in second.results)
     assert [(r.passed, r.cycles) for r in second.results] == [(r.passed, r.cycles) for r in first.results]
@@ -108,7 +108,7 @@ def test_the_cli_compares_with_a_baseline(tmp_path, capsys, monkeypatch):
     assert (tmp_path / "out" / "baseline").is_dir() and (tmp_path / "out" / "candidate").is_dir()
 
 
-@pytest.mark.skipif(not _has_simulator(), reason="no Verilator simulator for gemmini")
+@pytest.mark.skipif(not _has_simulator(), reason="needs the Verilator simulator of the Gemmini design (examples/designs/gemmini/sims/cycle-accurate.json)")
 def test_a_tiny_program_runs_on_verilator(tmp_path):
     report = execution.run(_compiler(tmp_path / "r"), engine="verilator", count=1, seed=5, max_dim=8,
                            out=tmp_path / "out", timeout_s=300)  # fmt: skip
@@ -125,7 +125,7 @@ def _has_gsim() -> bool:
 
 
 @pytest.mark.skipif(
-    not (_has_simulator() and _has_gsim()), reason="no Verilator simulator or gsim emulator for gemmini"
+    not (_has_simulator() and _has_gsim()), reason="needs the Verilator simulator of the Gemmini design (examples/designs/gemmini/sims/cycle-accurate.json) and the gsim emulator (set MERLIN_EXT_GSIM)"
 )
 def test_gsim_and_verilator_agree_cycle_for_cycle(tmp_path):
     """The exact RTL engines share the RTL and the memory model, so either can grade: the same ELF, the same cycles."""

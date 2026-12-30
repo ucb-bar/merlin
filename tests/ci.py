@@ -9,6 +9,8 @@ import pytest
 # Select contracts, not target names. Keep hardware and external captures in separate jobs.
 CORE = (
     "contracts/test_authoring.py::test_shared_authoring_contract",
+    "contracts/test_spec_consistency.py",
+    "contracts/test_compute_spec.py::test_documented_reduction_checks_encoding_shape_and_storage",
     "contracts/test_design.py::test_shared_views_and_all_instruction_layouts",
     "agent/test_experiment_validation.py",
     "compiler/schedule/test_program_schedule.py::test_same_typed_results_keep_ssa_identity_through_host_uses_and_repeated_returns",
@@ -18,13 +20,17 @@ CORE = (
 )
 
 PORTABLE = (
+    "contracts/test_compute_spec.py",
+    "contracts/test_decoder_probes.py",
     "contracts/test_design_language.py",
     "contracts/test_host_interface.py",
     "contracts/test_indexed.py",
     "contracts/test_indexed_execution.py",
     "contracts/test_mixed_equivalence.py",
     "contracts/test_numerical_identity.py",
-    "test_spec_portability.py",
+    "contracts/test_command_probes.py",
+    "contracts/test_serial_probes.py",
+    "contracts/test_spec_portability.py",
     "compiler/test_indexed_eqsat.py",
     "compiler/test_indexed_chains.py",
     "compiler/test_indexed_graph.py",
@@ -42,7 +48,7 @@ PORTABLE = (
     "contracts/test_design.py",
     "contracts/test_derived.py::test_machine_floor",
     "contracts/test_forbidden.py",
-    "test_corpus_selection.py",
+    "testgen/test_corpus_selection.py",
     "agent/test_launch_presets.py",
     "agent/test_experiment_validation.py",
     "compiler/pipeline/test_pipeline.py::test_every_contraction_a_unit_admits_is_dispatched_and_the_program_is_bit_exact",
@@ -58,6 +64,7 @@ PORTABLE = (
 )
 
 
+# The workflow calls this suite "integration". Every entry is a file under tests/unit.
 INTEGRATION = (
     "verification/test_rows.py",
     "compiler/pipeline/test_pipeline.py::test_a_transform_that_hides_a_contraction_is_declined",

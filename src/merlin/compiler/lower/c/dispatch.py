@@ -1,5 +1,7 @@
-# Adapted from merlin@ea7e4ba2b: src/merlin/compiler/lower/c/dispatch.py
-"""Publish a backend's selected dispatch sources as a standalone C/H pair."""
+"""Join a compiler's C sources and headers into one .c and one .h file that build without this checkout.
+
+Compiler repositories that build on Merlin import this module; nothing inside this tree does.
+"""
 
 import json
 import posixpath

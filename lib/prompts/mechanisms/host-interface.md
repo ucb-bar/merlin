@@ -4,7 +4,7 @@ title: Host interface mechanisms
 requires: []
 any: ["rocc", "mmio_csr"]
 facts: ["Design.software.address_spaces", "Design.software.programming.ingress"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/host_interface.md"]
+sources: []
 ---
 
 # Host interface mechanisms

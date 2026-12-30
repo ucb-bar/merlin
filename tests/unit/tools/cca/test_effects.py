@@ -1,7 +1,7 @@
 from tests.assertions import raises
 
 from merlin.tools.cca.effects import EffectError, Expr, Footprint, LocalAddresses, LocalMemory, Region
-from merlin.tools.cca.command_effects import RegionAccess
+from merlin.contracts.isa.command_effects import RegionAccess
 
 NAMES = {"a", "b", "CFG.store.stride", "sw.line"}
 

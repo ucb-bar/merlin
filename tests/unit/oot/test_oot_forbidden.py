@@ -50,7 +50,7 @@ def test_binary_policy_follows_executable_boundaries(tmp_path, monkeypatch):
         assemble = llvm_tool("llvm-mc")
         llvm_tool("llvm-objdump")
     except ToolNotFound as exc:
-        pytest.skip(str(exc))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {exc}")
     obj = tmp_path / "forward.o"
     assembly = ".text\n.globl forward\nforward:\n  c.nop\n  .word 0x1000307b\n  ret\n"
     argv = [assemble, "-triple=riscv64", "-mattr=+c", "-filetype=obj", "-o", obj]
@@ -94,7 +94,7 @@ def test_public_compile_checks_executable_assembly_sections(tmp_path):
         Tools.find()
         llvm_tool("llvm-objdump")
     except (ToolNotFound, ToolsMissing) as exc:
-        pytest.skip(str(exc))
+        pytest.skip(f"needs the RISC-V toolchain (set MERLIN_EXT_CHIPYARD) and llvm-objdump (set MERLIN_MLIR_INSTALL): {exc}")
 
     repo = make_compiler(tmp_path / "repo")
     source = tmp_path / "input.mlir"
@@ -239,7 +239,7 @@ def test_a_whole_phase_compile_holding_a_forbidden_op_fails(tmp_path):
 
 def test_a_generated_isa_from_another_isa_is_stale(tmp_path, monkeypatch):
     from merlin.contracts import load_design
-    from merlin.contracts.machine import isa_digest
+    from merlin.contracts.dialects.machine import isa_digest
     from merlin.oot.grading import generated
     from merlin.oot.repository import scaffold
     from merlin.oot.repository.manifest import load
@@ -272,7 +272,7 @@ def test_the_isa_hash_ignores_design_changes_outside_the_isa_but_not_the_compile
     from dataclasses import replace
 
     from merlin.contracts import load_design
-    from merlin.contracts.machine import isa_digest
+    from merlin.contracts.dialects.machine import isa_digest
 
     design = load_design(GEMMINI / "spec")
     software = copy.deepcopy(design.software)

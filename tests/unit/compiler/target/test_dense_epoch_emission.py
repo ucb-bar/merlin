@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_epoch_emission.py
 """Checked completion epochs reach a distinct real-completion emitter."""
 
 from dataclasses import replace

@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_reduction_layout.py
 """Reduction layout propagation must preserve every scalar accumulation order."""
 
 from merlin.compiler.ir.mlir_query import parse

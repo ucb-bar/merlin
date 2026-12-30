@@ -1,6 +1,7 @@
 """A machine and block geometry from each shared design description, and their refusals."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
 from tests.assertions import raises
@@ -55,8 +56,12 @@ def test_undeclared_compute_organization_and_banks_stay_unknown(tmp_path):
         geometry_from_machine(m)
 
 
-def facts(*items):
-    return FactSet("test", "Top", {}, [Fact(i, k, "", v) for i, k, v in items])
+def facts(*items, name="gemmini"):
+    return FactSet(name, "Gemmini", {}, [Fact(i, k, "", v) for i, k, v in items])
+
+
+def scaled_facts(*items):
+    return facts(*items, name="gemmini-mx")
 
 
 def storage(instances, banks, depth, width, authored=True, slices=1):
@@ -65,10 +70,11 @@ def storage(instances, banks, depth, width, authored=True, slices=1):
 
 
 def test_rtl_facts_confirm_or_contradict_the_declared_geometry():
-    agreeing = machine("gemmini", facts(("storage.sp", "storage", storage(4, 1, 4096, 128)),
+    agreeing = machine("gemmini", facts(("storage.ScratchpadBank.mem", "storage", storage(4, 1, 4096, 128)),
                                         ("compute.mesh", "compute", {"shape": [16, 16]})))
-    assert agreeing.provenance["memory.scratchpad"] == "rtl:storage.sp (262144 bytes)"
-    assert agreeing.provenance["memory.scratchpad.banks"].startswith("software.memories.scratchpad.banks = rtl:storage.sp")
+    assert agreeing.provenance["memory.scratchpad"] == "rtl:storage.ScratchpadBank.mem (262144 bytes)"
+    assert agreeing.provenance["memory.scratchpad.banks"].startswith(
+        "software.memories.scratchpad.banks = rtl:storage.ScratchpadBank.mem")
     assert agreeing.provenance["array_edge.rtl"] == "compute.mesh"
     with raises(GeometryDisagreement, contains="8x8"):
         machine("gemmini", facts(("compute.mesh", "compute", {"shape": [8, 8]})))
@@ -76,30 +82,57 @@ def test_rtl_facts_confirm_or_contradict_the_declared_geometry():
 
 def test_rtl_storage_banks_agree_disagree_or_stay_unknown():
     # one RTL word per declared row: the arrays are the banks and the word is the row's element width
-    agreeing = machine("gemmini", facts(("storage.acc", "storage", storage(2, 1, 512, 512))))
+    agreeing = machine("gemmini", facts(("storage.TwoPortSyncMem.mem", "storage", storage(2, 1, 512, 512))))
     assert agreeing.memory("accumulator").banks == 2
     assert agreeing.provenance["memory.accumulator.row_bits"].startswith(
         "512 = software.memories.accumulator.row_elements x numerics.formats.accumulator.bits")
     with raises(GeometryDisagreement, contains=('declares 4 banks', '8 arrays of 2048 rows')):
-        machine("gemmini", facts(("storage.sp", "storage", storage(8, 1, 2048, 128))))
+        machine("gemmini", facts(("storage.ScratchpadBank.mem", "storage", storage(8, 1, 2048, 128))))
     # an undeclared partition is taken from the RTL when one RTL word is one row
     scales = ("storage.ScalingFactorMem.subs", "storage", storage(1, 8, 128, 128))
-    derived = machine("mx_gemmini", facts(scales, ("storage.acc", "storage", storage(4, 1, 128, 1024))))
+    acc = "storage.AsymmetricTwoPortSyncMem.banks"
+    derived = machine("mx_gemmini", scaled_facts(scales, (acc, "storage", storage(4, 1, 128, 1024))))
     assert (derived.memory("accumulator").banks, derived.memory("accumulator").rows_per_bank) == (4, 128)
-    assert derived.provenance["memory.accumulator.banks"] == "rtl:storage.acc (4 instance(s) x 1 bank(s) x 128 x 1024 bits)"
+    assert derived.provenance["memory.accumulator.banks"] == f"rtl:{acc} (4 instance(s) x 1 bank(s) x 128 x 1024 bits)"
     assert ("memory.banks", "accumulator") not in {(u.quantity, u.where) for u in derived.unknowns}
     # a word held by memories side by side is still one word: one row per word, the instances the banks
-    sliced = machine("mx_gemmini", facts(scales, ("storage.acc", "storage", storage(2, 1, 256, 1024, slices=2))))
+    sliced = machine("mx_gemmini", scaled_facts(scales, (acc, "storage", storage(2, 1, 256, 1024, slices=2))))
     assert (sliced.memory("accumulator").banks, sliced.memory("accumulator").rows_per_bank) == (2, 256)
     assert sliced.provenance["memory.accumulator.banks"] == (
-        "rtl:storage.acc (2 instance(s) x 1 bank(s) x 256 x 1024 bits, each word 2 memories side by side)")
-    # a row spanning several RTL words, or no authored memory of the declared capacity, decides nothing
-    spanning = machine("mx_gemmini", facts(scales, ("storage.acc", "storage", storage(2, 2, 256, 512))))
+        f"rtl:{acc} (2 instance(s) x 1 bank(s) x 256 x 1024 bits, each word 2 memories side by side)")
+
+def test_named_memory_binds_by_identity_even_without_a_source_label():
+    name = "storage.ScratchpadBank.mem"
+    selected = (name, "storage", storage(4, 1, 4096, 128, authored=False))
+    other = ("storage.neighbor", "storage", storage(8, 1, 2048, 128))
+    m = machine("gemmini", facts(other, selected))
+    assert m.provenance["memory.scratchpad"] == f"rtl:{name} (262144 bytes)"
+    missing = machine("gemmini", facts(other))
+    assert missing.provenance["memory.scratchpad"] == f"rtl: missing storage fact {name}"
+    assert "memory.scratchpad.banks" not in missing.provenance
+    for malformed in (facts(selected, selected), facts((name, "compute", {}))):
+        with raises(GeometryDisagreement, contains="expected one RTL storage fact"):
+            machine("gemmini", malformed)
+    for wrong in (storage(4, 1, 1024, 128), storage(4, 1, 2048, 256),
+                  dict(selected[2], depth=4095)):
+        with raises(GeometryDisagreement, contains=name):
+            machine("gemmini", facts((name, "storage", wrong), other))
+
+
+def test_unnamed_storage_requires_unique_authored_geometry():
+    design = deepcopy(load_design(DESIGNS / "mx_gemmini" / "spec"))
+    design.software["memories"]["accumulator"].pop("rtl_fact")
+    scales = ("storage.ScalingFactorMem.subs", "storage", storage(1, 8, 128, 128))
+    match = ("storage.acc", "storage", storage(2, 1, 256, 1024))
+    assert from_design(design, scaled_facts(scales, match)).memory("accumulator").banks == 2
+    spanning = from_design(design, scaled_facts(scales, ("storage.acc", "storage", storage(2, 2, 256, 512))))
     reason = next(u.reason for u in spanning.unknowns if u.quantity == "memory.banks")
     assert "declared row is 1024 bits" in reason and spanning.memory("accumulator").banks is None
-    absent = machine("gemmini", facts(("storage.q", "storage", storage(4, 1, 4096, 128, authored=False))))
-    assert absent.memory("scratchpad").banks == 4
-    assert absent.provenance["memory.scratchpad"] == "rtl: no authored storage fact holds 262144 bytes"
+    for unresolved in (scaled_facts(scales, ("storage.q", "storage", dict(match[2], authored=False))),
+                       scaled_facts(scales, match, ("storage.neighbor", "storage", match[2]))):
+        m = from_design(design, unresolved)
+        assert m.memory("accumulator").banks is None
+        assert "no unique authored storage" in m.provenance["memory.accumulator"]
 
 
 def test_rtl_compute_arrays_of_another_shape_are_recorded_not_compared():
@@ -132,7 +165,7 @@ def test_decoded_instructions_agree_disagree_or_stay_unknown(tmp_path):
     assert (m.decodes("PRELOAD"), m.decodes("CLKGATE_EN")) == (True, False)
     assert m.provenance["instructions"].startswith("26/27 decoded by rtl:command.funct")
     assert "not decoded by the RTL: CLKGATE_EN" in m.text()
-    with raises(DecodeDisagreement, contains="joins RTL commands with design"):
+    with raises(DecodeDisagreement, contains="expected RTL gemmini-mx:Gemmini"):
         from_design(load_design(DESIGNS / "mx_gemmini" / "spec"), rtl, description)
     rtl, description = binding(tmp_path, "gemmini", ("PRELOAD",))
     with raises(DecodeDisagreement, contains="use ['PRELOAD']"):
@@ -167,13 +200,29 @@ def test_preloaded_commands_are_tied_to_the_exact_rtl_facts(tmp_path):
 def test_facts_load_from_a_directory_or_file_and_reach_the_design_command_line(tmp_path, capsys):
     from merlin.contracts.cli import main
 
-    rtl, description = binding(tmp_path, "gemmini", (), ("storage.sp", "storage", storage(4, 1, 4096, 128)))
+    store = ("storage.ScratchpadBank.mem", "storage", storage(4, 1, 4096, 128))
+    rtl, description = binding(tmp_path, "gemmini", (), store)
     rtl.write(tmp_path / "facts.json")
     assert load_facts(tmp_path).facts == rtl.facts == load_facts(tmp_path / "facts.json").facts
     assert load_facts(rtl) is rtl and load_facts(None) is None
-    assert machine("gemmini", tmp_path).provenance["memory.scratchpad"] == "rtl:storage.sp (262144 bytes)"
+    expected = "rtl:storage.ScratchpadBank.mem (262144 bytes)"
+    assert machine("gemmini", tmp_path).provenance["memory.scratchpad"] == expected
     assert not main(["inspect", str(DESIGNS / "gemmini" / "spec"), "--facts", str(tmp_path),
                      "--commands", str(description)])
     shown = json.loads(capsys.readouterr().out)["machine"]
-    assert shown["provenance"]["memory.scratchpad"] == "rtl:storage.sp (262144 bytes)"
+    assert shown["provenance"]["memory.scratchpad"] == expected
     assert shown["decoded"]["MVIN"] == "MVIN"
+
+
+def test_external_facts_without_commands_are_still_bound_to_the_design(tmp_path):
+    from dataclasses import replace
+
+    source = facts(("storage.ScratchpadBank.mem", "storage", storage(4, 1, 4096, 128)))
+    for other in (replace(source, design="gemmini-mx"), replace(source, top="Other")):
+        other.write(tmp_path / "facts.json")
+        for evidence in (other, tmp_path):
+            with raises(DecodeDisagreement, contains="expected RTL"):
+                machine("gemmini", evidence)
+    with raises(DecodeDisagreement, contains="no CIRCT declaration"):
+        machine("vta", source)
+    assert machine("gemmini", source).provenance["rtl_sha256"] == source.digest()

@@ -4,7 +4,7 @@ title: Adder-tree and dot-product engines
 requires: ["reduction_tree"]
 any: []
 facts: ["Machine.units[].lanes", "Machine.units[].in_flight", "Machine.latencies[]", "Machine.memories[].rows", "Machine.memories[].row_bytes", "Design.numerics.reductions", "Design.numerics.formats", "Design.software.mappings[].tile"]
-sources: ["merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/roofline-and-utilization/reference/levers.md"]
+sources: []
 ---
 
 # Adder-tree and dot-product engines

@@ -81,9 +81,9 @@ def test_regression_floor_requires_a_passing_matched_measure():
 def test_a_score_over_several_tiers_needs_each_figure_and_correct_programs():
     objective = Objective("dense", metric="peak_percent", also=("conv",))
     dense, conv = ({"passed": True, "metrics": {"peak_percent": value}} for value in (40.0, 10.0))
-    assert objective_value(Verdict(True, measured={"dense": dense, "conv": conv}), objective) == 20.0
+    assert objective_value(Verdict(True, measured={"dense": dense, "conv": conv}), objective) == pytest.approx(20.0)
     late = conv | {"passed": False, "metrics": {"peak_percent": 0.1, "incorrect": []}}  # over its time limit, not wrong
-    assert objective_value(Verdict(True, measured={"dense": dense, "conv": late}), objective) == 2.0
+    assert objective_value(Verdict(True, measured={"dense": dense, "conv": late}), objective) is None
     for other in ({}, conv | {"passed": False, "metrics": {"peak_percent": 10.0, "incorrect": ["c"]}}):
         assert objective_value(Verdict(True, measured={"dense": dense, "conv": other}), objective) is None
 
@@ -147,7 +147,8 @@ def test_a_failing_round_never_counts_whatever_it_measures(tmp_path):
     assert "| 1 | regression |" in brief and "| 0 | 1.1 |" in brief
     assert "Incumbent: round 0, speedup 1.1." in brief
     last = runner.requests[3].prompt
-    assert "Incumbent: round 2, speedup 1.2" in last and "at least 1.224 (2% over the best)" in last
+    assert "Incumbent: round 2, speedup 1.2" in last and "strictly higher eligible score" in last
+    assert "plateau counter" not in last
     assert "Budget left: 1 round, this one included." in last
 
 

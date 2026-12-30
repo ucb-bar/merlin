@@ -35,7 +35,7 @@ def execute(schedule, a, b, lanes=16):
                 continue
             where = slice(at + row * values["stride"] + part, at + row * values["stride"] + part + columns)
             if call.instr == "sum_store":
-                out[where] = np.clip(sums[held], -128, 127)
+                out[where] = np.clip(sums[held], 0 if schedule.sum_relu else -128, 127)
             else:
                 source = {"lhs": a, "rhs": b}[dict(call.args)["host"].tensor].ravel()[where]
                 sums[held] = source + sums[held] if values["accumulate"] else source.astype(np.int64)
@@ -93,6 +93,52 @@ def test_loads_that_finish_in_order_need_no_fence():
     check_schedules(None, text, ordered)
     with pytest.raises(ScheduleError, match="may still be running"):
         check_schedules(None, text, GEMMINI)
+
+
+@pytest.mark.parametrize("order", ["interleave", "stage", "drain", "separate"])
+@pytest.mark.parametrize("offset", [0, -3])
+def test_sum_orders_preserve_each_part_and_exact_readout(order, offset):
+    from merlin.compiler.target.systolic.dense.products import resolve
+
+    unit = resolve(GEMMINI)
+    m, _, n = unit.tile
+    capacity = unit.sum_rows // m * m * n
+    for tail in (0, n + 1):
+        shape = (2 * capacity + tail,)
+        a, b = draw(shape)
+        schedule = plan_sum(shape, GEMMINI, offset=offset, transfer_tiles=1, relu=True, readout=order)
+        text = print_schedules({"p": schedule})
+        check_schedules(text, text, GEMMINI)
+        assert np.array_equal(execute(schedule, a, b), np.clip(a + b + offset, 0, 127))
+        commands = [call.instr for call, _ in instances(schedule)]
+        parts = 2 + bool(tail)
+        drains = parts - 1 if order in ("drain", "separate") else 0
+        assert commands.count("fence") == parts + drains + (parts if order == "separate" else 0)
+        first = commands.index("sum_store")
+        assert (commands[first - 1] == "fence") == (order == "separate")
+        assert commands[first + 1] == ("sum_load" if order == "interleave" else "sum_store")
+
+
+def test_unknown_readout_order_refused():
+    from merlin.compiler.target.systolic.dense.products import ScheduleRefused
+
+    with pytest.raises(ScheduleRefused, match="readout"):
+        plan_sum((4, 4), GEMMINI, readout="unspecified")
+
+
+def test_placed_sum_accepts_a_compiler_policy_without_changing_its_contract():
+    from merlin.compiler.interface.elementwise import sum_witness
+    from merlin.compiler.target.systolic.dense.products import SumPolicy, plan_dispatches
+
+    source = sum_witness(GEMMINI, "byte_sum", (3, 257), -3, relu=True)
+    dispatches = [dict(index=0, function="region", unit=GEMMINI.name, mapping="byte_sum")]
+    default = plan_dispatches(source, GEMMINI, dispatches)
+    staged = plan_dispatches(source, GEMMINI, dispatches, sums=SumPolicy(transfer_tiles=1, readout="stage"))
+    assert default != staged
+    check_schedules(default, staged, GEMMINI)
+    schedule, = read_schedules(staged).values()
+    assert schedule.offset == -3 and schedule.sum_relu
+    assert all(dict(call.args)["cols"].value <= 16 for call, _ in instances(schedule) if call.instr != "fence")
 
 
 def change(body, at, rng):

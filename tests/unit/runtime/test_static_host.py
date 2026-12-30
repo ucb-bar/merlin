@@ -431,7 +431,7 @@ def test_i1_slot_crosses_lowered_host_regions_as_bytes(tmp_path):
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
     objects, entries = [], []
     for entry, text in (("make_mask", _MASK), ("apply_mask", _SELECT)):
@@ -491,7 +491,7 @@ def _tools():
     try:
         return {name: llvm_tool(name) for name in ("mlir-opt", "mlir-translate", "llc", "llvm-objcopy", "llvm-readobj")}
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
 
 
 def _compile_buffers(directory, text, profile, *, listed):

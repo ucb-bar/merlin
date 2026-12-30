@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/transforms/dense/planning.py
 """Bounded contraction blocking from explicit storage and emission constraints.
 
 This module uses only the standard library so standalone compilers can carry
@@ -11,8 +10,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import product
-
-# ---- dense_planning ----------------------------------------------------------------------------
 
 
 def _positive(**values: int) -> None:

@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_segmented_loop_transforms.py
 """Executable typed loop decisions compose with segmented source/hazard checks."""
 
 from collections import Counter

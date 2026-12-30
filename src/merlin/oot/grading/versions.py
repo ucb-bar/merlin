@@ -56,6 +56,7 @@ from pathlib import Path
 from merlin.common import cpu_pool
 from merlin.common.text import portable_name
 from merlin.oot.grading import run as execution
+from merlin.oot.grading.measurement import final_evaluation
 from merlin.oot.grading.probe import _jail, _run, draw, eval_seed, kinds_for
 from merlin.oot.grading.run import Outcome, RunReport, Tools
 from merlin.oot.repository import versions as history
@@ -508,10 +509,11 @@ def _grade(versions: list[Version], out: Path, *, engine, fidelity, count, seed,
     lanes: list[Lane] = []
     for version, manifest in zip(versions, manifests, strict=True):
         kinds = kinds_for(families, manifest)
-        key = (kinds, getattr(manifest, "tile_mappings", ()), manifest.target if "dispatch_tile" in kinds else None)
+        key = (kinds, getattr(manifest, "tile_mappings", ()), getattr(manifest, "elementwise_mappings", ()),
+               manifest.target, getattr(manifest, "outlined_dispatches", False))
         if key not in drawn:
             drawn[key] = draw(count, seed, kinds=kinds, max_dim=max_dim, unit=manifest.target,
-                                manifest=manifest, design=design)
+                                manifest=manifest, design=design, declared_only=not families)
             costs[key] = execution.expected_costs(drawn[key])
         programs = drawn[key]
         lane_out = out / version.label
@@ -555,6 +557,7 @@ def execute(lanes: list[Lane], grading: Grading, runner, materials: Callable, *,
     outcome is recorded in the runs cache when its lane has a key, then handed to the lane's
     ``finish``. Results keep each lane's program order.
     """
+    share_execution = share_execution and not final_evaluation()
     lane_tools = {lane.version.label: (lane.tools or tools or Tools.find(repo=lane.version.repo))
                   for lane in lanes}
     envs = {label: selected.compile_env() for label, selected in lane_tools.items()}

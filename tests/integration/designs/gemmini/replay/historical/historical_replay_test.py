@@ -1,4 +1,8 @@
-"""OOT replay template installed beside index.json by historical_capsules.py."""
+"""Template: historical_capsules.py copies this file beside the index.json it writes.
+
+There it checks the index against the archive, which is not distributed with the repository.
+MERLIN_HISTORICAL_REPLAY names the archive directory when it has moved.
+"""
 
 import json
 import os
@@ -11,9 +15,9 @@ from merlin.common.digest import sha256_file
 
 ROOT = Path(__file__).resolve().parent
 if not (ROOT / "index.json").is_file():
-    pytest.skip("run in the generated historical capsule suite", allow_module_level=True)
+    pytest.skip("template: runs as test_historical.py in the output directory of historical_capsules.py, beside the index.json it writes", allow_module_level=True)
 INDEX = json.loads((ROOT / "index.json").read_text())
-ARCHIVE = Path(os.environ.get("MERLIN_PAPER_REPLAY", INDEX["archive_hint"]))
+ARCHIVE = Path(os.environ.get("MERLIN_HISTORICAL_REPLAY", INDEX["archive_hint"]))
 
 
 @pytest.mark.parametrize("case", INDEX["cases"], ids=lambda c: c["case"])

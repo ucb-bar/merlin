@@ -4,7 +4,7 @@ title: Data movement mechanisms
 requires: []
 any: ["explicit_dma", "scratchpad", "register_file"]
 facts: ["Machine.units[].in_flight", "Design.software.transfers", "Design.software.memories.*.address_unit", "Design.software.address_spaces", "Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.array_edge", "Design.software.mappings.*.retained_inputs"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/movement.md"]
+sources: []
 ---
 
 # Data movement mechanisms

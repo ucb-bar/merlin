@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/spill_contracts.py
 """Bind device spill capabilities to selected resource and software contracts.
 
 Reuse the existing spill planner and actual-byte provenance checker. Only
@@ -15,8 +14,6 @@ from dataclasses import dataclass
 from merlin.compiler.schedule.commands.ir import Call
 from merlin.compiler.target.common.storage.spills import SpillClass, validate_spill_classes
 from merlin.compiler.hardware.isa.spec import resolve_fact_integer
-
-# ---- spill_contracts ---------------------------------------------------------------------------
 
 
 def _fields(value, keys, label):

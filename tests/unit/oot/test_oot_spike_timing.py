@@ -297,9 +297,13 @@ def test_no_build_is_tools_missing(monkeypatch):
         _engine().command(None, Path("forward.elf"))
 
 
-def test_write_epoch_refusal_exposes_a_category_without_an_estimate():
-    reason = "typed masked-write source epoch intersects unsupported external shared-cache service before full fence"
-    profile = summarize(report(timing_complete=False, unresolved=[reason]))
-    assert profile["timing_refusal"] == "write_epoch_shared_cache"
+@pytest.mark.parametrize(("reason", "category"), [
+    ("typed masked-write source epoch intersects unsupported external shared-cache service before full fence",
+     "write_epoch_shared_cache"),
+    ("posted LOAD requires source-bound local packet mapping", "load_packet_mapping"),
+])
+def test_timing_refusal_exposes_a_category_without_an_estimate(reason, category):
+    profile = summarize(report(timing_complete=False, unresolved=[reason, "secondary diagnostic"]))
+    assert profile["timing_refusal"] == category
     assert profile["estimated_cycles"] is None
     assert "timing_refusal" not in summarize(report(timing_complete=False, unresolved=["other"]))

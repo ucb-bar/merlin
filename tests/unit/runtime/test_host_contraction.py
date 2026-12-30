@@ -6,7 +6,7 @@ import pytest
 from xdsl.dialects import scf
 
 from merlin.compiler.frontend import ir
-from merlin.compiler.global_opt.host_contraction import block_host_contractions
+from merlin.compiler.global_opt.host_contraction import HostContractions, block_host_contractions
 from merlin.infra.toolchains import ToolNotFound
 from merlin.runtime.artifact import llvm_tool
 from merlin.runtime.host_calls import compile_host_graph
@@ -56,7 +56,7 @@ module {{
 
 
 @pytest.mark.parametrize("fused", [True, False])
-@pytest.mark.parametrize(("m", "n", "k", "lanes"), [(3, 11, 7, 4), (2, 6, 9, 2), (2, 3, 5, 4)])
+@pytest.mark.parametrize(("m", "n", "k", "lanes"), [(3, 11, 7, 4), (2, 6, 9, 2), (2, 3, 5, 4), (1, 1, 5, 8)])
 def test_blocked_host_preserves_rounding(tmp_path, m, n, k, lanes, fused):
     cc = shutil.which("cc")
     if not cc:
@@ -65,7 +65,7 @@ def test_blocked_host_preserves_rounding(tmp_path, m, n, k, lanes, fused):
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
 
     module = ir.parse((source if fused else matmul)(m, n, k))
     update = "fma(a[i*K+k], b[k*N+j], exact)" if fused else "a[i*K+k] * b[k*N+j] + exact"
@@ -75,7 +75,10 @@ def test_blocked_host_preserves_rounding(tmp_path, m, n, k, lanes, fused):
         triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
         tools = SimpleNamespace(profile=HostProfile(target_triple=triple, contraction_lanes=mode), cc=cc, cflags=(),
                                 child_env=lambda: None)
-        obj, _ = compile_host_graph(module.clone(), folder, tools)
+        stats = HostContractions()
+        obj, _ = compile_host_graph(module.clone(), folder, tools, contractions=stats)
+        blocked = int(min(mode, n) > 1)
+        assert stats == HostContractions(1, m * n * k, n, blocked, blocked * m * n * k)
         runner = folder / "runner.c"
         runner.write_text(f"""
 #include <math.h>
@@ -104,7 +107,8 @@ int main(void) {{
     assert (tmp_path / "1/result").read_bytes() == (tmp_path / f"{lanes}/result").read_bytes()
     transformed = ir.parse((tmp_path / f"{lanes}/host.mlir").read_text())
     loop_sizes = {len(op.res) for op in transformed.walk() if isinstance(op, scf.ForOp)}
-    assert loop_sizes == ({1, lanes, n % lanes} - {0} if n >= lanes else {1} if fused else set())
+    width = min(n, lanes)
+    assert loop_sizes == ({1, width, n % width} - {0} if width > 1 else {1} if fused else set())
 
 
 @pytest.mark.parametrize("options", [dict(extra="%extra = arith.addf %left, %right : f64"),
@@ -112,7 +116,9 @@ int main(void) {{
 def test_unproven_body_or_lane_map_stays_intact(options):
     module = ir.parse(source(3, 11, 7, **options))
     before = ir.print_generic(module)
-    assert block_host_contractions(ir.entry_function(module), lanes=4) == 0
+    stats = HostContractions()
+    assert block_host_contractions(ir.entry_function(module), lanes=4, stats=stats) == 0
+    assert stats == HostContractions()
     assert ir.print_generic(module) == before
 
 

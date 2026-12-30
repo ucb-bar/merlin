@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/kernel_ir/parse.py
 """Read canonical command schedules from compiler receipts.
 
 The parser reprints each schedule and checks the canonical text byte for
@@ -345,10 +344,23 @@ def parse_command_schedule(text: str) -> CommandSchedule:
     if level or not header.startswith("schedule "):
         raise ParseError(f"line {lineno}: expected `schedule <name>(<args>)`")
     open_i = header.find("(")
-    if open_i < 0 or _match(header, open_i) != len(header) - 1:
+    if open_i < 0:
         raise ParseError(f"line {lineno}: the schedule argument list is not closed")
+    close_i = _match(header, open_i)
     name = header[len("schedule ") : open_i].strip()
-    args = _parse_params(header[open_i + 1 : -1])
+    args = _parse_params(header[open_i + 1 : close_i])
+    suffix = header[close_i + 1:]
+    window, offset = (), None
+    if suffix.startswith(" window ["):
+        start = len(" window ")
+        end = _match(suffix, start)
+        window = tuple(_int(item) for item in suffix[start + 1:end].split(","))
+        suffix = suffix[end + 1:]
+    if suffix.startswith(" offset "):
+        value, _, suffix = suffix.removeprefix(" offset ").partition(" ")
+        offset = _int(value)
+    if suffix and (suffix != "relu" or window or offset is None):
+        raise ParseError(f"line {lineno}: invalid schedule readout")
 
     i = 1
     attrs: tuple[tuple[str, str], ...] = ()
@@ -367,7 +379,7 @@ def parse_command_schedule(text: str) -> CommandSchedule:
     if i != len(lines):
         raise ParseError(f"line {lines[i][2]}: unexpected indentation")
 
-    schedule = CommandSchedule(name, args, body, attrs)
+    schedule = CommandSchedule(name, args, body, attrs, window=window, offset=offset, sum_relu=suffix == "relu")
     printed = schedule.text()
     if printed != text:
         raise ParseError(

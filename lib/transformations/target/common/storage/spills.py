@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/storage/spills.py
 """Exact device-transfer contract and independent interval provenance checking.
 
 The checker reconstructs byte provenance from actual decoded instructions, not

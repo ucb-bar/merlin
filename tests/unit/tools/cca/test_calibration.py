@@ -79,3 +79,78 @@ def test_changed_panel_and_missing_timing_are_refused():
     panel["cases"].pop("0")
     with pytest.raises(ValueError, match="changed screening"):
         list(calibration.observations(panel))
+
+
+def _recite(record):
+    record.pop("citation", None)
+    record["citation"] = canonical_sha256(record)
+    return record
+
+
+@pytest.mark.parametrize("cycles,expected", [(100, False), (101, False), (102, True)])
+def test_parity_is_inclusive_in_both_splits(cycles, expected):
+    from math import log
+
+    train, validate = (list(calibration.observations(_panel(i))) for i in (0, 6))
+    for row in train + validate:
+        row["gain"] = log(cycles / 100)
+    model = calibration.qualify(train, validate)
+    assert model["qualified"] is expected
+    assert model["outside"] == 0 and model["median_error"] == 0
+    assert model["trials"] == (6 if expected else 0)
+    if cycles == 101:
+        assert calibration.qualify(train, validate, band_bps=0)["qualified"]
+    with pytest.raises(ValueError, match="parity band"):
+        calibration.qualify(train, validate, band_bps=True)
+
+
+def test_fifth_neighbor_ties_do_not_select_a_favorable_label():
+    train, validate = (list(calibration.observations(_panel(i))) for i in (0, 6))
+    for i, row in enumerate(train):
+        row["gain"] = 0.1 if i < 3 else -0.1
+    a = calibration.qualify(train, validate)
+    b = calibration.qualify(train[::-1], validate)
+    assert a["validation"] == b["validation"]
+    assert a["validation"][0]["estimate"] == 0
+    assert not a["qualified"]
+    a["qualified"] = True
+    with pytest.raises(ValueError, match="verdict"):
+        calibration.forecast(_recite(a), TARGET, CHANGE, {}, {}, shape="unseen")
+
+
+def test_single_parity_result_blocks_recommendations():
+    from math import log
+
+    train, validate = (list(calibration.observations(_panel(i))) for i in (0, 6))
+    validate[0]["gain"] = log(1.01)
+    model = calibration.qualify(train, validate)
+    assert model["trials"] == 6 and model["non_wins"] == 1
+    assert not model["qualified"]
+
+
+def test_rehashing_a_mismatched_pair_cannot_qualify_it():
+    panel = _panel(0)
+    pair = panel["cases"]["0"]
+    pair["after"]["domain"] = dict(pair["before"]["domain"], host="different")
+    with pytest.raises(ValueError, match="domains"):
+        list(calibration.observations(_recite(panel)))
+    pair["after"]["domain"] = pair["before"]["domain"]
+    for arm in ("before", "after"):
+        pair[arm]["rtl"] = {"call_cycles": 101, "emulator": arm}
+    with pytest.raises(ValueError, match="RTL builds"):
+        list(calibration.observations(_recite(panel), rtl=True))
+    pair["after"]["modeled_cycles"] = False
+    with pytest.raises(ValueError, match="integer cycle counts"):
+        list(calibration.observations(_recite(panel)))
+
+
+def test_balanced_splits_count_every_partition_without_picking_a_model():
+    from merlin.tools.cca.split_audit import balanced_splits
+
+    rows = list(calibration.observations(_panel(0))) + list(calibration.observations(_panel(6)))
+    audit = balanced_splits(rows[:10])
+    assert audit["splits"] == audit["qualified"] == audit["tied_median"] == 252
+    assert audit["queries"] == 1260 and audit["trials"] == {5: 252}
+    for invalid in (rows[:9], rows + rows):
+        with pytest.raises(ValueError, match="small panel"):
+            balanced_splits(invalid)

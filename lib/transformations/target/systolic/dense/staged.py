@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/dense/staged.py
 """Finite staged contraction proposals under independently checked effects.
 
 Unlike the synchronous dense family (``dense.verification``), a descriptor

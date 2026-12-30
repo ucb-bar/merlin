@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/dense/loaded_sums.py
 """Check a synchronous tiled loaded sum without enumerating its dynamic tiles.
 
 This narrow checker admits two complete row-major inputs and one complete output.

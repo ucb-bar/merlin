@@ -55,7 +55,7 @@ def _archive(root):
 def archive(tmp_path, monkeypatch):
     _archive(tmp_path)
     # Isolate measurement integrity from the compiler IR and ELF readers.
-    monkeypatch.setattr(replay, "_proof", lambda *args: {"bindings": {"0": "entry"}})
+    monkeypatch.setattr(replay, "verify_bindings", lambda *args: {"bindings": {"0": "entry"}})
     monkeypatch.setattr(replay, "_addresses", lambda *args: {"entry": 8})
     return tmp_path
 

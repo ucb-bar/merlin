@@ -48,7 +48,7 @@ def emit(text, out):
 
 @pytest.mark.skipif(
     "MERLIN_TEST_DISPATCH_BUNDLE" not in os.environ,
-    reason="requires a captured raw GEMM and target simulator",
+    reason="set MERLIN_TEST_DISPATCH_BUNDLE to a model bundle of one matrix product; also needs the RISC-V toolchain and a Gemmini simulator",
 )
 def test_compare_real_compiled_arms(tmp_path, monkeypatch):
     from merlin.compiler.pipeline import lower

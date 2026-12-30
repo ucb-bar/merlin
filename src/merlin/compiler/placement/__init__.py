@@ -52,9 +52,11 @@ class Site:
     unit: str = HOST
     variant: int | None = None
     why: str = ""
+    output_shape: list[int] | None = None
 
     def record(self) -> dict[str, Any]:
         return {"site": self.site, "op": self.op, "kind": self.kind, "shape": self.shape, "placed": self.unit,
+                **({"output_shape": self.output_shape} if self.output_shape is not None else {}),
                 "variant": self.variant, "why": self.why, "alternatives": self.alternatives}
 
 
@@ -126,9 +128,15 @@ def _validate(plan: dict[str, Any], units: list[str]) -> dict[str, Any]:
         if any(plan.get(key) for key in ("conditional", "loops", "tensor_loops")):
             raise PlacementError("structured placement does not yet support automatic timing search")
         if not isinstance(auto, dict) or set(auto) - {"limit", "selections", "covers", "cost_models", "priority",
-                                                     "tile_reuse", "unmatched", "fusion", "residency"}:
+                                                     "tile_reuse", "unmatched", "fusion", "residency", "platform"}:
             raise PlacementError("automatic accepts limit, selections, covers, cost_models, priority, tile_reuse, "
-                                 "unmatched, fusion and residency")
+                                 "unmatched, fusion, residency and platform")
+        if "platform" in auto:
+            from .timeline import validate
+
+            validate(auto["platform"])
+            if any(k in auto for k in ("cost_models", "fusion")):
+                raise PlacementError("choose one of platform, cost_models or fusion")
         from .policy import validate, validate_residency
 
         validate(auto.get("fusion", {}))
@@ -197,6 +205,9 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
             kind = "bound_tile" if i in bound else "integer" if i in integer else "float"
             inputs = op.operands if i in bound else op.inputs
             sites[i] = Site(site_name[i], i, kind, [d for v in inputs for d in v.type.get_shape()])
+            if kind == "integer" and len(op.iterator_types) == 7:
+                # A window's output domain carries the effect of stride, dilation and padding.
+                sites[i].output_shape = list(op.results[0].type.get_shape())
         if i in bound:
             attrs = bound[i]
             region = {
@@ -308,7 +319,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     if plan["shared_operands"]:
         for unit, pair in pairs:
             if len(pair["ops"]) != 2 or "products" in pair:
-                continue  # The legacy flag applies only to pairs of bare products.
+                continue  # The flag applies only to pairs of bare products.
             first, second = pair["ops"]
             if plan["automatic"] is not None and any(sites[i].site in plan["sites"] for i in (first, second)):
                 continue
@@ -340,7 +351,7 @@ def place(text: str, designs: list[Any], plan: dict[str, Any] | None = None, *, 
     from .automatic import select
     from merlin.compiler.discovery.connections import connections, uncovered_reductions
 
-    placed = select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals)
+    placed = select(text, ops, sites, menus, [*pairs, *stacks], plan, result, benchmark, identity, refusals, designs)
     placed.search["source_connections"] = connections(ops, sites, discovered, supports_region)
     placed.search["host_reductions"] = uncovered_reductions(ops, placed.search)
     return placed

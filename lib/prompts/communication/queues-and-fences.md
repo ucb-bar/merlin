@@ -4,7 +4,7 @@ title: Command queues, fences and hazards
 requires: []
 any: ["queued_dependency", "software_hazards", "hardware_hazards"]
 facts: ["Machine.hazard_resolution", "Machine.syncs[].orders", "Machine.syncs[].scope", "Machine.syncs[].depth", "Machine.units[].queue", "Machine.units[].in_flight", "Machine.units[].executes_on", "Machine.latencies[].result", "Machine.latencies[].completion", "Machine.delay_instruction", "Design.software.programming.issue_order", "Design.software.programming.hazard_policy", "Design.software.programming.wait_instructions"]
-sources: ["merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/joint_pass_guidance.py", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/synchronization.md", "merlin-full-model@e7df771e8: src/merlin/sched/mach/model.py"]
+sources: []
 ---
 
 # Command queues, fences and hazards

@@ -120,7 +120,7 @@ def test_mixed_product_binds_the_checked_pass_and_rv64_object(mixed, tmp_path):
 def test_replay_selected_calls_from_retained_harnesses(mixed, tmp_path):
     """Run with MERLIN_GEMMINI_REPLAYS pointing at the optimization-tools experiment root."""
     if not (directory := os.getenv("MERLIN_GEMMINI_REPLAYS")):
-        pytest.skip("set MERLIN_GEMMINI_REPLAYS to replay retained builds on pinned functional Spike")
+        pytest.skip("set MERLIN_GEMMINI_REPLAYS to the output directory of tests/integration/designs/gemmini/replay_mixed.py (also needs the RISC-V toolchain and spike-timing)")
     _, args = mixed
     base = Path(directory)
     symbol = "merlin_gemmini_dispatch_0"

@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_rhs_residency.py
 """Capacity arithmetic for full-RHS residency, independent of target encoding."""
 
 import pytest

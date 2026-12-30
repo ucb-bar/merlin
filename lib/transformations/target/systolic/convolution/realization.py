@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/realization.py
 """Realize the selected original convolution schedule and checked effects."""
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ from merlin.compiler.target.systolic.convolution.storage import (
     _phase_blocks,
     _verify_batch_input_prefetch,
     _verify_grouped_transport,
-    _verify_input_first_use,
     _verify_input_prefetch,
     _verify_readout_law,
     _verify_readout_transfers,
@@ -32,8 +30,6 @@ from merlin.compiler.target.systolic.convolution.windows import (
     emit_convolution_tile,
     plan_convolution_readout_transfers,
 )
-
-# ---- convolution_realization -------------------------------------------------------------------
 
 
 def _emit_convolution_schedule(
@@ -57,8 +53,6 @@ def _emit_convolution_schedule(
     rhs_prefetched=False,
     input_prefetch_law=None,
     batch_input_prefetch_law=None,
-    input_first_use_law=None,
-    reused_input=None,
 ):
     """Emit the complete counted original invocation, consuming actual lifetimes.
 
@@ -134,8 +128,6 @@ def _emit_convolution_schedule(
     if grouped_transport:
         _verify_grouped_transport(schedule, input_rows, output_group)
     _verify_input_prefetch(schedule, input_rows, output_group, blocks, grouped_transport, input_prefetch_law)
-    _verify_input_first_use(schedule, input_rows, output_group, blocks, grouped_transport, input_first_use_law)
-    first_use_identity = _law_digest(input_first_use_law)
     _verify_batch_input_prefetch(
         schedule, input_rows, output_group, blocks, grouped_transport, batch_input_prefetch_law
     )
@@ -376,46 +368,7 @@ def _emit_convolution_schedule(
                 raise ValueError("unknown original rolling input effect")
             return input_rows.base
 
-        if reused_input is not None:
-            from merlin.compiler.target.systolic.convolution.input_residency import InvariantConvolutionInput
-
-            if type(reused_input) is not InvariantConvolutionInput:
-                raise ValueError("completed input reuse needs its original invocation lifetime owner")
-            rolling = reused_input.emit_reused_group(
-                rhs,
-                output_group,
-                builder,
-                lower,
-                complete,
-                blocks=blocks,
-                array_law=array_law,
-                readout_law=readout_law,
-                readout_transfer_law=readout_transfer_law,
-                ready_readout=ready_readout,
-                rhs_frontier=rhs_frontier,
-                rhs_frontier_law=rhs_frontier_law,
-                rhs_issue=rhs_issue,
-            )
-        elif input_first_use_law is not None:
-            from merlin.compiler.target.systolic.convolution.input_residency import emit_pending_input_images
-
-            rolling = emit_pending_input_images(
-                schedule,
-                output_group,
-                input_rows,
-                input_first_use_law,
-                builder,
-                lower,
-                complete,
-                array_law=array_law,
-                readout_law=readout_law,
-                readout_transfer_law=readout_transfer_law,
-                ready_readout=ready_readout,
-                output_tiles=blocks[0],
-                rhs_frontier=rhs_frontier,
-                rhs_issue=rhs_issue,
-            )
-        elif rhs_frontier_law is not None or input_prefetch_law is not None or batch_input_prefetch_law is not None:
+        if rhs_frontier_law is not None or input_prefetch_law is not None or batch_input_prefetch_law is not None:
             from merlin.compiler.target.systolic.spatial.rolling_lookahead import (
                 RollingBatchFrontier,
                 RollingLookaheadAdmission,
@@ -519,13 +472,10 @@ def _emit_convolution_schedule(
         or _law_digest(output_group) != group_identity
         or _law_digest(array_law) != array_identity
         or _law_digest(input_prefetch_law) != prefetch_identity
-        or _law_digest(input_first_use_law) != first_use_identity
         or _law_digest(batch_input_prefetch_law) != batch_prefetch_identity
     ):
         raise ValueError("original convolution schedule changed during target realization")
     result = schedule.summary()
-    if input_first_use_law is not None:
-        result = dict(result, input_first_use_admission=asdict(input_first_use_law))
     if input_prefetch_law is not None:
         result = dict(result, input_prefetch_admission=asdict(input_prefetch_law))
     if batch_input_prefetch_law is not None:
@@ -542,11 +492,7 @@ def _emit_convolution_schedule(
                     if output_group.output_rows == 1
                     else "source-row groups; K,N,M; exact per-row tails and ring union"
                 ),
-                completion=(
-                    "actual input RAW and real final group/last-use drains"
-                    if input_first_use_law is not None
-                    else "real final group drain and unchanged ring input-ready/last-use drains"
-                ),
+                completion="real final group drain and unchanged ring input-ready/last-use drains",
                 selected_by="original source row extent and explicitly owned RHS/SP/ACC capacity",
             ),
         )
@@ -565,9 +511,7 @@ def _emit_convolution_schedule(
                 + (output_group.output_rows - 1) * p.window.stride[0],
                 slots=input_rows.slots,
                 completion=(
-                    "actual target RAW before each input reader; real group drain before image reuse"
-                    if input_first_use_law is not None
-                    else "group transports complete before products; group drain before the next source-row stage"
+                    "group transports complete before products; group drain before the next source-row stage"
                     if grouped_transport
                     else "all original transport drains; group drain before the next source-row stage"
                 ),
@@ -638,14 +582,6 @@ def _emit_convolution_schedule(
         )
     if input_rows is not None:
         result = dict(result, resident_input_rows=input_rows.record(), rolling_transport=rolling)
-        if reused_input is not None:
-            result["spatial_output_group"]["completion"] = (
-                "completed invariant input view; unchanged real group/input-last-use/phase drains"
-            )
-            if "ring_read_horizon" in result["spatial_output_group"]:
-                result["spatial_output_group"]["ring_read_horizon"]["completion"] = (
-                    "same completed immutable full input union; no phase input overwrite"
-                )
     if spatial_iteration == "linear":
         result = dict(
             result,

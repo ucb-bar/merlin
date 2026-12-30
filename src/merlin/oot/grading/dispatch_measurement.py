@@ -17,7 +17,7 @@ from merlin.common.digest import canonical_sha256, sha256_file, sha256_text
 from merlin.common.placed_ir import UNITS
 from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
-from merlin.oot.grading import rtlchecks, run
+from merlin.oot.grading import measurement, rtlchecks, run
 from merlin.oot.grading.input import design_path
 from merlin.oot.grading.phase import harness
 from merlin.oot.grading.probe import Program, _run
@@ -82,13 +82,13 @@ def count_weight_commands(tools, artifact, directory, params, arrays, *, weight_
     }
 
 
-def _run_host_trial(tools, choice, manifest, target_design, text, directory, arrays, goldens, timeout):
+def _run_host_trial(tools, choice, manifest, target_design, text, directory, arrays, goldens, timeout, *, warmup):
     """Compile a verified placed host phase and use the same grading harness as a device trial."""
-    from merlin.compiler.interface import verify as verify_legacy
+    from merlin.compiler.interface import verify as verify_interface
     from merlin.compiler.placement.outlined import verify as verify_outlined
 
     module = ir.parse(text)
-    verify = verify_outlined if manifest.outlined_dispatches else verify_legacy
+    verify = verify_outlined if manifest.outlined_dispatches else verify_interface
     if verify(module, [target_design])["dispatches"]:
         raise ValueError("host trial still contains a device dispatch")
     module.verify()
@@ -100,8 +100,7 @@ def _run_host_trial(tools, choice, manifest, target_design, text, directory, arr
     elf = directory / "forward.elf"
     with run.cpu_pool.slot(label="compile dispatch trial on host"):
         artifact = compile_host(source, compiled, len(params), timeout, profile=tools.profile)
-        sources = harness(directory, params, arrays, goldens, exact_float=True,
-                          warmup=choice.engine.fidelity == "cycle-approx")
+        sources = harness(directory, params, arrays, goldens, exact_float=True, warmup=warmup, complete=True)
         if error := tools.link([*sources, artifact], elf, link_inputs=host_link_inputs(tools.profile)):
             raise ValueError(error)
     result = run.Outcome("forward", "dispatch_trial", {}, False, elf=str(elf), sha256=sha256_file(elf))
@@ -123,6 +122,9 @@ def measure(request):
     choice = run.select(
         manifest.target, engine=engine, fidelity=None if engine else "cycle-accurate", tools=tools
     )
+    protocol = measurement.invocation_protocol(request.get("invocation"),
+                                               default_warm=choice.engine.fidelity == "cycle-approx")
+    warmup = protocol == measurement.WARM_PROTOCOL
     admitted = load_bundle(request["bundle"])
     if sha256_file(admitted.path / "bundle.json") != request["bundle_sha256"]:
         raise ValueError("trial bundle differs from the pinned capture")
@@ -162,11 +164,11 @@ def measure(request):
             if request["designs"][manifest.target] != design.sha256:
                 raise ValueError("host trial differs from the pinned design")
             result = _run_host_trial(tools, choice, manifest, design, text, dest / "trial", arrays,
-                                     captured.goldens, timeout)
+                                     captured.goldens, timeout, warmup=warmup)
             trace = {}
         else:
             result, trace = _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arrays,
-                                              captured.goldens, request, dest, timeout, physical=physical)
+                                              captured.goldens, request, dest, timeout, warmup=warmup, physical=physical)
         if not result.passed or not result.cycles:
             raise ValueError(result.detail)
     tools_digest = {}
@@ -180,6 +182,7 @@ def measure(request):
                 except ToolNotFound:
                     tools_digest[name] = None
     context = {
+        "invocation_protocol": protocol,
         "repo": cache.tree_digest(repo, ignore=SNAPSHOT_IGNORE),
         "engine": choice.engine.name,
         "fidelity": choice.engine.fidelity,
@@ -196,7 +199,7 @@ def measure(request):
         "engine": choice.engine.name,
         "fidelity": choice.engine.fidelity,
         "scope": "whole_program",
-        "protocol": "warm_once_complete_measure_once" if choice.engine.fidelity == "cycle-approx" else "single_invocation",
+        "protocol": protocol,
         "engine_build": choice.engine_build,
         "elf_sha256": result.sha256,
         "executor": "host" if host else "oot",
@@ -207,7 +210,7 @@ def measure(request):
 
 
 def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arrays, goldens, request, dest, timeout,
-                      *, physical=None):
+                      *, warmup, physical=None):
     # The compiler receives the source and selected regions. The independent harness owns the outputs.
     selection = dest / "selection.json"
     selection.write_text(
@@ -230,7 +233,7 @@ def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arr
         manifest.compile,
         resolve(repo),
         Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input in PLACED_INPUTS,
-                exact_float=True, warmup=choice.engine.fidelity == "cycle-approx"),
+                exact_float=True, warmup=warmup, complete=True),
         0,
         0,
         dest / "trial",

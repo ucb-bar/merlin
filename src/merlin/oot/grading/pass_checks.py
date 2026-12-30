@@ -131,9 +131,8 @@ def stream(design, events):
         elif event["op"] == "fence":
             yield at, None, {}
         elif at in issued:
-            if (command := issued[at]).name is None:
-                raise Refuted(f"command {at} does not decode: {command.error}")
-            yield at, f"{command.name}.{command.form}", command.fields
+            command = issued[at]
+            yield at, command.checked_name(), command.fields
 
 
 def judge(design, before, after) -> tuple[str, str]:

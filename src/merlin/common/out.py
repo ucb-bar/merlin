@@ -1,12 +1,12 @@
 """The generated-output folder ``out/``: what is in it, how big it is, and how to keep it small (``merlin out``).
 
-The layout is fixed (docs/out-layout.md; the names come from :mod:`merlin.common.paths`)::
+The layout is fixed (docs/12-output-directories-and-cache/README.md; the names come from :mod:`merlin.common.paths`)::
 
     cached/       the shared store (merlin cache; never touched here)
     models/       captured model bundles, <workload>/<format>/{bundle,inspect,native}
     tools/        derived tool outputs reused across experiments, <tool>/<design>/
     experiments/  <design>/<name>/{experiment.json, runs/<run id>/run.json, ...} (merlin.common.experiment)
-    build/  artifacts/  runs/ (legacy)
+    build/  artifacts/
     archive/      <design>__<name>[__<run>].tar.zst (.tar.gz without zstd) and INDEX.tsv
     scratch/      ephemeral; gc removes entries older than a few days
     INDEX.md      written by :func:`write_index`
@@ -45,15 +45,14 @@ from merlin.common import disk, paths
 from merlin.common.experiment import MANIFEST, RUN, STUB
 
 #: Top-level areas in the order ``du`` attributes shared (hard-linked) bytes.
-AREAS = ("cached", "models", "tools", "experiments", "build", "artifacts", "runs", "archive", "scratch")
+AREAS = ("cached", "models", "tools", "experiments", "build", "artifacts", "archive", "scratch")
 ABOUT = {
     "cached": "shared content-addressed cache (merlin cache)",
     "models": "captured model bundles: <workload>/<format>/{bundle,inspect,native}",
     "tools": "derived tool outputs: <tool>/<design>/ (circt facts, cca)",
     "experiments": "one folder per experiment: <design>/<name>/runs/<run id>",
     "build": "build outputs",
-    "artifacts": "curated products for papers and releases",
-    "runs": "legacy aet suite runs",
+    "artifacts": "curated products for reports and releases",
     "archive": "packed cold experiments and runs, INDEX.tsv",
     "scratch": "ephemeral; removable after a few days",
 }
@@ -301,7 +300,7 @@ def du() -> dict[str, dict[str, Any]]:
     """``{area: {"bytes", "files", "newest", "known"}}`` for every top-level entry of ``out/``.
 
     A hard-linked file counts once, in the first area that holds it (``cached`` first). Entries that
-    are not part of the layout (``known`` false) are legacy folders still to be moved.
+    are not part of the layout have ``known`` false.
     """
     root = paths.out_dir()
     seen: set[tuple[int, int]] = set()
@@ -355,10 +354,10 @@ def write_index() -> Path:
     root.mkdir(parents=True, exist_ok=True)
     areas = du()
     area_rows = [(f"`{n}/`", disk.human(a["bytes"]), a["files"], day(a["newest"]),
-                  ABOUT.get(n, "not part of the layout (legacy; move it)")) for n, a in areas.items()]  # fmt: skip
+                  ABOUT.get(n, "not part of the layout")) for n, a in areas.items()]  # fmt: skip
     total = disk.human(sum(a["bytes"] for a in areas.values()))
     parts = [(f"# out/\n\nWritten by `merlin out index` at {_now()}. The layout is described in "
-              "docs/out-layout.md. Sizes count a hard-linked file once, in the first area listed.\n"),
+              "docs/12-output-directories-and-cache/README.md. Sizes count a hard-linked file once, in the first area listed.\n"),
              "## Areas\n", _table(("area", "size", "files", "last modified", "what"), area_rows),
              f"\nTotal: {total}.\n"]  # fmt: skip
     exps = [(f"`{e.design}/{e.name}`", e.runs, disk.human(e.bytes), day(e.last_used), e.status, e.source or "-")

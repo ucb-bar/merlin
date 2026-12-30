@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_configuration_loops.py
 """Persistent configuration loop motion checked by independent state execution."""
 
 from dataclasses import replace
@@ -241,7 +240,7 @@ def test_same_value_write_with_unknown_order_still_blocks_motion():
     assert hoist_loop_configuration(source, adapter).kernel == source
 
 
-# ---- the hoist_config counterexamples and the prefix the donor's verifier left unchecked ---------
+# ---- the hoist_config counterexamples and a moved prefix longer than the loop body ---------
 
 
 def test_a_setter_in_a_nested_loop_blocks_the_hoist():
@@ -271,7 +270,7 @@ def test_a_setter_after_an_earlier_use_is_not_a_prefix():
 
 
 def test_a_moved_prefix_cannot_be_longer_than_the_loop_body():
-    """The donor zipped the prefix against the body and never looked at the calls past its end."""
+    """Zipping the prefix against the body would never look at the calls past the end of the body."""
     source = CommandSchedule("short", (), (Loop("i", 3, (setup(),)),))
     padded = replace(source, body=(setup(), Call("reset", ()), replace(source.body[0], body=())))
     assert run(padded)[0] != run(source)[0]

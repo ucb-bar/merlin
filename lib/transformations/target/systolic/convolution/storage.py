@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/storage.py
 """Enumerate joint original convolution input, RHS and output storage choices."""
 
 from __future__ import annotations
@@ -340,16 +339,6 @@ del _definition
 # Validate selected convolution transport and output-group obligations.
 
 
-def _verify_input_first_use(schedule, rows, group, blocks, grouped, law):
-    if law is None:
-        return
-    from merlin.compiler.target.systolic.convolution.input_residency import PendingConvolutionInput
-
-    if not grouped or len(blocks) != 1:
-        raise ValueError("first-use input needs one complete original grouped consumer")
-    PendingConvolutionInput(schedule, group, rows, law, image=0)
-
-
 def _verify_batch_input_prefetch(schedule, rows, group, blocks, grouped, law):
     if law is None:
         return
@@ -552,7 +541,6 @@ def _verify_grouped_transport(schedule, input_rows, output_group):
 
 # Preserve the original public lookup and pickle identities.
 for _definition in (
-    _verify_input_first_use,
     _verify_batch_input_prefetch,
     _verify_input_prefetch,
     _phase_blocks,

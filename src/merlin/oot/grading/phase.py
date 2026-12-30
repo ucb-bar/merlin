@@ -179,7 +179,6 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
         template = template.replace("  forward({call});\n", "  forward({call});\n" + completion, 1)
         template = template.replace(' : "=r"(value));', ' : "=r"(value) :: "memory");', 1)
     if warmup:
-        # Adapted from mlsys27/megaphase@06967fa7c warm_profile_harness.py.
         # Keep one direct call to forward in main for Annotated Spike's PC
         # binding. Device completion is inside both invocation boundaries.
         declarations.insert(0, prototype + ";")
@@ -475,7 +474,8 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
                              dests=[lane_out / f"phase-{i}" for i in range(len(phases))],
                              shares=list(range(len(phases))), prunes=False)  # fmt: skip
         lane.finish = _settle(lane, phases, policy, keep or paired or warm, placement_evidence=placement_evidence,
-                              runtime_evidence=runtime_evidence)
+                              runtime_evidence=runtime_evidence, choice=choice, tools=tools, design=design,
+                              timeout=timeout_s)
         lanes.append(lane)
 
     def materials(index: int) -> tuple[list, None, list]:  # read when the first version builds the phase
@@ -496,7 +496,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
                 metrics["unpaired_phases"] = missing
                 if missing:
                     metrics["speedup"] = None
-                    if paired or os.environ.get("MERLIN_FINAL") == "1":
+                    if paired or measurement.final_evaluation():
                         result["passed"] = False
                         result["checks"].append({"name": "paired-timing", "passed": False,
                                                  "detail": "no comparable cycles for " + ", ".join(missing)})
@@ -520,7 +520,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
     grading = versions.Grading(found_versions, [lane.report for lane in lanes], out=str(out), decorate=decorate)
     options = dict(tools=tools, seed=0, timeout_s=timeout_s, jail=jail, isa=isa, unpinned=unpinned, keep=keep,
                    jobs=jobs, priority=priority, cap=choice.engine.limits[0], drop=True,
-                   share_execution=not (paired or placement_evidence and os.environ.get("MERLIN_FINAL") == "1"))
+                   share_execution=not paired)
     if paired:
         identity = {
             "protocol": measurement.WARM_PROTOCOL, "bundle_sha256": digest,
@@ -623,13 +623,15 @@ def _placement_evidence(placement: dict, timing: dict, elf_sha256: str, *, searc
     counts = {name.removeprefix("target.class."): count for name, count in features.items()
               if name.startswith("target.class.compute") and type(count) is int and count >= 0}
     computes = sum(counts.values()) if bound and counts else None
-    # The model decodes m, n, k from the actual commands. Each selected
-    # integer rank-2 contraction contributes its logical m*n*k once.
-    matrix_shapes = (row["shape"] for row in device_sites if row["kind"] == "integer")
-    expected_macs = sum(shape[0] * shape[1] * shape[3] for shape in matrix_shapes
-                        if len(shape) == 4 and shape[1] == shape[2])
+    from merlin.compiler.semantic.work import static_contractions
+
+    integer_sites = [row for row in device_sites if row["kind"] == "integer"]
+    work = static_contractions(integer_sites)
+    expected_macs = sum(work.values()) if work or not integer_sites else None
     observed_macs = features.get("target.useful_shape_macs") if bound else None
-    enough_work = expected_macs == 0 or (type(observed_macs) is int and observed_macs >= expected_macs)
+    enough_work = expected_macs == 0 or (
+        expected_macs is not None and type(observed_macs) is int and observed_macs >= expected_macs
+    )
     return {
         "schema": "merlin.phase_placement_evidence.v1", "elf_sha256": elf_sha256,
         "eligible_sites": eligible, "selected_sites": selected, "eligible_on_host": omitted,
@@ -637,13 +639,15 @@ def _placement_evidence(placement: dict, timing: dict, elf_sha256: str, *, searc
         "placement_site_count": len(sites),
         "observed_compute_by_class": counts if bound else {}, "observed_device_computes": computes,
         "expected_contraction_macs": expected_macs, "observed_device_macs": observed_macs,
+        **({"detail": "unknown integer contraction geometry"} if expected_macs is None else {}),
         "counter_window": {key: binding[key] for key in pcs} if bound else None,
         "runtime_scope": "whole phase",
         "passed": not omitted and computes is not None and (not selected or computes > 0) and enough_work,
     }
 
 
-def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False, runtime_evidence=False):
+def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False, runtime_evidence=False,
+            choice=None, tools=None, design=None, timeout=None):
     """A lane's ``finish``: the outcome takes its phase's name, fails on a forbidden instruction in its compile,
     and its directory is tidied at once (:func:`tidy`)."""
 
@@ -663,6 +667,12 @@ def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False, runti
             evidence = _placement_evidence(plan, timing, outcome.sha256, search=search or None) if plan else {
                 "passed": False, "detail": "no placement receipt from the shared frontend",
             }
+            if plan and not evidence["passed"] and choice is not None:
+                from merlin.oot.grading.window_evidence import reconcile
+
+                reconcile(evidence, plan, outcome, directory, choice=choice, design=design, timeout=timeout,
+                          tools=tools or execution.Tools.find(repo=lane.version.repo),
+                          prepared_sha256=phases[index].prepared_sha256)
             (directory / "placement-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
             outcome.profile["placement"] = evidence
             if not evidence["passed"]:

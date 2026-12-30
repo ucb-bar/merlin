@@ -50,7 +50,10 @@ from merlin.contracts.isa.command_binding import (
     _spec_layout as _spec_layout,
     load_command_binding as load_target,
 )
-from merlin.contracts.isa.execution import loop_env as _loop_env, loop_operation as _loop_operation, remember as _remember
+from merlin.contracts.isa.plane_history import PlaneHistory
+from merlin.contracts.isa.execution import (
+    loop_env as _loop_env, loop_operation as _loop_operation, remember as _remember, resolve_product,
+)
 from merlin.tools.cca.branch_constraints import BranchConstraints
 from merlin.tools.cca.effects import write_note
 from merlin.tools.cca.loops import natural_loops
@@ -515,13 +518,17 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     calls: dict[int, tuple[int, int]] = {}  # call site -> (resume address, calls)
     callees: dict[int, int] = defaultdict(int)  # function entry -> times entered
     events, sites, skipped, clobbers = [], {}, {}, {}
+    linear = True
+    scalar_bytes = {}
     steps, stop, slot = 0, None, None  # slot: the redirect waiting for its delay slot
     decisions = Decisions(assume_branches, assume_jumps, path, count_visits=explore_branches)
     predicates = BranchConstraints() if explore_branches else None
     implications = []
     latest: dict[str, int | None] = {}  # "<command>.<field>" -> its value at the command's last execution
+    planes = PlaneHistory(target.plane_program) if target.plane_program else None
     latest_relative: set[str] = set()  # those of them computed from the chosen stack pointer
     lost_controller_state = False
+    positions = {n: {} for n in target.hardware_loops}
     launches = {n: 0 for n in target.hardware_loops}  # hardware loop -> launches so far
     banks = {n: [{"values": dict(hl.resets), "relative": set(), "pcs": {}} for _ in range(hl.slots)]
              for n, hl in target.hardware_loops.items()}
@@ -564,6 +571,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
             line = (objdump or {}).get(pc) or program.lines.get(pc, (None, None))[1]
             cached = decoded[pc] = (word, size, inst, line or (text(inst, m) if inst else f".word 0x{word:08x}"))
         word, size, inst, asm = cached
+        linear = linear and pc == steps
         steps += 1
         nxt = pc + (size if m.pc_unit == "byte" else 1)
         kind = None  # "call" or "ret" when this transfer leaves the function
@@ -595,6 +603,13 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 if hl is not None and lost_controller_state:
                     stop = {"pc": pc, "reason": "controller slot is unknown after an unsupported command"}
                     break
+                if hl is not None and hl.progress is not None:
+                    guard = hl.progress
+                    live = guard({k: fields.get(k) for k in guard.names if k not in relative})
+                    if live != 1:
+                        why = "launch cannot start" if live == 0 else "indeterminate launch progress"
+                        stop = {"pc": pc, "reason": f"{name}: {why} ({guard.text})"}
+                        break
                 if hl is not None:
                     in_slot = launches[name] % hl.slots
                     bank = banks[name][in_slot]
@@ -647,6 +662,10 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                             event["loop"] = len(operations)
                         operations.append(_loop_operation(hl, len(operations), pc, event and event["seq"], in_slot, bank,
                                                           env, relative, fields, effect, read))
+                        if hl.rotation:
+                            known = {k: v for k, v in env.items() if k not in relative}
+                            operations[-1]["rotation"] = hl.rotation.sample(positions[name], known)
+                        resolve_product(operations[-1], target, env, relative)
                     for prefix, condition in hl.overwrites:
                         if condition(env) != 0:  # holds, or unknown
                             for key in [k for k in latest if k.startswith(prefix + ".")]:
@@ -656,6 +675,11 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     for key, _ in hl.resets:
                         bank["pcs"].pop(key, None)
                     launches[name] += 1
+                if planes and event is not None:
+                    operation = operations[event["loop"]] if "loop" in event else None
+                    issued = planes.observe(name, event["seq"], env, relative, read, effect, operation)
+                    if issued:
+                        event["plane_write"] = issued
                 owner = configures.get(name)
                 if owner is not None:
                     bank = banks[owner][launches[owner] % target.hardware_loops[owner].slots]
@@ -688,6 +712,10 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     continue
             visit = decisions.visit(pc) if inst.kind in ("branch", "jalr") else 0
             base = state.reg_ids[inst.rs1]  # before a jalr links over it
+            if target.timing_isa and linear and inst.kind in ("load", "store"):
+                value = state.regs[inst.rs1]
+                if value is not None and not state.relative(base):
+                    scalar_bytes[pc] = (value + inst.imm) & m.mask
             result = execute(state, pc, inst)
             if target.effects and len(events) < max_events and result.memory_write is not None:
                 address, size = result.memory_write
@@ -774,6 +802,17 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                           "loops": [lp["id"] for lp in sorted(inner, key=lambda lp: len(lp["body"]))]})
     commands = sum(site["count"] for site in sites.values())
     entry_name = entry if isinstance(entry, str) and entry else program.symbol_at(entry_pc)
+    timing = {}
+    if target.timing_isa and program.kind == "words":
+        from merlin.contracts.hardware.bank_ports import BankPort
+
+        from .bank_timing import bank_timing
+
+        port = BankPort.read(target.spec["semantics"]["bank_port"])
+        if linear and commands == len(events) and stop["reason"] in ("ecall", "ebreak", "ran past the last instruction"):
+            timing["bank_timing"] = bank_timing(target.timing_isa, port, events, program.words[:steps], scalar_bytes)
+        else:
+            timing["bank_timing"] = {"status": "unresolved", "reason": "requires a complete straight-line word stream"}
     return {
         "schema": SCHEMA,
         "program": {"path": program.path, "sha256": program.sha256, "kind": program.kind,
@@ -798,6 +837,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                    "assumptions": decisions.rows(texts),
                    **({"derived_branches": implications} if implications else {}),
                    "memory_writes": written, "hardware_loops": dict(launches)},
+        **timing,
         "findings": list(outside.values()),
         "hardware_loops": operations,
         "commands": _command_table(target, sites),

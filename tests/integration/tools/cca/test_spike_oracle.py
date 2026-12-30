@@ -79,7 +79,7 @@ def test_cca_lifts_the_full_command_stream_spike_executes(elf, tmp_path):
     trace, why = spike_trace(Path(spike), elf, program.symbols["main"], skip, stop,
                              float(os.environ.get("MERLIN_SPIKE_TIMEOUT", 900)))
     if trace is None:
-        pytest.skip(f"oracle unavailable: {why}")
+        pytest.skip(f"the Spike in MERLIN_SPIKE gave no trace: {why}")
     lifted = lift(program, target, registers={"a0": 0, "a1": 0, **oracle.entry_registers(trace)},
                   budget=int(os.environ.get("MERLIN_CCA_BUDGET", 100_000_000)), max_events=1_000_000,
                   path=trace.path)

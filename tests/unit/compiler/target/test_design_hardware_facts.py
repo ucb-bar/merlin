@@ -11,7 +11,8 @@ import yaml
 from merlin.compiler.hardware.isa import spec as isa_spec
 from merlin.compiler.hardware.isa.dialect_generation import encode_instruction
 from merlin.compiler.target.common.pipeline.selected_contracts import design_scheduling_contracts
-from merlin.contracts import hardware_facts, load_design
+from merlin.contracts.hardware import facts as hardware_facts
+from merlin.contracts import load_design
 
 DESIGN = Path(__file__).resolve().parents[4] / "examples" / "designs" / "gemmini" / "spec"
 ORDER = ("rd", "xs2", "xs1", "xd", "rs1", "rs2")

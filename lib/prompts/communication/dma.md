@@ -4,7 +4,7 @@ title: Explicit DMA engines
 requires: ["explicit_dma"]
 any: []
 facts: ["Machine.units[].in_flight", "Machine.units[].kind", "Machine.units[].executes_on", "Machine.latencies[].completion", "Machine.syncs[]", "Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.memories[].banks", "Design.software.memories.*.address_unit", "Design.software.address_spaces", "Design.software.programming.wait_instructions", "Design.software.programming.completion"]
-sources: ["merlin-full-model@e7df771e8: src/merlin/targetgen/generate_prompt.py", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/movement.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/overlap.md"]
+sources: []
 ---
 
 # Explicit DMA engines

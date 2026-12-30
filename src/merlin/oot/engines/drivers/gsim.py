@@ -1,6 +1,6 @@
-"""gsim: elaborated RTL compiled to C++ by gsim (``github.com/copparihollmann/gsim``).
+"""gsim: elaborated RTL compiled to C++ by gsim.
 
-gsim emits a C++ model from the SoC's FIRRTL; the chipyard harness in that repository links
+gsim emits a C++ model from the SoC's FIRRTL; the chipyard harness that comes with it links
 it with the test chip's TSI loader, UART and ``mm_magic`` memory. Role: ``emulator``. The
 command is the emulator followed by ``run.args`` (e.g. ``["{elf}", "+loadmem={elf}",
 "+max-cycles=N"]``): the UART goes to stdout, the guest's exit code becomes the process's,

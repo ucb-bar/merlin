@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/spatial/rolling_window.py
 """Counted initial/frontier row transport for source-exact NHWC windows.
 
 The compact checker reads actual SCF/arith/typed-effect IR. It proves address
@@ -32,7 +31,6 @@ from merlin.compiler.target.common.library_sources import admission_point
 from merlin.compiler.target.systolic.convolution.windows import Window2D
 from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
 
-# ---- rolling_window ----------------------------------------------------------------------------
 
 SCHEMA = "merlin.rolling_window"
 GROUP_SCHEMA = "merlin.grouped_rolling_window"

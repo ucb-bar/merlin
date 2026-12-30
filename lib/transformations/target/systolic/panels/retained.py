@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/retained.py
 """Retained-operand choices and independent dense reduction coverage checks."""
 
 from __future__ import annotations
@@ -23,8 +22,6 @@ from merlin.compiler.target.systolic.panels.construction import DRAIN, _calls, _
 from merlin.compiler.target.systolic.planning import (  # noqa: F401 - callers import the choices from here
     DenseRetainedChoice, dense_m_panel_capacity, dense_retained_choices,
 )
-
-# ---- dense_retained ----------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

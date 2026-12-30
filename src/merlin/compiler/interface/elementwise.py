@@ -19,16 +19,17 @@ from merlin.contracts.numerics.arithmetic import signed
 from merlin.contracts.numerics.elementwise import (
     BINARY, EXACT, MAX_POOL, PREDICATES, SUM, UNARY, is_nan, reference_table, table_operation,
 )
-from merlin.contracts.numerics.readout import scale_bits
+from merlin.contracts.numerics.readout import local_i8_readout, scale_bits
 
 
 @dataclass(frozen=True)
 class Sum:
-    """clamp(a + b + offset) of two signed byte tensors."""
+    """Saturate the widened sum and optional offset to signed bytes, optionally applying ReLU."""
 
     operation: str
     offset: int
     shape: tuple[int, ...]
+    relu: bool = False
 
 
 @dataclass(frozen=True)
@@ -191,11 +192,17 @@ def saturating_sum(block):
         found, = evaluate_lanes(block, (lhs, rhs))
     except ReferenceError as error:
         raise InterfaceError(f"not a pointwise body: {error}") from None
-    exact, inside = lhs.astype(np.int64) + rhs, (found > -128) & (found < 127)
-    _require(inside.any(), "a constant result is not a sum")
-    offset = int((found - exact)[inside][0])
-    _require(np.array_equal(found, np.clip(exact + offset, -128, 127)), "the body is not a saturating sum")
-    return Sum(SUM, offset, typ.get_shape())
+    exact = lhs.astype(np.int64) + rhs
+    # An unsaturated lane determines the offset. Check all 65,536 pairs, including
+    # negative sums that distinguish the two readouts and positive saturation.
+    for lower in (-128, 0):
+        interior = np.flatnonzero((found > lower) & (found < 127))
+        if interior.size:
+            i = interior[0]
+            offset = int(found[i] - exact[i])
+            if np.array_equal(found, np.clip(exact + offset, lower, 127)):
+                return Sum(SUM, offset, typ.get_shape(), relu=lower == 0)
+    raise InterfaceError("the body is not a saturating sum")
 
 
 def maximum_pool(block):
@@ -361,6 +368,11 @@ def mapping(design, name, result):
         _require(result.operation in arithmetic["operations"]
                  and design.numerics["formats"][arithmetic["format"]] == signed(8),
                  f"the mapping computes no {result.operation} of bytes")
+        if result.operation == SUM and result.relu:
+            try:
+                local_i8_readout(design, declared["storage"], relu=True)
+            except ValueError as error:
+                raise InterfaceError(str(error)) from None
         if result.operation == MAX_POOL:
             _pools(design, declared["storage"], arithmetic["format"], result.window)
         return declared
@@ -467,7 +479,7 @@ def _placed(design, name, forward, signature, body):
     return ir.print_generic(module)
 
 
-def sum_witness(design, name, shape, offset):
+def sum_witness(design, name, shape, offset, *, relu=False):
     """Draw one saturating sum over tensors of ``shape``."""
     typ = f"tensor<{'x'.join(map(str, shape))}xi8>"
     dims = ", ".join(f"d{axis}" for axis in range(len(shape)))
@@ -481,7 +493,7 @@ def sum_witness(design, name, shape, offset):
           %wide_x = arith.extsi %x : i8 to i32
           %wide_y = arith.extsi %y : i8 to i32
           %offset = arith.constant {offset} : i32
-          %low = arith.constant -128 : i32
+          %low = arith.constant {0 if relu else -128} : i32
           %high = arith.constant 127 : i32
           %sum = arith.addi %wide_x, %wide_y : i32
           %moved = arith.addi %sum, %offset : i32

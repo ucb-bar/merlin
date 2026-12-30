@@ -1,5 +1,6 @@
 """Lower tensor graphs with synchronous calls to native device routines."""
 
+from dataclasses import asdict
 from math import prod
 from pathlib import Path
 
@@ -90,13 +91,14 @@ def merge_loops(function):
     eliminate_dead(function)
 
 
-def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes=1,
-              reuse_host_temporaries=False, join_in_place=False, timeout=300):
+def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes=1, data_cache=None,
+              reuse_host_temporaries=False, join_in_place=False, timeout=300, contractions=None, stats=None):
     """Keep fixed host temporaries in a caller-owned arena and lower all remaining host IR."""
     from merlin.infra.mlir import tensor_to_llvm
     from merlin.infra.processes import run
     from merlin.compiler.global_opt.host_contraction import block_host_contractions
-    from merlin.compiler.global_opt.host_views import fold_repeated_reads
+    from merlin.compiler.global_opt.host_permute import block_host_permutes
+    from merlin.compiler.global_opt.host_views import fold_repeated_reads, lower_pitched_copies
     from merlin.compiler.ir.certificates import ir_text
     from merlin.runtime.artifact import llvm_tool
     from merlin.runtime.host_math import clamp_before_rounding, move_bf16_as_integers, widen_strict_exp
@@ -109,7 +111,7 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
         raise ValueError("native host assembly requires a tensor-only input ABI")
     merge_loops(function)
     lower_tensor_recurrences(module, entry_symbol=function.sym_name.data)
-    block_host_contractions(function, lanes=contraction_lanes)
+    block_host_contractions(function, lanes=contraction_lanes, stats=contractions)
     if fold_repeated_reads(function):
         eliminate_dead(function)
     readonly = builtin.BoolAttr.from_bool(False)
@@ -148,6 +150,9 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
                 raise ValueError("a native device call requires static, contiguous buffers")
     function = ir.entry_function(module)
     symbol, public = function.sym_name, function.sym_visibility
+    copies = lower_pitched_copies(function)
+    if copies and stats is not None:
+        stats["pitched_copies"] = copies
     temporary_bytes = place_host_temporaries(function, reuse=reuse_host_temporaries)
     if temporary_bytes:
         function.properties["sym_name"] = builtin.StringAttr(f"{symbol.data}_with_scratch")
@@ -157,6 +162,12 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     module.verify()
     header, body = ir.print_generic(module).split("\n", 1)
     buffered.write_text("\n".join((header, *(line for _, line in globals_.values()), body)))
+    # Tile after arena assignment, when each host move has fixed backing storage.
+    # Device calls keep their original operands and order.
+    if data_cache is not None:
+        buffered, count = block_host_permutes(module, buffered, directory, data_cache, timeout=timeout, fused=True)
+        if count and stats is not None:
+            stats["blocked_permutes"] = count
     final = directory / "host.llvm.mlir"
     run([tool, buffered, f"--pass-pipeline=builtin.module({tail}", "-o", final],
         timeout=timeout, log=directory / "host-lowering.log")
@@ -167,7 +178,7 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     return final, temporary_bytes
 
 
-def compile_host_graph(module, directory: Path, tools, *, timeout=300):
+def compile_host_graph(module, directory: Path, tools, *, timeout=300, contractions=None, stats=None):
     """Compile the host of a mixed graph after replacing device operations with typed calls.
 
     Device symbols remain external. A private scratch arena backs the fixed
@@ -184,7 +195,8 @@ def compile_host_graph(module, directory: Path, tools, *, timeout=300):
     count = len(inputs) + len(outputs)
     profile = tools.profile or HostProfile()
     final, scratch = bufferize(module, directory / "host.mlir", directory, expand_bf16=profile.expand_bf16,
-                               contraction_lanes=profile.contraction_lanes,
+                               contraction_lanes=profile.contraction_lanes, contractions=contractions,
+                               data_cache=profile.data_cache, stats=stats,
                                reuse_host_temporaries=profile.reuse_host_temporaries,
                                join_in_place=profile.join_in_place, timeout=timeout)
     name = "forward_with_scratch" if scratch else "forward"
@@ -244,7 +256,11 @@ def finish_host_graph(directory: Path, record, tools, *, source_text: str, timeo
         device = assemble_llvm(device_ir, work / "device.o", entry=None, parameter_count=None,
                                target_triple=profile.target_triple, object_flags=profile.object_flags,
                                compatible_triples=profile.compatible_triples, timeout=timeout)
-    host, scratch = compile_host_graph(module, work, tools, timeout=timeout)
+    from merlin.compiler.global_opt.host_contraction import HostContractions
+
+    contractions = HostContractions()
+    stats = {}
+    host, scratch = compile_host_graph(module, work, tools, timeout=timeout, contractions=contractions, stats=stats)
     if device.suffix != ".o":
         device_object = work / "device.o"
         run([tools.cc, *tools.cflags, "-c", device, "-o", device_object], timeout=timeout)
@@ -253,7 +269,9 @@ def finish_host_graph(directory: Path, record, tools, *, source_text: str, timeo
     run([tools.cc, "-nostdlib", "-r", host, device, "-o", artifact], timeout=timeout, log=work / "link.log")
     record["artifact"] = artifact.relative_to(directory).as_posix()
     record["host_compilation"] = {"source": record["host_graph"], "temporary_bytes": scratch,
-                                  "device_artifact": device.relative_to(directory).as_posix()}
+                                  "device_artifact": device.relative_to(directory).as_posix(), **stats}
+    if contractions.sites:
+        record["host_compilation"]["static_fp_contractions"] = asdict(contractions)
     if tools.profile and tools.profile.optimize_host_ir:
         record["host_compilation"]["llvm_opt_pipeline"] = "default<O2>"
     if tools.profile and tools.profile.contraction_lanes > 1:

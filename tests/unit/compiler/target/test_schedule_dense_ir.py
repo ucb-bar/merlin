@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_schedule_dense_ir.py
 """Schedule IR choices must alter real operands and retain independent checks."""
 
 from dataclasses import replace

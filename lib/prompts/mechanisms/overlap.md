@@ -4,7 +4,7 @@ title: Overlap mechanisms
 requires: []
 any: ["explicit_dma", "queued_dependency", "scratchpad"]
 facts: ["Machine.units[].in_flight", "Machine.syncs[].orders", "Machine.latencies[].completion", "Machine.syncs[].depth", "Machine.units[].executes_on", "Machine.memories[].rows", "Machine.units[].queue", "Design.software.programming.hazard_policy", "Design.software.readout_bindings", "Machine.memories[].accumulates", "Machine.memories[].row_bytes"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/overlap.md"]
+sources: []
 ---
 
 # Overlap mechanisms

@@ -94,7 +94,8 @@ def verify_products(placed_text, host, bindings, commands, design, *, report=Non
         shape = placed_abi[0][0]
         if planned.offset is not None and not planned.window and len({at for at, _ in called}) == 1 and sorted(called[0][0]) == sorted(shape):
             called = [(shape, dtype) for _, dtype in called]  # a sum is the same in any layout its buffers share
-        same = (planned.window, planned.offset) == (routines[symbol].window, routines[symbol].offset)
+        actual = routines[symbol]
+        same = (planned.window, planned.offset, planned.sum_relu) == (actual.window, actual.offset, actual.sum_relu)
         if (host is not None and called != placed_abi) or placed_abi != command_abi or not same:
             raise ScheduleError(f"{symbol}: placed product, command schedule and host ABI disagree")
         if placed_abi[-1][1] == "i8" and planned.offset is None:

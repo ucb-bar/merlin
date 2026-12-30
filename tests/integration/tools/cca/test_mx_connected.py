@@ -1,7 +1,7 @@
-"""Replay retained connected MX compiler publications, including ABI stack arguments.
+"""Replay connected MX-Gemmini compiler outputs, including ABI stack arguments.
 
-MERLIN_MX_CONNECTED=out/development/optimization-tools/scheduling-without-cca/mx-current-connected \
-    MERLIN_GEMMINI_MX_FACTS=out/tools/circt/gemmini-mx pytest tests/integration/tools/cca/test_mx_connected.py
+MERLIN_MX_CONNECTED is the output directory of tests/integration/designs/mx_gemmini/replay_connected.py and
+MERLIN_GEMMINI_MX_FACTS the extracted facts directory of the MX-Gemmini design.
 """
 
 import gzip

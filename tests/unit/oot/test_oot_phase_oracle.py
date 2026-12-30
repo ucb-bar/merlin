@@ -57,7 +57,7 @@ def test_non_finite_values_must_match_in_place(tmp_path):
 
 
 def test_two_ulp_on_a_small_output_passes_as_the_reference_backend_needs(tmp_path):
-    """The donor backend's public-phase outputs: bit-identical to Merlin's reference, 1-2 ulp from the capture."""
+    """Outputs of a reference backend can be bit-identical to Merlin's reference and still 1-2 ulp from the capture."""
     golden = np.array([0xBD876410, 0x3D1261E5], np.uint32).view(np.float32)
     produced = np.array([0xBD87640F, 0x3D1261E7], np.uint32).view(np.float32)
     assert _harness_says(produced, golden, tmp_path)

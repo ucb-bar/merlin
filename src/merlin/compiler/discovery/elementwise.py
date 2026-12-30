@@ -12,7 +12,8 @@ from merlin.compiler.interface.elementwise import complete, mapping, recognize
 from merlin.compiler.interface.moves import SETUP
 
 
-def _dependencies(root):
+def dependencies(root):
+    """Return boundary tensors, private operations and clonable setup for a lane or window."""
     block = root.parent_block()
     members, setup, inputs = {root}, set(), []
     pending = [(value, 0) for value in root.operands]
@@ -57,7 +58,7 @@ def computation(root, positions, *, shared_setup=False):
 
     With ``shared_setup``, a setup operation names every site that shares it, and its copy names none.
     """
-    sources, members, setup = _dependencies(root)
+    sources, members, setup = dependencies(root)
     block = Block(arg_types=[source.type for source in sources])
     values = dict(zip(sources, block.args, strict=True))
     for op in sorted(members | setup, key=positions.__getitem__):

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/spatial/rolling_lookahead.py
 """Bounded transport issue with original rolling consumers and real drains.
 
 This source transform grants no target overlap or asynchronous completion.
@@ -37,8 +36,6 @@ from merlin.compiler.target.systolic.spatial.rolling_window import (
     rolling_window_text,
     verify_grouped_rolling_window,
 )
-
-# ---- rolling_lookahead -------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

@@ -2,8 +2,8 @@ from copy import deepcopy
 from pathlib import Path
 
 from merlin.contracts import load_design
-from merlin.contracts.quant_proof import floating_recipe
-from merlin.contracts.readout import recipe
+from merlin.contracts.numerics.proof import floating_recipe
+from merlin.contracts.numerics.readout import recipe
 from merlin.oot.repository.hooks import admit_recipe
 from merlin.oot.repository.scheme_contracts import design_schemes, validate
 

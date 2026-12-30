@@ -10,6 +10,8 @@ import math
 from collections import Counter
 from pathlib import Path
 
+from merlin.compiler.semantic.work import static_contractions
+
 
 def _count(value):
     return type(value) is int and value >= 0
@@ -171,31 +173,10 @@ def _roof(counts, model, cycles, macs):
     }
 
 
-def _static_contractions(sites):
-    """Count one visit to each canonical integer placement site, including zero taps.
-
-    The placement pass admits only the MxK, KxN and BxMxK, BxKxN indexing
-    maps for this kind. Other sites can have different indexing or no MACs.
-    """
-    work = Counter()
-    for site in sites:
-        if site.get("kind") != "integer":
-            continue
-        dims = site["shape"]
-        if len(dims) not in (4, 6) or not all(_count(d) and d for d in dims):
-            return {}
-        split = len(dims) // 2
-        lhs, rhs = dims[:split], dims[split:]
-        if lhs[:-2] != rhs[:-2] or lhs[-1] != rhs[-2]:
-            return {}
-        work[site["placed"]] += math.prod(lhs) * rhs[-1]
-    return dict(work)
-
-
-def host_loops(directory):
-    """Inventory static, bufferized Linalg bodies. Loop trips and time are unknown."""
+def _host_inventory(directory):
+    """Inventory bufferized operations once. Dynamic frequencies remain unknown."""
     from xdsl.dialects.linalg.ops import GenericOp
-    from xdsl.dialects.memref import MemRef
+    from xdsl.dialects.memref import CopyOp, MemRef
     from merlin.compiler.frontend.ir import parse
 
     path = directory / "compile" / "host" / "buffers.mlir"
@@ -203,7 +184,17 @@ def host_loops(directory):
         return None
     module = parse(path.read_text(), dialects=(MemRef,))
     loops = []
+    copies = {"sites": 0, "known_payload_bytes": 0, "unknown_sizes": 0}
     for op in module.walk():
+        if isinstance(op, CopyOp):
+            copies["sites"] += 1
+            source = op.source.type
+            shape = source.get_shape()
+            bits = getattr(source.element_type, "bitwidth", None)
+            if not _count(bits) or not bits or bits % 8 or any(d < 0 for d in shape):
+                copies["unknown_sizes"] += 1
+            else:
+                copies["known_payload_bytes"] += math.prod(shape) * (bits // 8)
         if not isinstance(op, GenericOp):
             continue
         shapes = [out.type.get_shape() for out in op.outputs]
@@ -216,7 +207,40 @@ def host_loops(directory):
             if all(d >= 0 for shape in shapes for d in shape) else None,
             "body": " ".join(inst.name for inst in op.body.block.ops),
         })
-    return loops
+    return loops, copies
+
+
+def host_loops(directory):
+    """Static Linalg bodies retained for per-site inspection."""
+    inventory = _host_inventory(directory)
+    return inventory[0] if inventory is not None else None
+
+
+def _host_contractions(directory):
+    """Only expose aggregate integer fields from the host compilation receipt."""
+    path = directory / "compile" / "compile.json"
+    if not path.is_file() or path.resolve() != directory.resolve() / "compile" / "compile.json":
+        return None
+    record = json.loads(path.read_bytes())
+    if record.get("schema") == "merlin.oot.compile":
+        record = record.get("host_compilation", {})
+    elif record.get("schema") != "merlin.runtime.host-phase.v1":
+        return None
+    summary = record.get("static_fp_contractions")
+    if not isinstance(summary, dict):
+        return None
+    lanes = record.get("contraction_lanes", 1)
+    fields = ("sites", "macs", "max_width", "blocked_sites", "blocked_macs")
+    if not (_count(lanes) and 1 <= lanes <= 8 and all(_count(summary.get(k)) for k in fields)):
+        return None
+    if (not 0 < summary["max_width"] <= summary["macs"]
+            or not 0 < summary["sites"] <= summary["macs"]
+            or summary["blocked_sites"] > summary["sites"]
+            or summary["blocked_macs"] > summary["macs"]
+            or bool(summary["blocked_sites"]) != (min(lanes, summary["max_width"]) > 1)
+            or bool(summary["blocked_macs"]) != bool(summary["blocked_sites"])):
+        return None
+    return {"lanes": lanes, **{key: summary[key] for key in fields}}
 
 
 def _placement(directory):
@@ -239,7 +263,9 @@ def _placement(directory):
         return None
     return {
         "sites": dict(sites),
-        "static_integer_macs": _static_contractions(data["sites"]),
+        **({"host_gaps": data["host_gaps"]} if data.get("host_gaps") else {}),
+        **({"fusion": data["fusion"]} if data.get("fusion") else {}),
+        "static_integer_macs": static_contractions(data["sites"]),
         "dispatches": data["dispatches"],
         "device_site_fraction": _ratio(
             sum(sites.values()) - sites["host"], sum(sites.values())
@@ -362,12 +388,19 @@ def analyze(report, *, model_path=None, directory=None):
             from xdsl.utils.exceptions import ParseError
 
             try:
-                loops = host_loops(directory)
-                if loops is not None:
+                inventory = _host_inventory(directory)
+                if inventory is not None:
+                    loops, copies = inventory
+                    result["static_host_copies"] = copies
                     result["host_loops"] = loops
                     result["host_generic_sites"] = len(loops)
             except (ParseError, OSError, ValueError, AttributeError, TypeError):
                 result["missing"].append("host_loops")
+            try:
+                if contractions := _host_contractions(directory):
+                    result["static_host_fp_contractions"] = contractions
+            except (OSError, ValueError, AttributeError, TypeError):
+                result["missing"].append("static_host_fp_contractions")
             placement = _placement(directory)
             result["placement"] = placement
             if placement and (work := placement["static_integer_macs"]):

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/readouts.py
 """Batch independent readout epochs in the actual counted panel schedule.
 
 The target supplies ordered store/configuration snapshot and backpressure

@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parents[2]
 UNIT = ROOT / "tests/unit"
 #: Test files that together make every checker in CHECKERS accept schedules.
 SOURCES = [
+    "compiler/target/test_window_spans.py", "compiler/target/test_window_groups.py",
+    "compiler/target/test_regular_steps.py",
     "compiler/pipeline/test_quantized_mean.py",
     "compiler/pipeline/test_pipeline.py::test_transforms_run_in_plan_order_and_are_checked_each",
     "verification/test_schedule.py", "compiler/schedule/test_rolling_cli.py",

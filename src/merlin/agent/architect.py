@@ -58,7 +58,7 @@ from merlin.agent.loops import Loop
 from merlin.agent.nodes.steps import snapshot as snapshots
 from merlin.agent.nodes.steps.background import Grades, Result, fill
 from merlin.agent.nodes.steps.base import RETRY, RoundContext, log
-from merlin.agent.nodes.steps.decide import StopReason, before_round, shortfall_key
+from merlin.agent.nodes.steps.decide import StopReason, before_round, shortfall_key, turn_seconds
 from merlin.agent.nodes.steps.grade import Ladder, Verdict, check_kernel_fixtures, ladder_from_tiers
 from merlin.agent.nodes.steps.snapshot import IGNORE
 from merlin.agent.nodes.tools import (
@@ -199,9 +199,8 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
       directory, which may not exist yet; the sandbox masks it all the same);
     - of the checkout's examples and outputs, everything but the design's spec, what the task hands the
       author and its own run;
-    - in a task folder: the other tasks, the project's folders and loose files, and the checkout's neighbours;
-    - ``$MERLIN_AGENT_DENY``, from the environment and from ``.env``: what only this machine holds, such as the
-      hardware vendor's own kernels or notes that would answer the task;
+    - ``$MERLIN_AGENT_DENY``, from the environment and from ``.env`` (paths joined by ``os.pathsep``): what only
+      this machine holds, such as the hardware vendor's own kernels or notes that would answer the task;
     - the inputs the run supplies to tools (``task.tool_inputs``), in every arm: an arm without the tool
       must not read what the tool would have been given.
     """
@@ -255,28 +254,6 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
         references.append(root / ".env")
         # Readable .pth files can supply third-party dependencies. Hide the package paths themselves.
         references.extend(path for path in root.glob(".venv/**/site-packages/merlin*") if path.suffix != ".pth")
-        # A checkout in a task folder, or in a copy below one: the other tasks, the project's own folders,
-        # the files beside them (papers, archives) and the checkout's neighbours in its task.
-        tasks = next((path for path in root.parents if path.name == "tasks" and (path.parent / "repos").is_dir()), None)
-        if tasks:
-            project, task = tasks.parent, tasks / root.relative_to(tasks).parts[0]
-            references.extend(project / name for name in (
-                "main", "repos", "private", "experiments", "paper", "examples", "venvs",
-            ))
-            references.extend(path for path in project.iterdir() if path.is_file())
-            references.extend(path for path in tasks.iterdir() if path != task)
-            keep = {root, Path(tempfile.gettempdir()).resolve(), *given}
-            # The sandbox helper is a link to the selected CLI. Keep its
-            # installation reachable even when it lives beside this checkout.
-            cli = shutil.which("codex")
-            install = Path(cli).resolve().parent if cli else None
-            for path in task.iterdir():
-                if any(path in (kept, *kept.parents) for kept in keep):
-                    continue
-                if install and path in install.parents:
-                    references.extend(library_hidden(path, {install}))
-                elif path != install:
-                    references.append(path)
         if config.compiler_profile == "native":
             locations = dict.fromkeys([*map(Path, filter(None, sys.path)), *root.glob(".venv/**/site-packages")])
             for location in locations:
@@ -625,10 +602,10 @@ class Architect:
         cfg = self.config
         scratch = self.run_dir / "scratch"
         scratch.mkdir(exist_ok=True)
-        base = replace(cfg.codex, deny_read=self.deny, read=(self.run_dir, *cfg.inputs.values()), temp=scratch)
+        prompt_dir = self.run_dir / "prompts"
+        base = replace(cfg.codex, deny_read=self.deny, read=(prompt_dir, *cfg.inputs.values()), temp=scratch)
         author_lowering = bool(cfg.oot and cfg.oot.author_lowering)
         guide_instructions, guide_records = self._optimization_guides()
-        prompt_dir = self.run_dir / "prompts"
         prompt_dir.mkdir(exist_ok=True)
         if guide_records:
             write_json(prompt_dir / "optimization-guides.json", guide_records)
@@ -738,7 +715,8 @@ class Architect:
             reason = self._settle(state, sessions, grades, state.next_round - 1 - ahead)
             if reason is None:
                 deadline = self.config.authoring_deadline
-                if deadline is not None and time.time() >= deadline:
+                remaining = deadline - time.time() if deadline is not None else None
+                if not turn_seconds(state, self.config.budget, remaining):
                     reason = StopReason.WALL_BUDGET
                 else:
                     reason = before_round(state, self.config.budget, self.config.price) or self._round(

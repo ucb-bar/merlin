@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/target/isa/dialect_generation.py
 """Typed instruction dialects and bit codecs from resolved, declarative ISA data.
 
 Generation supplies neither tensor lowering nor a preferred device schedule.

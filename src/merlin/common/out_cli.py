@@ -8,7 +8,7 @@
     merlin out gc [--dry-run]                    old scratch/ entries and empty dirs; reports idle experiments
 
 ``EXP`` is ``<design>/<name>`` (the whole experiment) or ``<design>/<name>/<run id>`` (one run). Nothing
-here touches ``cached/``: that is ``merlin cache gc``. See docs/out-layout.md.
+here touches ``cached/``: that is ``merlin cache gc``. See docs/12-output-directories-and-cache/README.md.
 """
 
 from __future__ import annotations

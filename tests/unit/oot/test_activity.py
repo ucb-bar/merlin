@@ -175,15 +175,30 @@ def test_export_keeps_untimed(sample, tmp_path):
 
 
 def test_work_volume_uses_canonical_shapes_only():
-    from merlin.oot.engines.drivers.activity import _static_contractions
+    from merlin.compiler.semantic.work import static_contractions
 
     site = {"kind": "integer", "placed": "device", "shape": [17, 98, 98, 98]}
     batched = {"kind": "integer", "placed": "host", "shape": [3, 4, 5, 3, 5, 6]}
-    assert _static_contractions([site, batched, site | {"kind": "elementwise"}]) == {
+    assert static_contractions([site, batched, site | {"kind": "elementwise"}]) == {
         "device": 163268,
         "host": 360,
     }
-    assert _static_contractions([site | {"shape": [17, 98, 97, 98]}]) == {}
+    assert static_contractions([site | {"shape": [17, 98, 97, 98]}]) == {}
+
+
+def test_native_windows_preserve_source_work_across_placement_and_stride():
+    from merlin.compiler.semantic.work import static_contractions
+
+    window = {"kind": "integer", "placed": "unit", "shape": [2, 3, 9, 11, 5, 3, 3, 3]}
+    source = window | {"output_shape": [2, 5, 4, 5]}
+    lowered = {"kind": "integer", "placed": "unit", "shape": [40, 27, 27, 5]}
+    assert static_contractions([source]) == static_contractions([lowered]) == {"unit": 5400}
+    full = source | {"placed": "host", "output_shape": [2, 5, 7, 9]}
+    assert static_contractions([source, full]) == {"unit": 5400, "host": 17010}
+    # Neither unrecorded output extents nor mismatched channels justify a partial total.
+    for bad in (window, window | {"output_shape": [2, 6, 4, 5]},
+                source | {"shape": [2, 4, 9, 11, 5, 3, 3, 3]}):
+        assert static_contractions([lowered, bad]) == {}
 
 
 def test_single_measure_export(sample, tmp_path):
@@ -344,3 +359,42 @@ def test_host_inventory_includes_operations_outside_placement(tmp_path):
     assert loop["output_elements"] == 3
     assert loop["body"] == "arith.addi linalg.yield"
     assert loop["iterators"] == "parallel"
+
+
+def test_host_copy_feedback_counts_payload_once_and_keeps_unknowns(sample, tmp_path):
+    model, report = sample
+    path = tmp_path / "compile/host/buffers.mlir"
+    path.parent.mkdir(parents=True)
+    path.write_text("""
+    builtin.module {
+      func.func @pack(%a: memref<3x5xi16>, %b: memref<3x5xi16>, %x: memref<?xi8>, %y: memref<?xi8>) {
+        "memref.copy"(%a, %b) : (memref<3x5xi16>, memref<3x5xi16>) -> ()
+        "memref.copy"(%x, %y) : (memref<?xi8>, memref<?xi8>) -> ()
+        func.return
+      }
+    }
+    """)
+    row = feedback(analyze(report, model_path=model, directory=tmp_path))
+    assert row["static_host_copies"] == {"sites": 2, "known_payload_bytes": 30, "unknown_sizes": 1}
+    assert row["traffic_bytes"]["host_data"] == {"read": 32, "write": 10}
+
+
+def test_host_contraction_feedback_distinguishes_requested_and_applied_lanes(sample, tmp_path):
+    model, report = sample
+    path = tmp_path / "compile/compile.json"
+    path.parent.mkdir()
+    stats = dict(sites=2, macs=240, blocked_macs=180, blocked_sites=1, max_width=6)
+    receipt = {"contraction_lanes": 4, "static_fp_contractions": {**stats, "debug": "private"}}
+    path.write_text(json.dumps({"schema": "merlin.oot.compile", "host_compilation": receipt}))
+    row = feedback(analyze(report, model_path=model, directory=tmp_path))
+    assert row["static_host_fp_contractions"] == {**stats, "lanes": 4}
+
+    receipt["contraction_lanes"] = 8
+    path.write_text(json.dumps({"schema": "merlin.runtime.host-phase.v1", **receipt}))
+    assert analyze(report, directory=tmp_path)["static_host_fp_contractions"]["blocked_sites"] == 1
+    receipt["static_fp_contractions"].update(blocked_macs=0, blocked_sites=0)
+    path.write_text(json.dumps({"schema": "merlin.runtime.host-phase.v1", **receipt}))
+    assert "static_host_fp_contractions" not in analyze(report, directory=tmp_path)
+    receipt["static_fp_contractions"]["max_width"] = 1
+    path.write_text(json.dumps({"schema": "merlin.runtime.host-phase.v1", **receipt}))
+    assert analyze(report, directory=tmp_path)["static_host_fp_contractions"]["blocked_sites"] == 0

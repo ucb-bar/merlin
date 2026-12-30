@@ -16,7 +16,7 @@ from merlin.verification.command_replay import CommandMismatch
 from merlin.compiler.lower.checks import check_schedules
 
 
-def _read(root, relative):
+def _read(root: Path, relative: str) -> str:
     path = (root / relative).resolve(strict=True)
     if Path(relative).is_absolute() or not path.is_relative_to(root) or not path.is_file():
         raise ValueError(f"{relative!r} is not a file within the compile directory")

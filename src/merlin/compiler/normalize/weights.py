@@ -155,6 +155,40 @@ def _flattened_transposes(arg) -> tuple[int, list[Any]] | None:
     return None if leading is None else (leading, transposes)
 
 
+def source_with_bound_inputs(source: str, layouts: list[WeightLayout]) -> str:
+    """Express the original computation over the physical input buffers for proof.
+
+    Introduce only the inverse of each entry permutation. All original uses,
+    including reshapes and repeated reads, still see the stored tensor.
+    """
+    module = ir.parse(source)
+    function = ir.entry_function(module)
+    block = function.body.block
+    seen = set()
+    for layout in layouts:
+        index, order = layout.argument, layout.permutation
+        if type(index) is not int or not 0 <= index < len(block.args) or index in seen:
+            raise ValueError("invalid or duplicate bound input")
+        seen.add(index)
+        original = block.args[index]
+        stored = original.type
+        shape = tuple(stored.get_shape())
+        if (shape != layout.stored_shape or not all(type(axis) is int for axis in order)
+                or sorted(order) != list(range(len(shape)))
+                or tuple(shape[i] for i in order) != layout.bound_shape):
+            raise ValueError("invalid physical input permutation")
+        users = list(original.uses)
+        function.replace_argument_type(index, TensorType(stored.element_type, layout.bound_shape), Rewriter())
+        inverse = tuple(order.index(i) for i in range(len(order)))
+        empty = tensor.EmptyOp([], stored)
+        restore = TransposeOp(block.args[index], empty.tensor, DenseArrayBase.from_list(i64, inverse), stored)
+        Rewriter.insert_op([empty, restore], InsertPoint.at_start(block))
+        for use in users:
+            use.operation.operands[use.index] = restore.results[0]
+    ir.verify(module)
+    return ir.print_generic(module)
+
+
 def bind_layouts(layouts: list[WeightLayout], arguments: list[Any]) -> list[Any]:
     """Apply recorded layouts to the arguments of the prepared signature."""
     bound = list(arguments)

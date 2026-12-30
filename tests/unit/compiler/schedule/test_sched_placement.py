@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_sched_placement.py
 """On-chip placement: the two failures it exists to catch, and the guesses it refuses.
 
 Both failures are measured and both are silent. A destination written over a live operand produced zero

@@ -256,9 +256,9 @@ def test_grouped_sections_only_credit_consumers_of_the_selected_panel(second_rea
     # Old persisted expert rows remain useful as broad hints, but cannot attest panel consumption.
     for row in result["expert"]["observations"]:
         row.pop("block_consumption", None)
-    legacy = compare_observations(result["candidate"], result["expert"])
-    assert not legacy["opportunities"]
-    assert any(row["family"] == "grouped_transfer" for row in legacy["compiler_hints"])
+    hints = compare_observations(result["candidate"], result["expert"])
+    assert not hints["opportunities"]
+    assert any(row["family"] == "grouped_transfer" for row in hints["compiler_hints"])
 
 
 def test_sliding_reload_has_exact_overlapping_rows_and_refuses_opaque_writer():
@@ -517,3 +517,34 @@ def test_cross_target_relation_produces_only_a_hypothesis(tmp_path):
     candidate["events"][2]["effects"]["local_writes"] = [{"memory": "banked", "rows": [16, 20]}]
     (left / "lifted.json").write_text(json.dumps(candidate))
     assert not api.analyze(left, tmp_path / "clobber", expert=right, transfer=True)["compiler_hints"]
+
+
+def test_pending_store_protects_local_source_until_its_own_wait():
+    drain = _event(0, read=True)
+    drain["effects"]["issues"] = 1
+    other = _event(1)
+    other["effects"]["completes"] = 0
+    wait = _event(4)
+    wait["effects"]["completes"] = 1
+    events = [drain, other, _event(2, load=True, row=20), _event(3, load=True, row=19)]
+    result = analyze(_lift(events))
+    assert result["transfer_history"]["pending_stores"] == [0]
+    assert result["barriers"] == [{"event": 3, "pc": 12, "reader": 0, "channel": 1,
+                                  "reason": "local overwrite before outgoing transfer completion"}]
+    result = analyze(_lift([*events, wait, _event(5, load=True)]))
+    assert not result["transfer_history"]["pending_stores"]
+    assert len(result["barriers"]) == 1
+
+
+def test_completed_transfer_can_be_replaced_before_any_consumer_reads_it():
+    left = _event(0, load=True)
+    right = _event(2, load=True, address=256)
+    wait, again = _event(1), _event(3)
+    left["effects"]["issues"] = right["effects"]["issues"] = 1
+    wait["effects"]["completes"] = again["effects"]["completes"] = 1
+    result = analyze(_lift([left, wait, right, again, _event(4, read=True), _event(5, read=True)]))
+    assert not result["barriers"]
+    first, second = result["transfer_history"]["loads"]
+    assert first["overwritten_before_bound_read"] == 2
+    assert first["completion"] == 1 and not first["consumers"]
+    assert second["completion"] == 3 and second["consumers"] == [4, 5]

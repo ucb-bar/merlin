@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_readout_chain.py
 """Exact complete epilogue chains reach real compact-loop C emission."""
 
 import ctypes

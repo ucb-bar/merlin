@@ -218,6 +218,20 @@ class _Graph:
             _require(acc[1] - acc[0] <= self.acc_rows // 2, "alternating accumulator spans exceed one half")
         self.operand("A", a, m, k, cfg["left"])
         self.operand("B", b, n, k, cfg["right"])
+        if "planes" in self.protocol:
+            planes = loop.get("planes", {})
+            status = planes.get("status", "missing")
+            _require(status in ("matched", "requires_reset") and len(planes.get("reads", ())) == 2,
+                     f"unverified scale layout at issue ({status})")
+            for record, role, bank in zip(planes["reads"], ("A", "B"), (cfg["left"], cfg["right"]), strict=True):
+                current = self.scales[role, bank]
+                _require(record["bank"] == bank and [p["step"] for p in record["producers"]] == [current["producer"]],
+                         f"{role} scale producer disagrees with the issue trace")
+            if status == "requires_reset":
+                self.result.setdefault("conditions", []).append({
+                    "event": self.seq, "pc": self.pc, "reason": "scale write before explicit layout configuration",
+                    "reads": planes["reads"],
+                })
         if fields["accumulate"]:
             _require(self.acc and self.acc["rows"] == acc and self.acc["shape"] == [m, n],
                      "accumulate needs a live accumulator of the same shape and placement")
@@ -286,6 +300,8 @@ class _Graph:
         elif self.action in ("pointwise", "requantize"):
             effects = event["effects"]
             _require("unknown" not in effects, effects.get("unknown"))
+            _require(len(effects["local_reads"]) == len(effects["local_writes"]) == 1,
+                     "resident reuse requires contiguous code rows")
             src, dst = (effects[key][0]["rows"] for key in ("local_reads", "local_writes"))
             for first, end in (src, dst):
                 self.spad(first, end - first)
@@ -330,7 +346,8 @@ def analyze(lifted):
         result["witnesses"] = []
         result["coverage"] = "prefix_only"
         return result
-    return graph.result | {"coverage": "declared_path"}
+    coverage = "conditional_on_reset" if graph.result.get("conditions") else "declared_path"
+    return graph.result | {"coverage": coverage}
 
 
 def formats(spec, result):
@@ -353,6 +370,8 @@ def formats(spec, result):
 
 
 def compare(a, b, hints):
+    if any((arm.get("block_scaled") or {}).get("coverage") == "conditional_on_reset" for arm in (a, b)):
+        return
     if a.get("block_scaled") and b.get("block_scaled"):
         for reload in a["block_scaled"].get("witnesses", ()):
             if reload["kind"] != "requant_scale_reload":

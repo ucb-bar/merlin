@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/program_contracts.py
 """Bind final encoded-program checks to selected structural and software facts.
 
 The existing finalizer owns counting and safe segmentation. This module binds
@@ -27,8 +26,6 @@ from merlin.compiler.target.common.pipeline.program_limits import (
 from merlin.compiler.target.common.pipeline.storage_contracts import _space, binding_value
 from merlin.compiler.hardware.isa.dialect_generation import decode_instruction
 from merlin.compiler.hardware.isa.spec import resolve_fact_integer
-
-# ---- program_contracts -------------------------------------------------------------------------
 
 
 def _fields(value, keys, label):

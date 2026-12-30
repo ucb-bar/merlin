@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/export.py
 """Export canonical shared compiler sources for explicit host review."""
 
 from __future__ import annotations
@@ -83,7 +82,6 @@ PUBLIC_MODULES = (
     "merlin.compiler.target.systolic.convolution.dense_views",
     "merlin.compiler.target.systolic.dense.batched",
     "merlin.compiler.target.systolic.convolution.output_groups",
-    "merlin.compiler.target.systolic.panels.loaded_sums",
     "merlin.compiler.target.systolic.spatial.rolling_lookahead",
     "merlin.compiler.target.systolic.convolution.input_rows",
     "merlin.compiler.target.systolic.shared_operands.shared_lhs",

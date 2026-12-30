@@ -35,10 +35,10 @@ def _validate(raw):
     if _STARTS[kind] == "generated":
         required.update(("development", "held_out"))
     optional = {"team": {"allocation", "score"}, "coordination": {"authors"}}.get(kind, set())
-    optional.update(("compiler", "exclude_hw_ctrl"))
+    optional.add("compiler")
     if "historical_comparison" in raw:
-        if kind not in ("compiler", "team", "levels") or raw["historical_comparison"] != "paper":
-            raise ConfigError("historical_comparison requires paper on a compiler, team or levels experiment")
+        if kind not in ("compiler", "team", "levels") or raw["historical_comparison"] != "reference":
+            raise ConfigError("historical_comparison requires reference on a compiler, team or levels experiment")
         optional.add("historical_comparison")
     excludes_hardware_control(raw)
     if missing := required - raw.keys():
@@ -232,7 +232,6 @@ def preview(settings):
     return {
         "compiler_use": {
             "hardware_control": "forbidden" if exclude else "allowed",
-            "exclude_hw_ctrl": exclude,
             "hw_ctrl": [row["id"] for row in rows if row.get("hw_ctrl")],
             "forbidden": [row["id"] for row in rows if row["id"] in blocked],
             "allowed": [row["id"] for row in rows if row["id"] not in blocked],
@@ -275,14 +274,14 @@ def expand(path, raw):
         try:
             from merlin.oot.grading.archive import ARCHIVE_PATH
         except (OSError, ValueError) as exc:
-            raise ConfigError(f"paper comparison unavailable: {exc}") from exc
+            raise ConfigError(f"historical comparison unavailable: {exc}") from exc
         if file.parents[1].resolve() != ARCHIVE_PATH.parents[1]:
-            raise ConfigError("the paper archive belongs to a different design")
-        paper = _DEFAULTS / "paper.yaml"
-        overlay = _read_settings(paper)
+            raise ConfigError("the historical archive belongs to a different design")
+        historical = _DEFAULTS / "historical.yaml"
+        overlay = _read_settings(historical)
         settings = _merge_settings(settings, overlay)
         settings["run"]["grader"]["private_inputs"].extend("$" + key for key in overlay["preparation"]["files"])
-        sources = (*sources, paper, ARCHIVE_PATH)
+        sources = (*sources, historical, ARCHIVE_PATH)
     spec = os.path.relpath(file.parents[1] / "spec", path.parent)
     bindings = {"@spec": spec, "@library": os.path.relpath(repo_root() / "lib/transformations", path.parent),
                 "@compiler_interface": os.path.relpath(
@@ -326,7 +325,8 @@ def expand(path, raw):
 
         # One interactive lane alongside a bounded batch of independent public checks.
         run["codex"]["jobs"] = min(raw["cpu_budget"], MAX_REPLAYS + 1)
-    run.update(name=path.stem, design=target, exclude_hw_ctrl=excludes_hardware_control(raw))
+    hardware_control = "forbidden" if excludes_hardware_control(raw) else "allowed"
+    run.update(name=path.stem, design=target, compiler={"hardware_control": hardware_control})
     for variant in (run, *settings.get("runs", {}).values()):
         if "oot" in variant:
             variant["oot"]["target"] = target

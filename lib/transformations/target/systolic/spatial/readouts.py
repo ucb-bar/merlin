@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/spatial/readouts.py
 """Exact rounded readout composition for spatial maximum proposals.
 
 The two source quantizers remain distinct. A replacement is admitted only when

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/nests/execution.py
 """Execute named scheduled addresses as a neutral host reference, without target inference."""
 
 from __future__ import annotations

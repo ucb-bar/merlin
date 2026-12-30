@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_loop_schedule.py
 """Executed loop decisions, exact ordered tails and final dependence barriers."""
 
 from dataclasses import replace

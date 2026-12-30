@@ -1,6 +1,7 @@
 """Jam adjacent output lanes of a strict host contraction into one scalar loop."""
 
 from dataclasses import dataclass
+from math import prod
 
 from xdsl.dialects import arith, builtin, math, scf, tensor
 from xdsl.dialects.linalg.attrs import IteratorType, IteratorTypeAttr
@@ -37,28 +38,36 @@ def _strict_dot(ops, lhs, rhs, accum) -> bool:
     return False
 
 
-def _expose_matmul(op: MatmulOp | GenericOp, lanes: int) -> None:
-    """Make a canonical M,N,K dot's original multiply and add visible to lane blocking."""
+def _matmul_shape(op: MatmulOp | GenericOp) -> tuple[int, int, int] | None:
+    """Recognize a strict canonical M,N,K dot before deciding how to lower it."""
     if len(op.inputs) != 2 or len(op.outputs) != 1 or len(op.results) != 1 or not all(
             isinstance(arg.type, builtin.TensorType) and len(arg.type.get_shape()) == 2 for arg in op.operands):
-        return
+        return None
     if isinstance(op, GenericOp) and (op.library_call or tuple(it.data for it in op.iterator_types)
                                      != (IteratorType.PARALLEL, IteratorType.PARALLEL, IteratorType.REDUCTION)):
-        return
+        return None
     a, b, seed = op.operands
     m, k = a.type.get_shape()
     n = b.type.get_shape()[1]
-    if (min(m, k) <= 0 or n < lanes or b.type.get_shape()[0] != k or seed.type.get_shape() != (m, n)
+    if (min(m, n, k) <= 0 or b.type.get_shape()[0] != k or seed.type.get_shape() != (m, n)
             or tuple(attr.data for attr in op.indexing_maps) != (
                 AffineMap.from_callable(lambda i, j, r: (i, r)),
                 AffineMap.from_callable(lambda i, j, r: (r, j)),
                 AffineMap.from_callable(lambda i, j, r: (i, j)))):
-        return
+        return None
     body = op.body.block
     *steps, end = body.ops
     if (not _strict_dot(steps, *body.args) or not isinstance(end, YieldOp)
             or tuple(end.operands) != (steps[-1].results[0],)):
-        return
+        return None
+    return m, n, k
+
+
+def _expose_matmul(op: MatmulOp | GenericOp, k: int) -> None:
+    """Expose the original multiply and add to lane blocking."""
+    a, b, seed = op.operands
+    body = op.body.block
+    *steps, end = body.ops
     element = seed.type.element_type
     outer = Block(arg_types=[element])
     i, j = IndexOp(0), IndexOp(1)
@@ -94,7 +103,7 @@ def _match(op: GenericOp) -> _Contraction | None:
             or len(op.iterator_types) != len(shape)
             or not all(isinstance(expr, AffineDimExpr) for expr in output.results)
             or any(mapping.num_symbols or mapping.num_dims != len(shape) for mapping in maps)
-            or any(not isinstance(expr, (AffineConstantExpr, AffineDimExpr, AffineMap))
+            or any(not isinstance(expr, (AffineConstantExpr, AffineDimExpr))
                    for mapping in maps for expr in mapping.results)):
         return None
     if any(len(operand.type.get_shape()) != len(mapping.results)
@@ -268,17 +277,51 @@ def _block(match: _Contraction, lanes: int):
     Rewriter.replace_op(match.operation, tuple(wrapper.detach_op(op) for op in list(wrapper.ops)), [result])
 
 
-def block_host_contractions(function, *, lanes: int) -> int:
-    """Use scalar output blocking while preserving each result's reduction order and rounding."""
+@dataclass
+class HostContractions:
+    """Static work at strict floating-point sites recognized by the host pass."""
+
+    sites: int = 0
+    macs: int = 0
+    max_width: int = 0
+    blocked_sites: int = 0
+    blocked_macs: int = 0
+
+    def observe(self, shape: tuple[int, ...], depth: int, *, blocked: bool) -> None:
+        work = prod(shape) * depth
+        self.sites += 1
+        self.macs += work
+        self.max_width = max(self.max_width, shape[-1])
+        if blocked:
+            self.blocked_sites += 1
+            self.blocked_macs += work
+
+
+def block_host_contractions(function, *, lanes: int, stats: HostContractions | None = None) -> int:
+    """Use at most `lanes` columns per group. Keep each output's reduction order and rounding."""
     if type(lanes) is not int or not 1 <= lanes <= 8:
         raise ValueError("host contraction lanes must be an integer from 1 to 8")
-    if lanes == 1:
+    if lanes == 1 and stats is None:
         return 0
     for op in tuple(function.body.block.ops):
-        if isinstance(op, (MatmulOp, GenericOp)):
-            _expose_matmul(op, lanes)
-    sites = [match for op in function.body.block.ops if isinstance(op, GenericOp)
-             and (match := _match(op)) is not None and match.extents[-1] >= lanes]
-    for match in sites:
-        _block(match, lanes)
-    return len(sites)
+        if isinstance(op, (MatmulOp, GenericOp)) and (shape := _matmul_shape(op)):
+            m, n, k = shape
+            if lanes > 1 and n > 1:
+                _expose_matmul(op, k)
+            elif stats is not None:
+                stats.observe((m, n), k, blocked=False)
+
+    blocked = 0
+    for op in tuple(function.body.block.ops):
+        if not isinstance(op, GenericOp) or (match := _match(op)) is None:
+            continue
+        width = min(lanes, match.extents[-1])
+        if stats is not None:
+            loop = match.reduction
+            # _bounded_accesses proved nonempty, static bounds and a positive step.
+            lo, hi, step = (_index_literal(v) for v in (loop.lb, loop.ub, loop.step))
+            stats.observe(match.extents, (hi - lo + step - 1) // step, blocked=width > 1)
+        if width > 1:
+            _block(match, width)
+            blocked += 1
+    return blocked

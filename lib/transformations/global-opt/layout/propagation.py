@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/host/propagation.py
 """Carry demanded tensor permutations through exact scalar operations.
 
 Transpose cancellation is proved from permutations and affine maps, without

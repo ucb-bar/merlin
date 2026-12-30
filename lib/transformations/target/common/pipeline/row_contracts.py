@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/row_contracts.py
 """Bind complete-row scheduling to selected numerical and resource contracts.
 
 The source algorithm is matched, never selected from a hardware lane count.
@@ -27,7 +26,6 @@ from merlin.compiler.target.systolic.elementwise.row_softmax_checks import (
 )
 from merlin.compiler.hardware.isa.spec import resolve_fact_integer
 
-# ---- row_contracts -----------------------------------------------------------------------------
 
 READ_ROLES = ((), (0,), (0,), (), (1, 2), (2,), (1, 3))
 WRITE_ROLES = ((0,), (0,), (1,), (2,), (2,), (3,), ())

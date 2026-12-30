@@ -5,7 +5,7 @@
     "branch": "mx-gem-patched",
     "revision": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
     "config": "MxGemminiRocketConfig",
-    "note": "ucb-bar/gemmini master 27e74cd9 plus PR 434 (mxgen bumped to 0fe52bc6) and PR 435 (a config that stores read takes effect after the older stores and before the younger ones: Controller.scala, ReservationStation.scala). Not on ucb-bar/gemmini yet; when both land there, use the commit that contains them. MxGemminiRocketConfig (chipyard/GemminiConfigs.scala) is ConfigsMx.scala's mxDefault: the DIM-16 mesh with the codebook LUT and two vector units. The design specification describes this revision.",
+    "note": "ucb-bar/gemmini master 27e74cd9 plus PR 434 (mxgen bumped to 0fe52bc6) and PR 435 (a config that stores read takes effect after the older stores and before the younger ones: Controller.scala, ReservationStation.scala). The commit is on the public fork grammy117/gemmini, branch mx-gem-patched. MxGemminiRocketConfig (chipyard/GemminiConfigs.scala) is ConfigsMx.scala's mxDefault: the DIM-16 mesh with the codebook LUT and two vector units. The design specification describes this revision.",
     "paths": [
       "src/main/scala/gemmini/GemminiISA.scala",
       "src/main/scala/gemmini/ConfigsMx.scala",
@@ -80,5 +80,52 @@
     "licenses/gemmini.txt",
     "licenses/mxgen.txt",
     "licenses/npu-exploration.txt"
-  ]
+  ],
+  "sources": {
+    "plane_loader": {
+      "url": "https://github.com/grammy117/gemmini",
+      "revision": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
+      "sha256": {
+        "src/main/scala/gemmini/Controller.scala": "53444e5ff16f0e2317668d3b105282f4c66113b41b3c1332f5962d814c321f30",
+        "src/main/scala/gemmini/ExecuteController.scala": "d5cfbfb8c0951d090118d55a3847a00aff62ecb691f77b9a8e5ffac3d193b6d4"
+      }
+    },
+    "read_selection": {
+      "url": "https://github.com/grammy117/gemmini",
+      "revision": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
+      "sha256": {
+        "src/main/scala/gemmini/Util.scala": "e57a938f1d6a417d558ac7018ec34ce48e0cf0678c6dfd4ddca6c51fefbce20b",
+        "src/main/scala/gemmini/DMA.scala": "2a072f3c79341d4baf06aada9f61500ffb510d3640374770c61d37329c43573c",
+        "src/main/scala/gemmini/Scratchpad.scala": "6aa8752877e951d024384b7150dadb7a03c972e2ee50c3b8420bf4d19106953a",
+        "src/main/scala/gemmini/ConfigsMx.scala": "17705dbeaf79b86a0f8379397ba807ef270f7d239a877c7b35ae4dcd01bbb005",
+        "src/main/scala/gemmini/GemminiConfigs.scala": "a46bf00248372d9dd62bab328aa90de7a49be66234ab7915e85282c08db06141"
+      }
+    },
+    "requant_rtl": {
+      "url": "https://github.com/grammy117/gemmini",
+      "revision": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
+      "generator": "tests/integration/contracts/conversion_reference",
+      "firtool": "1.75.0",
+      "sha256": {
+        "SpadRequant128.sv": "427649247406aa12ebe9c0cb967df5f3fcfd189fed87e48dab457d92664af017",
+        "MxRequantizer.sv": "3b4e0b331aa35004c32ae3ffa094df077d4e8c20ba816d042a0db4764e0e83d8"
+      }
+    },
+    "software": {
+      "url": "https://github.com/grammy117/gemmini",
+      "revision": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
+      "path": "software",
+      "sha256": {
+        "gemmini-rocc-tests/mx/include/vpu_ref.h": "a92c1d7d83bcb28f3d08b2f386e2bf4339d35d1314ce14cb4e091fbadbdd0960",
+        "libgemmini/config/gemmini_config.h": "8f7d00c5c3541d7b6443670b35cc2b70777e88d94e3bed6316b04d1f8c8f8c55",
+        "libgemmini/config/gemmini_params.h": "891eeba9d779329bf8e35de00d2b9d6174d9116159bdbb96e0537fdd445fc5e1",
+        "libgemmini/isa.h": "ca1d24619a675a3a3299c86f032d6946d61d33042db98fddd35faf66190fa858",
+        "libgemmini/params/mx_d16_fp4_e3m2x2_e4m3_lut_vpu.yaml": "ffbe72e15d45ff54c28618ed0eeb76f4a816aa6b2914120b93c4963894effc0b",
+        "libgemmini/perf/gemmini_perf.h": "3989bc835c0b0a1a14c45f004d1c5bd23ac28cc2b5a4ddd1cd709cb93b1fe249",
+        "libgemmini/spike/gemmini.cc": "6afa516dd6bd06deffdc5ba7b85b90139128c832c4299ed2d1ff0c59dad2e74b",
+        "libgemmini/spike/gemmini.h": "c17470ed63e1294dd010d6d9892fc8297c01e0fe195a9d7e86ef123115435d18",
+        "libgemmini/spike/mx_fp_math.h": "b44d9268adf1f041819cfef0567e040970590ef6a16c6ed38f9a02736ef26fe1"
+      }
+    }
+  }
 }

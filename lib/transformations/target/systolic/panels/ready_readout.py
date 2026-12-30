@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/ready_readout.py
 """Final-K readout frontiers with explicit causal accumulator completion.
 
 Actual counted preload/compute pairs remain adjacent. Each original output store
@@ -32,8 +31,6 @@ from merlin.compiler.target.systolic.panels.pipeline import (
     _verify_dense_epochs,
 )
 from merlin.compiler.target.systolic.panels.segmented_pipeline import DenseSegmentedPipelineResult, _assignment
-
-# ---- dense_ready_readout -----------------------------------------------------------------------
 
 
 def _chain(statement, count):

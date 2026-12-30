@@ -78,7 +78,7 @@ def toolchain():
     try:
         gcc = resolve("riscv64-unknown-elf-gcc")
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs riscv64-unknown-elf-gcc on PATH: {error}")
     if not facts:
         pytest.skip("set MERLIN_GEMMINI_FACTS")
     return gcc.path, Path(facts)

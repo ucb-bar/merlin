@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/input_rows.py
 """Source-bound resident convolution input-row placement."""
 
 from __future__ import annotations

@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_compact_dense_group_readout.py
 """Mixed-width original exits share a live LHS through actual tail stores."""
 
 from copy import deepcopy

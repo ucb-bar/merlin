@@ -266,7 +266,7 @@ def test_prepared_study_rejects_stale_inputs(tmp_path, monkeypatch):
     receipt = tmp_path / "prep.json"
     environment = {"MERLIN_DEVELOPMENT_BUNDLE": "capture", "MERLIN_QUALIFY_BUNDLE": "qualification",
                    "MERLIN_GEMMINI_FACTS": "facts", "MERLIN_RTL_FACTS": "facts",
-                   "MERLIN_PAPER_FIXTURES": "paper"}
+                   "MERLIN_HISTORICAL_FIXTURES": "historical"}
     absolute = {key: str(tmp_path / value) for key, value in environment.items()}
     shutil.copytree(fixture, tmp_path / "capture")
     holdout = shutil.copytree(fixture, tmp_path / "qualification")
@@ -283,19 +283,19 @@ def test_prepared_study_rejects_stale_inputs(tmp_path, monkeypatch):
     facts = tmp_path / "facts/facts.json"
     facts.parent.mkdir()
     facts.write_text("{}\n")
-    catalog = tmp_path / "paper/cases.json"
+    catalog = tmp_path / "historical/cases.json"
     catalog.parent.mkdir()
     catalog.write_text("{}\n")
-    monkeypatch.setenv("MERLIN_PAPER_CAPTURES", str(tmp_path / "unrequested"))
+    monkeypatch.setenv("MERLIN_HISTORICAL_CAPTURES", str(tmp_path / "unrequested"))
     record = check_study_inputs(study.path, absolute, facts.parent, "test", 2, 9, 8)
-    assert "MERLIN_PAPER_CAPTURES" not in record["environment"]
+    assert "MERLIN_HISTORICAL_CAPTURES" not in record["environment"]
     assert not record["compiler_preflight_passed"]
     record = check_study_inputs(study.path, absolute, facts.parent, "test", 0, 9, 8)
     assert record["compiler_preflight_passed"]
     receipt.write_text(json.dumps(record | {"environment": environment}))
     assert prepared_environment(study.path, receipt) == absolute
     catalog.write_text("{}\n\n")
-    with raises(ConfigError, contains="MERLIN_PAPER_FIXTURES changed"):
+    with raises(ConfigError, contains="MERLIN_HISTORICAL_FIXTURES changed"):
         prepared_environment(study.path, receipt)
     catalog.write_text("{}\n")
     facts.write_text("{}\n\n")

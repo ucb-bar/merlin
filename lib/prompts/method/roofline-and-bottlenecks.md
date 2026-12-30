@@ -4,7 +4,7 @@ title: Roofline and bottleneck attribution
 requires: []
 any: []
 facts: ["Machine.array_edge", "Machine.units[].lanes", "Machine.units[].kind", "Machine.units[].executes_on", "Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.memories[].read_ports", "Machine.latencies[].issue", "Design.software.mappings.*.tile"]
-sources: ["merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/roofline-and-utilization/SKILL.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/roofline-and-utilization/reference/fields.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/roofline-and-utilization/reference/levers.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/read-command-buffer/SKILL.md"]
+sources: []
 ---
 
 # Roofline and bottleneck attribution

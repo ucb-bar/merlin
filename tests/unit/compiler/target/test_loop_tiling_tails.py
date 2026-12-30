@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_loop_tiling_tails.py
 """Exact ragged tiling composes existing typed decisions and real consumers."""
 
 from collections import Counter

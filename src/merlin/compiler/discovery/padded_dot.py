@@ -2,52 +2,16 @@
 
 from dataclasses import dataclass
 
-from merlin.compiler.frontend import ir
-from merlin.contracts.numerics.arithmetic import signed_dot_derivation
 from xdsl.dialects import tensor
-from xdsl.dialects.builtin import NoneAttr, TensorType, i32
+from xdsl.dialects.builtin import i32
 from xdsl.dialects.linalg.ops import GenericOp
 from xdsl.ir import SSAValue
 from xdsl.ir.affine import AffineExpr, AffineMap
 
+from merlin.compiler.frontend import ir
+from merlin.contracts.numerics.arithmetic import signed_dot_derivation
 
-def _generic(op, maps, loops):
-    return (
-        isinstance(op, GenericOp)
-        and len(op.outputs) == len(op.results) == 1
-        and len(op.inputs) + 1 == len(maps)
-        and op.outputs[0].type == op.results[0].type
-        and all(
-            isinstance(v.type, TensorType) and isinstance(v.type.encoding, NoneAttr)
-            for v in [*op.inputs, *op.outputs]
-        )
-        and [a.type for a in op.body.block.args] == [v.type.element_type for v in [*op.inputs, *op.outputs]]
-        and [m.data for m in op.indexing_maps] == maps
-        and [i.data.value for i in op.iterator_types] == loops
-    )
-
-
-def _signed_extension(value):
-    owner = value.owner
-    identity = AffineMap.identity(4)
-    if not _generic(owner, [identity, identity], ["parallel"] * 4):
-        return None
-    source = owner.inputs[0]
-    if (
-        ir.element_type(value.type) != "i32"
-        or ir.element_type(source.type) != "i8"
-        or value.type.get_shape() != source.type.get_shape()
-    ):
-        return None
-    block = owner.body.block
-    body = list(block.ops)
-    if (
-        [op.name for op in body] == ["arith.extsi", "linalg.yield"]
-        and list(body[0].operands) == [block.args[0]]
-        and list(body[1].operands) == list(body[0].results)
-    ):
-        return source
-    return None
+from .tensor_ops import generic, signed_extension
 
 
 def _conv(op):
@@ -62,7 +26,7 @@ def _conv(op):
             (batch, channel, row, col),
         ]
     ]
-    if not _generic(op, maps, ["parallel"] * 4 + ["reduction"] * 3):
+    if not generic(op, maps, ["parallel"] * 4 + ["reduction"] * 3):
         return None
     if not ir.is_zero_splat(op.outputs[0]) or ir.element_type(op.outputs[0].type) != "i32":
         return None
@@ -87,7 +51,7 @@ def _conv(op):
     ):
         return None
     pad = op.inputs[0].owner
-    w = op.inputs[1] if inline else _signed_extension(op.inputs[1])
+    w = op.inputs[1] if inline else signed_extension(op.inputs[1])
     if (
         w is None
         or not isinstance(pad, tensor.InsertSliceOp)
@@ -95,7 +59,7 @@ def _conv(op):
         or any((pad.offsets, pad.sizes, pad.strides))
     ):
         return None
-    x = pad.source if inline else _signed_extension(pad.source)
+    x = pad.source if inline else signed_extension(pad.source)
     if x is None:
         return None
     dims = [v.type.get_shape() for v in (x, w, pad.dest, op.outputs[0])]

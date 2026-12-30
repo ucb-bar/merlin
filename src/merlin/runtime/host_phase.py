@@ -1,7 +1,7 @@
 """Compile a host-placed phase with the common C ABI."""
 
 import json
-from dataclasses import dataclass, fields
+from dataclasses import asdict, dataclass, fields
 from math import prod
 from pathlib import Path
 
@@ -158,7 +158,7 @@ def phase_placement(program, contract, forms):
 def compile_host(source, directory, count, timeout, *, profile=HostProfile(), stack_limit=None,
                  entry="forward", destination=None, abi="merlin.c"):
     """Compile standard MLIR, with the bare-pointer buffer ABI when count is given. Record that ABI by its name."""
-    from merlin.compiler.global_opt.host_contraction import block_host_contractions
+    from merlin.compiler.global_opt.host_contraction import HostContractions, block_host_contractions
     from merlin.compiler.global_opt.host_permute import block_host_permutes
     from merlin.compiler.global_opt.host_views import fold_repeated_reads
     from merlin.compiler.normalize.canonical import eliminate_dead
@@ -168,10 +168,11 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
     module = parse_stage(source.read_text(), timeout=timeout)
     recurrences = lower_tensor_recurrences(module, entry_symbol=entry) if count is not None else 0
     rewritten_math = widen_strict_exp(module) + clamp_before_rounding(module)
+    contractions = HostContractions()
     blocked = folded = 0
     for func in module.ops:
         if isinstance(func, FuncOp) and len(func.body.blocks) == 1:
-            blocked += block_host_contractions(func, lanes=profile.contraction_lanes)
+            blocked += block_host_contractions(func, lanes=profile.contraction_lanes, stats=contractions)
             if changes := fold_repeated_reads(func):
                 folded += changes
                 eliminate_dead(func)
@@ -202,6 +203,8 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
               "pipeline": pipeline, "stages": [{"level": "llvm", "ir": llvm.name}]}
     if profile.optimize_host_ir:
         record["llvm_opt_pipeline"] = "default<O2>"
+    if contractions.sites:
+        record["static_fp_contractions"] = asdict(contractions)
     if profile.contraction_lanes > 1:
         record["contraction_lanes"] = profile.contraction_lanes
     if permutes:

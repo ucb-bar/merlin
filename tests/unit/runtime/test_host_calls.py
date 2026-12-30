@@ -20,7 +20,7 @@ def test_host_bufferization_preserves_a_broadcast_nested_reduction(tmp_path):
     try:
         llvm_tool("mlir-opt")
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     source = """
     module {
       func.func @forward(%x: tensor<2x7xf32>, %y: tensor<2x5xf32>) -> tensor<2x5xf32> {
@@ -59,6 +59,80 @@ def test_host_bufferization_preserves_a_broadcast_nested_reduction(tmp_path):
     assert any(ir.op_name(op) == "scf.for" for op in reduction.walk())
     assert len(broadcast.iterator_types) == 2
     assert not any(ir.op_name(op) == "scf.for" for op in broadcast.walk())
+
+
+def test_pitched_copy_keeps_overlapping_views_in_order():
+    from xdsl.dialects import memref
+    from merlin.compiler.global_opt.host_views import lower_pitched_copies
+
+    module = ir.parse("""
+      func.func @forward() {
+        %buf = memref.alloc() : memref<3x8xi32>
+        %src = memref.subview %buf[0, 0] [3, 5] [1, 1]
+          : memref<3x8xi32> to memref<3x5xi32, strided<[8, 1]>>
+        %dst = memref.subview %buf[0, 1] [3, 5] [1, 1]
+          : memref<3x8xi32> to memref<3x5xi32, strided<[8, 1], offset: 1>>
+        "memref.copy"(%src, %dst) : (memref<3x5xi32, strided<[8, 1]>>,
+                                      memref<3x5xi32, strided<[8, 1], offset: 1>>) -> ()
+        return
+      }
+    """, dialects=(memref.MemRef,))
+    module.verify()
+    assert lower_pitched_copies(ir.entry_function(module)) == 0
+    assert any(isinstance(op, memref.CopyOp) for op in module.walk())
+
+
+def test_pitched_copy_preserves_row_gaps_between_calls(tmp_path):
+    from merlin.runtime.host_calls import compile_host_graph
+
+    cc = shutil.which("cc")
+    if not cc:
+        pytest.skip("C compiler unavailable")
+    try:
+        for name in ("mlir-opt", "mlir-translate", "llc"):
+            llvm_tool(name)
+    except ToolNotFound as error:
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
+    module = ir.parse("""
+    module {
+      func.func @forward(%in: tensor<3x5xi32>, %base: tensor<5x9xi32>) -> tensor<5x9xi32> {
+        %part = "test.first"(%in) : (tensor<3x5xi32>) -> tensor<3x5xi32>
+        %pad = tensor.insert_slice %part into %base[1, 3] [3, 5] [1, 1]
+            : tensor<3x5xi32> into tensor<5x9xi32>
+        %out = "test.last"(%pad) : (tensor<5x9xi32>) -> tensor<5x9xi32>
+        return %out : tensor<5x9xi32>
+      }
+    }
+    """)
+    for name in ("first", "last"):
+        op = next(op for op in module.walk() if ir.op_name(op) == f"test.{name}")
+        replace_with_call(module, op, name)
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    tools = SimpleNamespace(profile=HostProfile(target_triple=triple, reuse_host_temporaries=True), cc=cc, cflags=())
+    stats = {}
+    obj, _ = compile_host_graph(module, tmp_path, tools, stats=stats)
+    assert stats["pitched_copies"] == 1
+    source = tmp_path / "rows.c"
+    source.write_text("""
+#include <string.h>
+extern void forward(const int *, const int *, int *);
+void first(const int *x, int *y) { memcpy(y, x, 15 * sizeof(int)); }
+void last(const int *x, int *y) { memcpy(y, x, 45 * sizeof(int)); }
+int main(void) {
+    int in[15], base[45], out[45];
+    for (int i = 0; i < 15; ++i) in[i] = 100 + i;
+    for (int i = 0; i < 45; ++i) base[i] = i;
+    forward(in, base, out);
+    for (int i = 0; i < 45; ++i) {
+        int r = i / 9 - 1, c = i % 9 - 3;
+        int expected = r >= 0 && r < 3 && c >= 0 && c < 5 ? 100 + r * 5 + c : i;
+        if (out[i] != expected || base[i] != i) return 1;
+    }
+    return 0;
+}
+""")
+    run([cc, "-no-pie", source, obj, "-o", tmp_path / "rows"])
+    run([tmp_path / "rows"])
 
 
 def test_a_sum_the_device_did_not_take_runs_as_one_loop():
@@ -117,7 +191,7 @@ def test_native_host_calls_preserve_float_global_bits_and_ssa_edges(tmp_path):
         for name in ("mlir-opt", "mlir-translate", "llc"):
             llvm_tool(name)
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     module = ir.parse("""
     module {
       func.func @forward(%data: tensor<2xf32>) -> tensor<2xf32> {
@@ -163,7 +237,7 @@ def test_host_constants_keep_their_hex_words(tmp_path, element, word):
     try:
         llvm_tool("mlir-opt")
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     module = ir.parse(f"""module {{
       func.func @forward(%data: tensor<2x{element}>) -> tensor<2x{element}> {{
         %init = arith.constant dense<[{word}, 1.0]> : tensor<2x{element}>
@@ -188,7 +262,7 @@ def test_mixed_host_entry_preserves_loop_values_and_i1_signed_casts(tmp_path, de
         if optimize_host_ir:
             llvm_tool("opt")
     except ToolNotFound as error:
-        pytest.skip(str(error))
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
     source_text = """
     module {
       func.func @forward(%mask: tensor<2xi1>, %data: tensor<2xi32>) -> tensor<2xi32> {

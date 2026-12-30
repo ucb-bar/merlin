@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_sched_sync.py
 """Synchronisation: what the IR can say about it, and what each machine makes of the same kernel.
 
 The point this file exists to pin is that ONE kernel gets DIFFERENT verdicts on different machines, with
@@ -283,10 +282,10 @@ def test_a_machine_declaring_no_sync_instructions_makes_no_claim():
 def test_a_machine_declaring_no_sync_instructions_says_the_question_went_unasked():
     """ "No claim" has to be visible in the report, or it reads as a clean bill of health.
 
-    Measured 2026-09-18: NO target populates `Machine.syncs` -- `mach.derive` never sets the field --
-    so this class of check returns immediately on every one of them. An empty problem list then says
-    "nothing wrong with the waits" when the truth is "nobody declared what a wait orders". The gap is
-    not that the check is wrong; it is that its silence was indistinguishable from a pass.
+    When a machine declares no sync instructions in `Machine.syncs`, this class of check returns
+    immediately. An empty problem list would then say "nothing wrong with the waits" when the truth
+    is "nobody declared what a wait orders". The check is not wrong; its silence must stay
+    distinguishable from a pass.
     """
     k = CommandSchedule("k", ARG, (call("ld", unit="dma", produces="t0"), call("ready", awaits="t0")))
     report = check_sync(k, _machine("explicit"))

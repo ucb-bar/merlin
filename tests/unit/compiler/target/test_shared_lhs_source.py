@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_shared_lhs_source.py
 """Ordinary grouped dense execution with explicit neutral primitive premises.
 
 The fixed resource envelopes and original provider qualify only these test

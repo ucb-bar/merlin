@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/kernel_ir/checks.py
 """Simulator-free checks of a kernel: static legality, configuration liveness, on-chip placement,
 synchronisation on a given machine, exhaustive epilogue enumeration, the numerics contract a golden is
 computed under, and the KIND of a schedule's cost (exact, estimated or lower bound).
@@ -290,8 +289,7 @@ def _walk(body, live: dict, seen: dict, problems: list, dead: list, undecidable:
             #       mm()        needs stride=64      <-- right once, wrong three times
             #       config_b()  sets  stride=32
             #
-            # An earlier version of this check walked the body once and justified it by claiming a
-            # second pass would report nothing new. That was false, and this is the case it missed.
+            # One pass over the body misses this case.
             # Two passes reach the fixpoint for this shape because the second pass starts from the
             # state the first one ended in, and a third would start from the same place again.
             _walk(stmt.body, live, seen, problems, dead, undecidable, keys, depth + 1)
@@ -370,12 +368,11 @@ def check_config(kernel: CommandSchedule) -> ConfigReport:
 # ---- placement ---------------------------------------------------------------------------------
 # Whether a kernel's on-chip placement is sound on a given machine.
 #
-# Two failures this is written against, both measured on shipped code, both silent.
+# It checks for two failures, both silent.
 #
-# A DESTINATION WRITTEN ON TOP OF A LIVE OPERAND. A kernel carried a constant destination offset that was
-# correct for one tile size and wrong for every larger one, so the result was written over the operand it
-# was still reading. Measured: zero correct elements out of 16,384, with no error reported anywhere. The
-# program ran, the harness completed, the numbers were wrong.
+# A DESTINATION WRITTEN ON TOP OF A LIVE OPERAND. A kernel carries a constant destination offset that is
+# correct for one tile size and wrong for every larger one, so the result is written over the operand it
+# is still reading. The program runs, the harness completes, and every number is wrong.
 #
 # A BANK SHARED BETWEEN TWO ENGINES. Where a scratchpad arbitrates in favour of one engine, any bank the
 # two share starves the other -- so bank assignment decides whether a stage overlaps at all. That is a
@@ -465,7 +462,7 @@ def check_placement(kernel: CommandSchedule, machine) -> PlacementReport:
                     )
 
         # A call may not write rows it is also reading, nor write rows another operand of the same call
-        # occupies. This is the 0/16384 failure, and it is entirely local to one call.
+        # occupies. This check is entirely local to one call.
         for i, a in enumerate(call.stages):
             for b in call.stages[i + 1 :]:
                 if a.memory == b.memory and _overlaps(a, b) and (a.writes or b.writes):

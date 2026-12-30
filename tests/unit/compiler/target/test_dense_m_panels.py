@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_m_panels.py
 """Capacity-derived row panels consume one checked schedule and retain RHS loads."""
 
 from dataclasses import replace

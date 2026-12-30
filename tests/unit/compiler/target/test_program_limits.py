@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_program_limits.py
 """Decode and execute actual neutral byte programs, including refused cuts."""
 
 from dataclasses import replace

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/source/dense.py
 """Discover source contractions for the existing resource-bound dense planner.
 
 Hardware and software contracts constrain the existing planner; a backend only
@@ -32,8 +31,6 @@ if TYPE_CHECKING:
     from merlin.compiler.target.common.pipeline.program_limits import AddressWindow
     from merlin.compiler.target.common.pipeline.selected_contracts import SelectedSchedulingContracts
     from merlin.compiler.target.systolic.planning import DenseResources
-    from merlin.runtime.backends.baremetal.host_provider import HostProviderBuild, HostProviderContext
-    from merlin.compiler.checks.host.packing import PackingAllocationEffects
 
 
 @dataclass(frozen=True)
@@ -53,7 +50,8 @@ class SourceDenseLowering:
     allocation_alignment: int
     static_budget: int
     prepare: Callable[[tuple[SourceDenseBinding, ...], Path], None]
-    build: Callable[[tuple[SourceDenseBinding, ...], HostProviderContext], HostProviderBuild]
+    #: Called with the bindings and the caller's own build context; returns the caller's build result.
+    build: Callable[[tuple[SourceDenseBinding, ...], object], object]
     private_ownership: bool = False
     external_buffers_disjoint: bool = False
     resources: DenseResources | None = None
@@ -72,8 +70,8 @@ class SourceDenseLowering:
     convolution_route: str = "auto"
     max_convolution_candidates: int = 4096
     max_convolution_added_operations: int = 4096
-    #: Original heap semantics for final packing-storage checks; an ID alone is insufficient.
-    packing_allocation_effects: PackingAllocationEffects | None = None
+    #: Must stay None: the packing-storage allocation check is not part of this library.
+    packing_allocation_effects: None = None
     #: Original qualified grouping implementation, absent for the singleton route.
     lhs_grouping: SourceDenseGrouping | None = None
 
@@ -92,11 +90,9 @@ class SourceDenseLowering:
                 raise ValueError("dense grouping requires an original typed selection and borrowed ABI effects")
             self.lhs_grouping.__post_init__()
         if self.packing_allocation_effects is not None:
-            from merlin.compiler.checks.host.packing import PackingAllocationEffects
-
-            if type(self.packing_allocation_effects) is not PackingAllocationEffects:
-                raise ValueError("packing storage requires original typed allocation effects")
-            self.packing_allocation_effects.__post_init__()
+            raise NotImplementedError(
+                "packing_allocation_effects is not available: this library has no packing-storage allocation check"
+            )
         if (
             type(self.convolution_route) is not str
             or self.convolution_route not in ("auto", "full", "panel")

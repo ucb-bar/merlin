@@ -1,10 +1,8 @@
 """Merlin's one store for large, reusable files: ``merlin cache``.
 
-Every experiment used to bring its own copy of what it needed, and to recompute it: a virtual
-environment with its own torch, a weights blob per stage and per run, a snapshot of the whole
-workspace per round, a chipyard per target, the same programs compiled and simulated again every
-round. This module is the single place those results live, once, keyed by the inputs that produce
-them, so the next experiment looks them up instead of regenerating them.
+Results that are expensive to produce (a virtual environment, weight files, a snapshot of a
+workspace, a simulator build, the outcome of a program on a simulator) live here once, keyed by
+the inputs that produce them, so a later experiment looks them up instead of regenerating them.
 
 ``$MERLIN_CACHE`` (environment, else the repository's ``.env``; default ``<out root>/cached``, the
 out root being ``$MERLIN_OUT_ROOT``) is the root. It must be on the same filesystem as the runs

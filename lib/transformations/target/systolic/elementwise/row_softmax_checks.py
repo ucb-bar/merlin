@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/elementwise/row_softmax_checks.py
 """Complete-domain row normalization in the existing counted schedule IR.
 
 The source selects the rounded exponential, lane accumulation order, final

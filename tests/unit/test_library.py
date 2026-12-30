@@ -8,7 +8,7 @@ from tests.assertions import raises
 
 from merlin import library
 from merlin.contracts import load_design
-from merlin.contracts.traits import derive
+from merlin.contracts.hardware.traits import derive
 
 DESIGNS = Path(__file__).resolve().parents[2] / "examples" / "designs"
 
@@ -205,7 +205,7 @@ def test_every_catalog_entry_names_real_code_traits_and_a_test():
     import ast
     import json
 
-    from merlin.contracts.traits import TRAITS
+    from merlin.contracts.hardware.traits import TRAITS
     from merlin.oot.engines.declarations import WORK
     from merlin.oot.repository.hooks import family_requirements
 
@@ -284,7 +284,7 @@ def test_short_levels_keep_the_full_grader_and_expose_the_compiler_abi():
     for path, tools in zip(LEVEL_STUDIES, [[], framework, optimizer, [*optimizer, "cca"]], strict=True):
         pilot = path.parents[1] / "pilots" / path.name
         study = read_settings(pilot)
-        assert study["start"] == "fresh" and study["run"]["exclude_hw_ctrl"]
+        assert study["start"] == "fresh" and study["run"]["compiler"] == {"hardware_control": "forbidden"}
         assert (study["repeats"], study["authoring_seconds"], study["cpu_budget"]) == (1, 1800, 15)
         assert study["run"] == read_settings(path)["run"]
         assert preview(study)["configurations"][0]["tools"] == tools
@@ -428,7 +428,7 @@ def test_strategies_accept_subpackages_modules_entries_and_suggest_near_names():
     with raises(ValueError, contains="nearest: shared_rhs"):
         library.transformations(design, strategies="shared_rsh")
     with raises(ValueError, contains="names several library modules"):
-        library.transformations(design, strategies="loaded_sums")
+        library.transformations(design, strategies="transfers")
 
 
 def test_the_cli_accepts_a_design_directory_or_its_spec(capsys, monkeypatch, tmp_path):

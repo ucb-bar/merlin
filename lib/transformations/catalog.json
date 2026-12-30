@@ -2,6 +2,92 @@
   "schema": "merlin.lib.catalog",
   "entries": [
     {
+      "id": "move.window_groups",
+      "contract": {
+        "precondition": "Contiguous NHWC and HWIO operands with unchanged reduction order. Regroup only under exact arithmetic.",
+        "storage": "one input per spatial tile, one streamed weight and one partial sum per output tile",
+        "expected_effect": "share both inputs and use wider reduction steps without a padded image",
+        "possible_cost": "more live outputs, short transfers at boundaries and setup per group"
+      },
+      "family": "common",
+      "requires": [],
+      "any": [],
+      "needs": [],
+      "call": "merlin.compiler.target.common.movement.window_groups:window_steps",
+      "checker": "merlin.compiler.target.common.movement.window_groups:check_window_steps",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_window_groups.py::test_window_steps_transfer",
+      "transfer": "tests/unit/compiler/target/test_window_groups.py::test_window_steps_transfer",
+      "relieves": ["movement", "issue", "compute"],
+      "when": "Compare repeated input loads and short reductions in a direct window. Each position must see all real or all zero elements within each transfer.",
+      "effect": "Split at padding transitions. Share a checked K interval across an output rectangle. For exact signed dots, window_panels and emit_window_group derive groups and emit logical actions. Check physical issue, layout and completion in the backend."
+    },
+    {
+      "id": "compute.window_depth",
+      "contract": {
+        "precondition": "Padded contiguous NHWC and HWIO, unchanged reduction order and exact accumulation across new boundaries",
+        "storage": "zero halo and room for the new reduction width",
+        "expected_effect": "fewer partially filled reductions",
+        "possible_cost": "padding and layout conversion"
+      },
+      "family": "common",
+      "requires": [],
+      "any": [],
+      "needs": [],
+      "call": "merlin.compiler.target.common.movement.windows:reduction_runs",
+      "checker": "merlin.compiler.target.common.movement.windows:check_reduction_runs",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_window_spans.py::test_reduction_across_designs",
+      "transfer": "tests/unit/compiler/target/test_window_spans.py::test_reduction_across_designs",
+      "relieves": ["compute", "issue"],
+      "when": "Compare per-tap and contiguous row reduction depths when the innermost extent underfills the mapping.",
+      "effect": "Match consecutive input lanes to consecutive filter rows. Include halo preparation, reordering and synchronization in measured cost."
+    },
+    {
+      "id": "move.window_spans",
+      "contract": {
+        "precondition": "NHWC window with a checked tile extent and a mover supporting the requested pitch and zero fill",
+        "storage": "same destination rows",
+        "expected_effect": "fewer transfers for adjacent window positions",
+        "possible_cost": "boundary arithmetic and short transfers"
+      },
+      "family": "common",
+      "requires": [],
+      "any": [],
+      "needs": [],
+      "call": "merlin.compiler.target.common.movement.windows:window_spans",
+      "checker": "merlin.compiler.target.common.movement.windows:check_spans",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_window_spans.py::test_transfer_across_designs",
+      "transfer": "tests/unit/compiler/target/test_window_spans.py::test_transfer_across_designs",
+      "relieves": ["movement", "issue"],
+      "when": "Inspect a window gather that issues many short loads. Verify row width, alignment, pitch and zero-fill support on the destination.",
+      "effect": "Splits one tap at scanlines and padding. Use emit_window_spans for counted loops. Preserve the original path if transfer or completion constraints fail."
+    },
+    {
+      "id": "loops.regular_steps",
+      "contract": {
+        "precondition": "Single-counter LLVM loop with a fully evaluated, non-wrapping integer recurrence",
+        "storage": "no extra buffers",
+        "expected_effect": "fewer scalar instructions to form repeated operands",
+        "possible_cost": "bounded compile-time enumeration and extra live constants"
+      },
+      "family": "common",
+      "requires": [],
+      "any": [],
+      "needs": [],
+      "interface": "mlir",
+      "level": "llvm",
+      "call": "merlin.compiler.target.common.loops.regular_steps:specialize",
+      "checker": "merlin.compiler.target.common.loops.regular_steps:check",
+      "proof": "checked",
+      "test": "tests/unit/compiler/target/test_regular_steps.py::test_regular_steps_transfer",
+      "transfer": "tests/unit/compiler/target/test_regular_steps.py::test_regular_steps_transfer",
+      "relieves": ["issue"],
+      "when": "Inspect scalar setup in LLVM loops when host issue cost is high. Compare retired instructions and whole-program cycles.",
+      "effect": "Replaces proven integer constants and iteration numbers. Leaves calls, memory effects and loop order intact."
+    },
+    {
       "id": "mean.to_dot",
       "contract": {
         "precondition": "Static trailing spatial axes and identical rounded bytes over the full input range",
@@ -81,7 +167,7 @@
       "transfer": "tests/unit/compiler/target/test_contraction_accumulate.py::test_each_unit_keeps_as_many_sums_as_it_holds_and_the_result_is_exact",
       "relieves": ["movement"],
       "when": "Use it on static linalg.generic matrix products larger than the unit's tile, above all when K spans several tiles and partial sums would otherwise be read out and added again.",
-      "effect": "Tiles the product, chains the K steps of each output tile through the unit's own partial sums and interleaves as many output tiles as it holds, so they share each weight tile. The body is copied, so any number format works. With several mappings, name the one a product uses in its merlin.mapping attribute."
+      "effect": "Tiles the product, chains the K steps of each output tile through the unit's own partial sums and groups output tiles to minimize repeated input elements within its live tile limit. The body is copied, so any number format works. With several mappings, name the one a product uses in its merlin.mapping attribute."
     },
     {
       "id": "contract.rotate_slots",

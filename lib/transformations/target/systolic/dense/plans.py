@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/dense/plans.py
 """Executable dense schedule decisions, conditional on the original source contract.
 
 This consumes plan/bind/block_contraction and executed loop_transform requests. Other schedule
@@ -24,8 +23,6 @@ from merlin.compiler.dialects.schedule import (
 )
 from merlin.compiler.dialects.dense_schedule import DenseScheduleOp, dense_schedule_op
 from merlin.compiler.target.systolic.planning import dense_blocks
-
-# ---- schedule_ir -------------------------------------------------------------------------------
 
 
 def dense_schedule_text(plan):

@@ -4,7 +4,7 @@ title: Systolic arrays
 requires: ["systolic"]
 any: []
 facts: ["Machine.array_edge", "Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.memories[].banks", "Machine.memories[].accumulates", "Machine.units[].in_flight", "Machine.syncs[].depth", "Design.software.mappings[].tile", "Design.software.mappings[].stages"]
-sources: ["merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/heavy-pass-recipes/reference/dense-recipes.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/shape-schedule-selection/reference/capacity-pipeline.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/roofline-and-utilization/reference/levers.md", "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json"]
+sources: []
 ---
 
 # Systolic arrays

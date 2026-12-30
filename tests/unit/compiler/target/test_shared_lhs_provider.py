@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_shared_lhs_provider.py
 """Neutral byte-addressed execution of actual grouped dense kernel operands.
 
 Only test callers select this original implementation. Its explicit synchronous

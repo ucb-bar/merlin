@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_group_pointer_scopes.py
 """Raw group pointer bindings keep their original singleton index domains."""
 
 import pytest

@@ -23,7 +23,8 @@ def _ready():
     return True
 
 
-pytestmark = pytest.mark.skipif(not _ready(), reason="no toolchain or cycle-accurate Gemmini simulator")
+pytestmark = pytest.mark.skipif(not _ready(), reason="needs the RISC-V toolchain (set MERLIN_EXT_CHIPYARD) and a simulator of "
+                                "examples/designs/gemmini/sims/cycle-accurate.json")
 
 
 def test_every_described_command_matches_the_rtl(tmp_path):

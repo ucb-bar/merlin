@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/kernel_ir/ir.py
 """Counted command schedules over a target's declared instructions.
 
 This module defines index expressions, storage effects, lexical completion
@@ -242,8 +241,8 @@ class Stage:
 
     Recorded on the call rather than inferred from a pointer because the two failures this exists to
     catch are both invisible from a pointer alone. A destination written on top of a live operand
-    produced zero correct elements out of 16384 on a shipped kernel, with no error anywhere -- the
-    offset was a constant that happened to be right for one tile size. And a bank shared between two
+    gives wrong results with no error anywhere, for example when the offset is a constant that is
+    right for one tile size only. And a bank shared between two
     engines starves the one the arbiter deprioritises, which is a fact about the BANK, not the address.
     """
 
@@ -341,6 +340,8 @@ class CommandSchedule:
     window: tuple[int, ...] = ()
     #: What a routine that adds its two operands adds as well; None for a product.
     offset: int | None = None
+    #: Rectify the signed sum on readout, after adding any constant.
+    sum_relu: bool = False
 
     def tensor(self, name: str) -> TensorArg:
         for t in self.args:
@@ -351,7 +352,8 @@ class CommandSchedule:
     def text(self) -> str:
         params = ", ".join(f"{t.name}: {t.dtype}[{','.join(map(str, t.shape))}] {t.access}" for t in self.args)
         lines = [f"schedule {self.name}({params})" + (f" window {list(self.window)}" if self.window else "")
-                 + (f" offset {self.offset}" if self.offset is not None else "")]
+                 + (f" offset {self.offset}" if self.offset is not None else "")
+                 + (" relu" if self.sum_relu else "")]
         if self.attrs:
             for key, value in self.attrs:
                 # An attribute is separated from the next by ``", "`` and from its own value by ``"="``.
@@ -487,6 +489,8 @@ def check_structure(kernel: CommandSchedule) -> list[str]:
     """Target-free well-formedness: unique tensor names, positive extents, no shadowed loop variable,
     every variable bound by an enclosing loop, every pointer naming a tensor argument."""
     errors: list[str] = []
+    if type(kernel.sum_relu) is not bool or kernel.sum_relu and (kernel.offset is None or kernel.window):
+        errors.append("sum_relu requires a byte sum")
     names = [t.name for t in kernel.args]
     if len(set(names)) != len(names):
         errors.append("duplicate tensor argument names")
@@ -807,23 +811,6 @@ class InstructionSet:
         return hashlib.sha256(json.dumps(doc, sort_keys=True, default=str).encode()).hexdigest()
 
 
-# ---- isa ---------------------------------------------------------------------------------------
-# Instruction declarations and the explicit backend lookup.
-
-
-def instruction_set(target: str) -> InstructionSet:
-    from merlin.runtime.backends import registry as base
-
-    backend = base.get_backend(target)
-    hook = getattr(backend, "sched_instruction_set", None)
-    if hook is None:
-        raise IsaError(f"target {target!r} declares no schedule instruction set")
-    iset = hook()
-    if not isinstance(iset, InstructionSet):
-        raise IsaError(f"target {target!r}: sched_instruction_set() returned {type(iset).__name__}")
-    return iset
-
-
 __all__ = [
     "Call",
     "ConcretePtr",
@@ -853,7 +840,6 @@ __all__ = [
     "concretize",
     "evaluate",
     "instances",
-    "instruction_set",
     "loop",
     "mul",
     "render",

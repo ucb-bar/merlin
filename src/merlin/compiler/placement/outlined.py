@@ -250,16 +250,16 @@ def supports_device_scope(op, entry, *, inputs=None, results=None, tensor_loops=
 
 
 def adapt_tile_panel(module, design):
-    """Upgrade a validated historical tile panel using the same numerical lowering as captures."""
+    """Convert a validated ``merlin_iface`` tile panel to placed MLIR with the numerical lowering captures use."""
     from xdsl.rewriter import Rewriter
 
-    from merlin.compiler.interface import verify as verify_legacy
-    from merlin.compiler.interface.tiles import REUSE as LEGACY_REUSE, TILE
+    from merlin.compiler.interface import verify as verify_interface
+    from merlin.compiler.interface.tiles import REUSE as INTERFACE_REUSE, TILE
 
     if UNITS in module.attributes:
         verify(module, [design])
         return module
-    verify_legacy(module, [design])
+    verify_interface(module, [design])
     entry = ir.entry_function(module)
     for operation in list(entry.body.block.ops):
         if ir.op_name(operation) == TILE:
@@ -268,7 +268,7 @@ def adapt_tile_panel(module, design):
             Rewriter.replace_op(operation, call)
     module.attributes.pop("merlin_iface.program")
     module.attributes[UNITS] = module.attributes.pop("merlin_iface.units")
-    if (reuse := module.attributes.pop(LEGACY_REUSE, None)) is not None:
+    if (reuse := module.attributes.pop(INTERFACE_REUSE, None)) is not None:
         module.attributes[REUSE] = reuse
     verify(module, [design])
     return module
@@ -288,7 +288,7 @@ def verify(module, designs=None, *, tiles=None):
     ):
         raise InterfaceError("placed MLIR requires a pinned design table")
     if any(ir.op_name(op).startswith("merlin_iface.") for op in module.walk()):
-        raise InterfaceError("placed MLIR cannot contain legacy interface operations")
+        raise InterfaceError("placed MLIR cannot contain merlin_iface operations")
     selected = {design.name: design for design in designs or ()}
     if designs is not None and any(name not in selected or attr != builtin.StringAttr(selected[name].sha256)
                                    for name, attr in units.data.items()):

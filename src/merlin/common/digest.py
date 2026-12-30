@@ -1,15 +1,10 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/common/digest.py
 """SHA-256 helpers: the one definition behind merlin's content hashes and digest-shape checks.
 
-Measured 2026-09-14: about sixty private helpers across compare/, perf/, runtime/, frontends/, targetgen/
-and plotting/ re-implemented four operations under five names (``_sha``, ``_sha256``, ``_digest``,
-``_is_sha``, ``_is_sha256``), and the NAME did not say which: ``_digest`` hashed a JSON value in most
-modules, a file in one, and returned a bool (a digest-SHAPE check) in two others. Where the bodies
-overlapped they agreed byte for byte; the hazard was the naming, so each operation now has one name.
+Each operation has one name: hash bytes, hash text, hash a file, hash a JSON value, and check that a
+string has the shape of a digest.
 
-``is_sha256`` is strict by default -- a ``str`` of exactly 64 lowercase hex characters -- because a digest
-compared as data must be spelled one way. ``allow_upper=True`` exists for the two readers that accepted
-either case; nothing else should need it.
+``is_sha256`` is strict -- a ``str`` of exactly 64 lowercase hex characters -- because a digest
+compared as data must be spelled one way.
 """
 
 from __future__ import annotations
@@ -52,12 +47,11 @@ def sha256_file(path: "str | Path") -> str:
     return digest.hexdigest()
 
 
-def is_sha256(value: object, *, allow_upper: bool = False) -> bool:
-    """True when ``value`` is a ``str`` of exactly 64 hex characters (lowercase unless ``allow_upper``)."""
+def is_sha256(value: object) -> bool:
+    """True when ``value`` is a ``str`` of exactly 64 lowercase hex characters."""
     if not isinstance(value, str) or len(value) != SHA256_HEX_LEN:
         return False
-    text = value.lower() if allow_upper else value
-    return all(ch in HEX_LOWER for ch in text)
+    return all(ch in HEX_LOWER for ch in value)
 
 
 # ---- jsonio ------------------------------------------------------------------------------------
@@ -65,13 +59,11 @@ def is_sha256(value: object, *, allow_upper: bool = False) -> bool:
 #
 # ``canonical_json`` is the byte string merlin hashes: keys sorted, no insignificant whitespace, non-ASCII
 # escaped, and NaN/Infinity REFUSED -- JSON cannot represent them, so ``json.dumps`` would emit a
-# non-standard token that another reader rejects or re-hashes differently. Measured 2026-09-14: ten modules
-# defined their own ``_canonical_sha`` and eleven a ``_canonical``/``_canonical_json``. The ASCII and UTF-8
-# encoders among them produce identical bytes on every input (``json.dumps`` escapes non-ASCII by default),
-# so they collapse here with no change to any persisted digest. The genuinely different contracts keep an
-# explicit flag: ``ensure_ascii=False`` (raw UTF-8), ``trailing_newline=True`` (a newline-terminated file
-# body) and ``allow_nan=True`` (the lax spelling a caller used before, preserved rather than silently
-# tightened).
+# non-standard token that another reader rejects or re-hashes differently. Encoding the text as ASCII or
+# as UTF-8 gives identical bytes on every input, because ``json.dumps`` escapes non-ASCII by default.
+# Three flags select a different byte string: ``ensure_ascii=False`` (raw UTF-8),
+# ``trailing_newline=True`` (a newline-terminated file body) and ``allow_nan=True`` (write NaN and
+# Infinity as ``json.dumps`` does).
 #
 # Named ``jsonio`` rather than ``json`` so it can never shadow the standard library.
 
@@ -116,9 +108,8 @@ def _holds_no_object(items: list | tuple) -> bool:
 def readable_json(value: Any, *, indent: int = 2) -> str:
     """``json.dumps(value, indent=indent)`` with every array of plain values on one line.
 
-    ``indent`` puts each array element on its own line, so an embedded tensor is mostly indentation:
-    a 65-million-element weight matrix in a capsule result took 1 GB indented and 229 MB without it,
-    and that result was rewritten for every grade. Objects keep their indented layout for a human
+    ``indent`` puts each array element on its own line, so an embedded tensor is mostly indentation
+    and a large weight matrix takes several times the space it needs. Objects keep their indented layout for a human
     reader; arrays that hold no object are written compactly. ``json.loads`` of the result equals
     ``json.loads(json.dumps(value))``, so a reader or a digest of the parsed value sees no change.
     """
@@ -198,8 +189,7 @@ def hash_tree(root: Path) -> dict:
     """Hash relative source paths and bytes, excluding generated subtrees.
 
     The exclusion is relative to the tree being identified: a source checkout may
-    itself live below out/build. Legacy digests for such locations excluded every
-    file and must be recomputed; historical evidence is never rewritten.
+    itself live below out/build.
 
     An unchanged tree's result is reused while every entry keeps its stat identity
     (see :mod:`merlin.common.digest`); a grade hashes the same frozen trees once
@@ -237,8 +227,8 @@ def _hash_tree(root: Path) -> dict:
 #
 # A grade re-derives the same identities from the same immutable inputs once per completed test case:
 # the frozen compiler-source snapshot's tree hash, the selected FIRRTL file's digest, each submission
-# file's bytes and import graph. Measured on a live grade, those repeated reads held most of the grade's
-# interpreter time. A value here is reused only while the stat identity of every file it depends on is
+# file's bytes and import graph. Those repeated reads can take most of a grade's interpreter time.
+# A value here is reused only while the stat identity of every file it depends on is
 # unchanged: any change to a file's bytes or metadata moves its ctime, which an unprivileged process
 # cannot set. A file changed within :data:`SETTLED_NS` is never cached (file times advance in coarse
 # ticks), a tree containing a symbolic link is never cached (its target is not covered by the link's

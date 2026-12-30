@@ -26,7 +26,7 @@ from merlin.verification.reference import evaluate
 def test_compiled_recurrent_session_uses_live_values(tmp_path, mode, sequenced):
     repository = os.environ.get("MERLIN_RUNTIME_SESSION_OOT")
     if mode == "oot" and not repository:
-        pytest.skip("set MERLIN_RUNTIME_SESSION_OOT to a compatible compiler")
+        pytest.skip("set MERLIN_RUNTIME_SESSION_OOT to a compiler repository that compiles tests/fixtures/frontend/session-int8")
     if mode != "oot" and os.environ.get("MERLIN_RUNTIME_TEST_HOST") != "1":
         pytest.skip("set MERLIN_RUNTIME_TEST_HOST=1 when upstream MLIR, Spike and the RV64 toolchain are available")
     bundle = Path(__file__).resolve().parents[2] / "fixtures" / "frontend" / "session-int8"

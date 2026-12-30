@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/shared_operands/shared_inputs.py
 """Find closed source initialization groups without selecting a target schedule.
 
 An exact zero splat used only as a signed contraction's seed can remain virtual

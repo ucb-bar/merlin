@@ -16,6 +16,8 @@ from merlin.testgen import generate_matmul
 
 @pytest.mark.parametrize(("bound", "scaled"), [(127, True), (126, False)])
 def test_integer_saturating_narrowing_matches_only_the_exact_readout(bound, scaled):
+    from merlin.compiler.frontend.prepare import FrontendProgram
+    from merlin.compiler.pipeline import lower_prepared
     from merlin.oot.grading.probe import matmul_program
     from merlin.oot.repository.forms import region_form
 
@@ -37,6 +39,12 @@ def test_integer_saturating_narrowing_matches_only_the_exact_readout(bound, scal
     func.return %ret : tensor<2x4xi8>""")
     found = discover(design, source, regions_only=True)
     assert [region_form(r) for r in found["regions"]] == (["dispatch", "dispatch_scale"] if scaled else ["dispatch"])
+
+    placed = lower_prepared(FrontendProgram.from_prepared_ir("forward", source), [design],
+                            {"schema": "merlin.plan"}, outlined=True)
+    names = {op.name for op in ir.parse(placed.text).walk()}
+    assert ("math.roundeven" in names) == scaled
+    assert ("arith.trunci" in names) != scaled
 
 
 def test_shared_products_and_partitions_have_source_bound_witnesses():
@@ -115,3 +123,42 @@ def test_prefix_certificate_preserves_panel_and_accumulator_domains():
         prefix_certificate(design, "matmul", smaller_k=64, larger_k=15)
     with raises(ValueError, contains="no bounded signed dot derivation"):
         prefix_certificate(design, "matmul", smaller_k=15, larger_k=131072)
+
+
+def test_outlining_keeps_the_exact_column_scales_across_literal_forms():
+    from xdsl.dialects import arith, tensor
+    from xdsl.dialects.builtin import FloatAttr, StringAttr, TensorType, f32, i8
+    from xdsl.ir import Block
+    from xdsl.rewriter import InsertPoint
+
+    from merlin.compiler.interface.materialize import _column_constant, _structured_dispatch
+    from merlin.compiler.interface.structured import projections, scaled_readout, signed_dot
+    from merlin.contracts.numerics.readout import GroupedScale
+
+    block = Block(arg_types=[TensorType(i8, (3, 5)), TensorType(i8, (5, 6)), TensorType(f32, (2,))])
+    lhs, rhs, dynamic = block.args
+    scales = GroupedScale(2, (0.25, 0.5, 0.125))
+    result = signed_dot(block, lhs, rhs)
+    scaled = scaled_readout(block, result, scales)
+    original = scaled.owner.inputs[1].owner
+    parts = []
+    for gain in scales.values:
+        literal = arith.ConstantOp(FloatAttr(gain, f32))
+        part = tensor.SplatOp(literal.result, [], dynamic.type)
+        Rewriter.insert_op([literal, part], InsertPoint.before(original))
+        parts.append(part.result)
+    joined = tensor.ConcatOp(parts, 0, original.result.type)
+    joined.attributes["prov.op"] = StringAttr("cat")
+    Rewriter.replace_op(original, joined)
+    region = {"parameters": {}, "mapping": "dot", "original_sites": ["projection"]}
+    dispatch = _structured_dispatch("unit", region, ["projection"], [(lhs, rhs, None, ["scale"], scales, None)],
+                                    [scaled], [scaled.type], [result.owner, scaled.owner], {}, None)
+    dispatch.verify()
+    assert projections(dispatch)[0].scale == scales
+    assert not any(isinstance(op, tensor.ConcatOp) for op in dispatch.walk())
+    field = next(op for op in dispatch.walk() if "prov.op" in op.attributes)
+    assert isinstance(field, arith.ConstantOp)
+    assert tuple(field.value.get_values()) == tuple(scales.at(i) for i in range(6))
+    # A partially dynamic column vector must stay a runtime value.
+    mixed = tensor.ConcatOp([parts[0], dynamic, parts[2]], 0, joined.result.type)
+    assert _column_constant(mixed.result) is None

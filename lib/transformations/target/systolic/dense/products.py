@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from math import prod
+from typing import Literal
 
 from merlin.compiler.schedule.blocks import Load, Store
 from merlin.compiler.schedule.commands.ir import CommandSchedule, Ptr, as_expr
@@ -162,8 +163,17 @@ def _rename(schedule, tensors):
     return replace(schedule, args=tuple(tensors))
 
 
-def plan_dispatches(text: str, design, dispatches, *, output_tile_only: bool = False) -> str:
-    """The ``commands`` level of a placed program: one routine per checked dense dispatch."""
+@dataclass(frozen=True)
+class SumPolicy:
+    """Independent choices for moving and consuming a resident part of a byte sum."""
+
+    transfer_tiles: int | None = None
+    readout: Literal["interleave", "stage", "drain", "separate"] = "interleave"
+
+
+def plan_dispatches(text: str, design, dispatches, *, output_tile_only: bool = False,
+                    sums: SumPolicy = SumPolicy()) -> str:
+    """Emit a checked command routine for each placed dispatch."""
     from merlin.common.placed_ir import PLACEMENT
     from merlin.compiler.frontend import ir
     from merlin.compiler.target.common.loops.scf_commands import print_schedules
@@ -175,13 +185,14 @@ def plan_dispatches(text: str, design, dispatches, *, output_tile_only: bool = F
             raise ScheduleRefused(f"dispatch {row['index']} is not for {design.name}")
         symbol = routine(design, row["index"])
         schedules[symbol] = plan_function(functions[row["function"]], design, name=symbol, mapping=row["mapping"],
-                                          output_tile_only=output_tile_only)
+                                          output_tile_only=output_tile_only, sums=sums)
     if not schedules:
         raise ScheduleRefused("the program dispatches nothing")
     return print_schedules(schedules)
 
 
-def plan_function(function, design, *, name: str, mapping: str, output_tile_only: bool = False) -> CommandSchedule:
+def plan_function(function, design, *, name: str, mapping: str, output_tile_only: bool = False,
+                  sums: SumPolicy = SumPolicy()) -> CommandSchedule:
     """Check one outlined dispatch's arithmetic and ABI before scheduling it."""
     from xdsl.dialects.linalg.ops import GenericOp, MatmulOp
 
@@ -192,9 +203,10 @@ def plan_function(function, design, *, name: str, mapping: str, output_tile_only
 
     block, placed = function.body.block, function.attributes[PLACEMENT].data
     if "kind" in placed and placed["kind"].data == "elementwise":
-        from merlin.compiler.target.systolic.elementwise import sums
+        from merlin.compiler.target.systolic.elementwise.sums import plan_function as plan_elementwise
 
-        return sums.plan_function(function, design, name=name, mapping=mapping)
+        return plan_elementwise(function, design, name=name, mapping=mapping,
+                                sum_transfer_tiles=sums.transfer_tiles, sum_readout=sums.readout)
     returned = tuple(block.last_op.operands)
     if "window" in placed or len(block.args) == 3 or element_type(returned[0].type) == "i8":
         from merlin.compiler.target.systolic.dense import windows

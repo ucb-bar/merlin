@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/nests/model.py
 """Typed contraction, geometry, command and knob declarations for shared block scheduling."""
 
 from __future__ import annotations
@@ -80,11 +79,10 @@ class Geometry:
 class Knobs:
     """The scheduling choices, with their defaults.
 
-    Defaults are the values that measured best over the corpus this pass was lifted from, stated so a
-    reader knows what they are getting: load on index change, one reduction step of lookahead, the
+    The defaults: load on index change, one reduction step of lookahead, the
     streamed operand's load first inside a step, and the resident operand at the far end of the store.
-    They are a starting point for a target's own measurement, NOT a claim that they are optimal
-    anywhere else -- on that corpus the best value differed per shape and per substrate.
+    They are a starting point for a target's own measurement, NOT a claim that they are optimal:
+    the best value differs per shape and per design.
     """
 
     #: Load an operand block only when a compute first needs it -- a block, once loaded into its own rows,
@@ -92,8 +90,7 @@ class Knobs:
     load_on_index_change: bool = True
     #: Reduction steps of lookahead. ``0`` issues a load in its nest position; ``d`` issues step
     #: ``i + d``'s loads before step ``i``'s computes; ``None`` hoists every load ahead of every
-    #: compute (measured as the worst of the three on a deep shape, and rejected outright by
-    #: :func:`check_residency` whenever regions overlap).
+    #: compute (rejected by :func:`check_residency` whenever regions overlap).
     lookahead_steps: int | None = 1
     #: Order of the roles inside an emission group; only read when ``load_grouping`` is :data:`ROLE`.
     operand_order: tuple[str, ...] = (LHS, WEIGHT)

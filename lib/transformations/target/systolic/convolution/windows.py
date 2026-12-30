@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/windows.py
 """Original convolution window geometry and counted coverage."""
 
 from __future__ import annotations
@@ -125,7 +124,6 @@ class CountedConvolutionPlan:
         }
 
 
-# ---- window_transfer ---------------------------------------------------------------------------
 # Prove a convolution window's rows form one in-bounds affine DMA rectangle.
 #
 # This target-neutral index calculation supplies only a predicate, first logical

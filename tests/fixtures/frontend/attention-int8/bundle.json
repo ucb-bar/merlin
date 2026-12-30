@@ -8149,7 +8149,7 @@
   "recipe": {
    "path": "recipe.json",
    "schema": "quant_recipe",
-   "sha256": "8c31cb1b36549d9fb00a2de0dbe37b3c1cbdfb68a1a4a6caed38e6f7ae7a2d6f"
+   "sha256": "f15f4ad93d566a806f6b8e2c9d01fee56d1d9884e77120f0493c808982c0f813"
   }
  },
  "schema": "m2m.bundle",

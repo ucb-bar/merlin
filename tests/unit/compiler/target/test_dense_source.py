@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_source.py
 """Typed source admission for the shared dense compiler; neutral execution only."""
 
 from dataclasses import replace

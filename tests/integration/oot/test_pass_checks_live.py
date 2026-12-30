@@ -30,7 +30,7 @@ def _ready() -> bool:
     return True
 
 
-pytestmark = pytest.mark.skipif(not _ready(), reason="no toolchain or spike")
+pytestmark = pytest.mark.skipif(not _ready(), reason="needs the RISC-V toolchain and Spike of a Chipyard checkout (set MERLIN_EXT_CHIPYARD)")
 
 
 @pytest.mark.parametrize("bad", [False, True])

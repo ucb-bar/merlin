@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/dense/source.py
 """Bind typed source matmul semantics to the existing compact dense scheduler.
 
 Targets still supply physical storage assignments and qualified instruction
@@ -24,8 +23,6 @@ from merlin.compiler.ir.pipeline_state import (
     PipelineSession,
     validate_pass_order,
 )
-
-# ---- dense_source ------------------------------------------------------------------------------
 
 
 class DenseSourceUnavailable(ValueError):

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/shared_operands/shared_rhs.py
 """Capacity planning for a private dense product with a complete resident RHS.
 
 The target supplies its row geometry and a disjoint LHS staging reservation.

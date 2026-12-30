@@ -1,13 +1,13 @@
 """Plan host scratch offsets from checked bufferized MLIR uses."""
 
 from xdsl.dialects import func, memref
-from xdsl.dialects.linalg.ops import GenericOp
+from xdsl.dialects.linalg.ops import CopyOp, GenericOp
 
 from .device_calls import HOST_TEMPORARY_ALIGNMENT
 
 
 _ALIASES = (memref.CastOp, memref.CollapseShapeOp, memref.ExpandShapeOp, memref.SubviewOp)
-_ACCESSES = (memref.CopyOp, memref.LoadOp, memref.StoreOp, memref.DimOp, memref.RankOp)
+_ACCESSES = (CopyOp, memref.CopyOp, memref.LoadOp, memref.StoreOp, memref.DimOp, memref.RankOp)
 
 
 def _align(offset):

@@ -124,6 +124,9 @@ def test_a_captured_convolution_keeps_its_bias_and_exit_on_the_device(exit_, lay
     dispatch, = outlined.dispatches(placed)
     assert dispatch.schedule == "direct_convolution" and dispatch.window().window.stride == (2, 1)
     assert dispatch.window_readout().relu is (exit_ == "relu_scale")
+    if exit_ == "clamp":
+        names = {op.name for op in dispatch.function.walk()}
+        assert "math.roundeven" in names and "arith.trunci" not in names
     host = [op.name for op in ir.entry_function(placed).body.block.ops]
     assert "linalg.generic" not in host and host.count("linalg.transpose") == (layout == "nchw")
     rng = np.random.default_rng(17)  # small enough that every exit has values inside its range
@@ -182,3 +185,81 @@ def test_packed_dot_preserves_every_proved_cut_as_a_direct_window(biased):
         np.testing.assert_array_equal(actual, expected)
     assert forms == ({"dispatch", "dispatch_bias", "dispatch_bias_scales"} if biased
                      else {"dispatch", "dispatch_scales"})
+
+
+@pytest.mark.parametrize("geometry", [
+    ((6, 6), (3, 3), (1, 1), (1, 1), (1, 1, 1, 1)),
+    ((4, 7), (2, 3), (2, 3), (1, 2), (0, 3, 2, 0)),
+    ((1, 1), (3, 2), (1, 2), (2, 1), (3, 1, 3, 1)),
+])
+def test_interior_box_is_exactly_the_windows_without_padding(geometry):
+    from merlin.compiler.semantic.convolution import Window2D
+
+    sizes, kernel, stride, dilation, padding = geometry
+    window = Window2D((1, *sizes, 4), kernel, stride, dilation, padding)
+    for axis, interior in enumerate(window.interior):
+        expected = [out for out in range(window.output_spatial[axis])
+                    if all(0 <= out * stride[axis] + tap * dilation[axis] - padding[axis] < sizes[axis]
+                           for tap in range(kernel[axis]))]
+        assert list(interior) == expected
+    parts = window.channel_partition(7)
+    height, width = window.output_spatial
+    inside = 0
+    fragments = 0
+    for y in range(height):
+        for x in range(width):
+            valid = all(0 <= out * s + tap * d - pad < size
+                        for out, s, d, pad, size, extent in zip(
+                            (y, x), stride, dilation, padding[:2], sizes, kernel, strict=True)
+                        for tap in range(extent))
+            assert valid == (parts["interior_y_start"] <= y < parts["interior_y_stop"]
+                             and parts["interior_x_start"] <= x < parts["interior_x_stop"])
+            inside += valid
+            # Enumerate legal channel runs at each output, including dilated kernels.
+            run = kernel[1] if valid and dilation[1] == 1 else 1
+            fragments += kernel[0] * (kernel[1] // run) * len(range(0, 4 * run, 7))
+    assert parts["interior_positions_per_image"] == inside
+    assert parts["boundary_positions_per_image"] == height * width - inside
+    assert parts["nhwc_interior_only_fragments_per_image"] == fragments
+    assert fragments <= parts["per_tap_fragments_per_image"]
+
+
+@pytest.mark.parametrize("channels,step", [(6, 8), (16, 8), (21, 6), (128, 16)])
+def test_per_tap_channel_partition(channels, step):
+    from merlin.compiler.semantic.convolution import Window2D
+
+    window = Window2D((1, 9, 9, channels), (2, 2))
+    parts = window.channel_partition(step)
+    widths = [min(step, channels - offset) for offset in range(0, channels, step)]
+    assert parts["total_tiles"] == len(widths) * 4
+    assert parts["full_tiles_per_tap"] == widths.count(step)
+    assert parts["tail_channels_per_tap"] == (widths[-1] if widths[-1] < step else 0)
+    with pytest.raises(ValueError, match="positive channel"):
+        window.channel_partition(0)
+
+
+@pytest.mark.parametrize("rows,columns,tile,bits,budget", [
+    (19, 11, (4, 5, 3), 16, 160),
+    (2, 11, (3, 4, 2), 32, 47),
+    (25, 17, (8, 4, 8), 32, 1025),
+    (24, 24, (4, 8, 2), 20, 2400),
+])
+def test_panel_sweep_counts_follow_live_output_capacity(rows, columns, tile, bits, budget):
+    from merlin.compiler.placement.geometry import output_panels
+
+    report = output_panels(rows, columns, tile, accumulator_bits=bits, storage_bytes=budget)
+    m, n, _ = tile
+    mt, nt = len(range(0, rows, m)), len(range(0, columns, n))
+    assert report["output_grid"] == [mt, nt]
+    examples = report["capacity_only_examples"]
+    assert bool(examples) == (budget * 8 >= m * n * bits)
+    for group in examples:
+        h, w = group["m_tiles"], group["n_tiles"]
+        assert 0 < h <= mt and 0 < w <= nt
+        assert group["live_result_bytes"] == h * w * ((m * n * bits + 7) // 8) <= budget
+        lhs = [(i, j // w) for i in range(mt) for j in range(nt)]
+        rhs = [(i // h, j) for i in range(mt) for j in range(nt)]
+        assert len(set(lhs)) == group["lhs_sweeps"] * mt
+        assert len(set(rhs)) == group["rhs_sweeps"] * nt
+    with pytest.raises(ValueError):
+        output_panels(rows, 0, tile, accumulator_bits=bits, storage_bytes=budget)

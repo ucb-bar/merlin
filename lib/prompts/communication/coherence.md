@@ -4,7 +4,7 @@ title: Host memory coherence and visibility
 requires: []
 any: ["coherent", "noncoherent", "explicit_dma"]
 facts: ["Design.software.programming.completion", "Design.software.address_spaces", "Machine.syncs[]"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json"]
+sources: []
 ---
 
 # Host memory coherence and visibility

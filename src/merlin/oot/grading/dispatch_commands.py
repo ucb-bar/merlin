@@ -8,6 +8,7 @@ target, a memory or a field. The numbers themselves are :mod:`merlin.verificatio
 import struct
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
+from itertools import islice
 from math import prod
 
 import numpy as np
@@ -15,7 +16,7 @@ import numpy as np
 from merlin.contracts.isa.access import StridedBytes
 from merlin.contracts.isa.policy import forbidden
 from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
-from merlin.contracts.numerics.readout import SCALED
+from merlin.contracts.numerics.readout import SCALED, local_i8_readout
 from merlin.oot.grading import command_checks
 from merlin.runtime.abi import Param
 from merlin.verification.command_stream import Abstained, Machine, Refuted
@@ -167,11 +168,11 @@ def _binding(design, mapping, readout):
     raise ValueError("the requested readout has no ISA binding")
 
 
-def _sum_contract(design, name):
+def _sum_contract(design, name, *, relu):
     """A sum or a pool as a product's readout: the memory that holds it narrows it without a gain."""
     storage = design.software["elementwise_mappings"][name]["storage"]
-    mapping = next(name for name, row in design.software["mappings"].items() if row["result_storage"] == storage)
-    return {"mapping": mapping, "window": None, "retained_port": None, "readouts": [{"scale": 1.0, "relu": False}]}
+    mapping = local_i8_readout(design, storage, relu=relu)
+    return {"mapping": mapping, "window": None, "retained_port": None, "readouts": [{"scale": 1.0, "relu": relu}]}
 
 
 def _window(geometry):
@@ -218,12 +219,22 @@ def _window_coverage(geometry, shape):
     return np.broadcast_to(y[None, :, None, None] & x[None, None, :, None], shape).ravel()
 
 
+def issued(design, events):
+    """Decode retired operands in bounded batches, preserving positions across fences."""
+    offset = 0
+    records = ({"op": "fence", "pc": pc} if word is None else
+               {"op": "rocc", "pc": pc, "insn": word, "rs1": rs1, "rs2": rs2}
+               for pc, word, rs1, rs2 in events)
+    while batch := list(islice(records, 2048)):
+        for at, command, fields in command_checks.stream(design, batch):
+            yield offset + at, command, fields
+        offset += len(batch)
+
+
 def verify(design, row, contract, arguments, events):
     """Check the traced commands of one call: ``(pc, word, rs1, rs2)`` each, with no word for a fence."""
-    events = [{"op": "fence", "pc": pc} if word is None else {"op": "rocc", "pc": pc, "insn": word, "rs1": rs1, "rs2": rs2}
-              for pc, word, rs1, rs2 in events]
     try:
-        return check(design, row, contract, arguments, command_checks.stream(design, events))
+        return check(design, row, contract, arguments, issued(design, events))
     except (Refuted, Abstained) as error:
         raise ValueError(str(error)) from error
 
@@ -236,7 +247,7 @@ def check(design, row, contract, arguments, stream):
     if work:
         if work["operation"] not in (SUM, MAX_POOL):
             raise ValueError("elementwise device execution requires a qualified storage and completion verifier")
-        contract = _sum_contract(design, contract["mapping"])
+        contract = _sum_contract(design, contract["mapping"], relu=work["operation"] == SUM and work["relu"])
     inputs, outputs, readouts = row["inputs"], row["outputs"], contract["readouts"]
     buffers = [Param("", port["element"], tuple(port["shape"])) for port in (*inputs, *outputs)]
     ranges = [(address, address + port.nbytes) for address, port in zip(arguments, buffers, strict=True)]

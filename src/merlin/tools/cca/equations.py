@@ -1,4 +1,4 @@
-"""Indexed compute evidence at the issued instruction boundary.
+"""Count, per instruction form, which declared compute equations the commands of a lifted program ran.
 
 One source site may issue many times. Joining on the full static signature
 establishes candidate coverage only, never site attribution or execution.

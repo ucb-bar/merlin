@@ -69,7 +69,7 @@ def test_gemmini_funct_catalog_matches_isa(gemmini):
     bounds = [e["name"] for e in gemmini.get("command.io_cmd_bits_inst_funct").value["entries"] if e["compare"] != "=="]
     assert "<= LOOP_WS_CONFIG_SPAD_C" in bounds
     accepted = {a["value"]: a["name"] for a in gemmini.get("command.io_cmd_bits_inst_funct").value["accepted"]}
-    assert set(accepted) == set(range(26)) | {126}  # the donor's legal_funct 0..25, plus COUNTER_OP
+    assert set(accepted) == set(range(26)) | {126}  # funct 0..25 of the ISA header, plus COUNTER_OP
     assert accepted[25] == "LOOP_WS_CONFIG_SPAD_C"
 
 

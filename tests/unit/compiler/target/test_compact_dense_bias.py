@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_compact_dense_bias.py
 """Explicit biased accumulator initialization, actual operands and native output."""
 from dataclasses import replace
 import ctypes

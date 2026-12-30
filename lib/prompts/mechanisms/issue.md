@@ -4,7 +4,7 @@ title: Command issue mechanisms
 requires: []
 any: ["rocc", "mmio_csr", "scratchpad", "accumulator", "register_file"]
 facts: ["Design.software.programming.ingress", "Design.software.mappings.*.stages", "Design.software.programming.hazard_policy", "Machine.memories[].rows", "Machine.syncs[].orders", "Design.software.address_spaces", "Design.software.memories.*.address_unit"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/issue.md"]
+sources: []
 ---
 
 # Command issue mechanisms

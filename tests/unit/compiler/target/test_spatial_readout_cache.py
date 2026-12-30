@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_spatial_readout_cache.py
 """Retained rows preserve source identity, lifetime, two readouts and padding."""
 
 from dataclasses import replace

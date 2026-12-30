@@ -24,7 +24,7 @@ from merlin.verification import binary, reference, rows, whole_program
 from merlin.verification.terms import Graph, Term
 from tests.integration.oot.test_pass_checks_live import DESIGN, FENCES, SHORTER, _ready
 
-pytestmark = pytest.mark.skipif(not _ready(), reason="no toolchain or spike")
+pytestmark = pytest.mark.skipif(not _ready(), reason="needs the RISC-V toolchain and Spike of a Chipyard checkout (set MERLIN_EXT_CHIPYARD)")
 
 WHOLE = ("add sub and or xor slt sltu mul mulh mulhu mulhsu addw subw mulw sh1add sh2add sh3add add.uw sh1add.uw sh2add.uw sh3add.uw "
          "andn orn xnor min max minu maxu").split()
@@ -524,7 +524,7 @@ NO_WAITS = """def run(text):
 """
 
 
-@pytest.mark.skipif(not all(map(os.environ.get, ("MERLIN_PERFORMANCE_PANEL", "MERLIN_DENSE_PANEL_BUNDLE"))), reason="no prepared dense panel")
+@pytest.mark.skipif(not all(map(os.environ.get, ("MERLIN_PERFORMANCE_PANEL", "MERLIN_DENSE_PANEL_BUNDLE"))), reason="set MERLIN_PERFORMANCE_PANEL to a dense panel.json and MERLIN_DENSE_PANEL_BUNDLE to its bundle directory")
 @pytest.mark.parametrize("passes, prove, passed", [({"one": NO_WAITS}, False, True), ({"one": NO_WAITS}, True, False), ({"one": FENCES}, True, True)])
 def test_a_speed_counts_only_with_a_proof(tmp_path, capsys, passes, prove, passed):
     """Without its waits the program is faster and gives the right numbers in the one run that measures it."""

@@ -60,7 +60,7 @@ def publish_failure(index, directory, *, witnesses=(), category="execution", det
     tier = os.getenv("MERLIN_PROGRESS_TIER")
     digest = os.getenv("MERLIN_SNAPSHOT_DIGEST")
     root = os.getenv("MERLIN_ROUND_DIR")
-    if not (tier and digest and root) or os.getenv("MERLIN_FINAL") == "1":
+    if not (tier and digest and root) or measurement.final_evaluation():
         return
     record = {"tier": tier, "index": index, "category": category, "digest": digest, "graphs": failure_graphs(directory)}
     count, separator, _ = detail.partition(" output elements wrong")

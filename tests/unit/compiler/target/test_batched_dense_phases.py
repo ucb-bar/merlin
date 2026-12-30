@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_batched_dense_phases.py
 """Actual counted dense programs, private byte windows and conservative refusals."""
 from dataclasses import replace
 

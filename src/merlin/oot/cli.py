@@ -361,8 +361,8 @@ def _dispatch(args) -> int:
 
     try:
         design = load_design(args.design)
-        if args.engine is not None and not args.rv64_runner:
-            raise ValueError("--engine requires --rv64-runner")
+        if (args.engine is not None or args.invocation is not None) and not args.rv64_runner:
+            raise ValueError("--engine and --invocation require --rv64-runner")
         if args.discovery_only and not args.publish:
             raise ValueError("--discovery-only requires --publish")
         if args.policy and not (args.runner or args.rv64_runner):
@@ -381,7 +381,7 @@ def _dispatch(args) -> int:
             if not args.out or args.program:
                 raise ValueError("tuning measures the complete catalog and requires --out")
             options = {"budget": args.budget, "repeats": args.repeats, "timeout": args.timeout}
-            runner = (DispatchRunner.rv64(repository=args.repo, engine=args.engine, **options)
+            runner = (DispatchRunner.rv64(repository=args.repo, engine=args.engine, invocation=args.invocation, **options)
                       if args.rv64_runner else DispatchRunner(args.runner, **options))
             report = (qualify_policy(args.repo, args.catalog, design, args.out, runner, args.policy,
                                      bundle=args.bundle, min_speedup=args.min_speedup)
@@ -496,15 +496,15 @@ def _grade_panel(args) -> int:
         dense = paths.env(dense_variable) if args.kind == "dense" else None
         if args.kind == "dense" and not dense:
             raise ValueError(f"set {dense_variable} to the prepared dense bundle")
-        captures = (args.captures or paths.env(panel.CAPTURES_ENV)) if args.kind == "paper" else None
+        captures = (args.captures or paths.env(panel.CAPTURES_ENV)) if args.kind == "historical" else None
         receipt = args.qualified_baseline
         if args.qualified_baseline_env:
             value = paths.env(args.qualified_baseline_env)
             if not value:
                 raise ValueError(f"set {args.qualified_baseline_env} to a qualified timing baseline")
             receipt = Path(value)
-        if args.kind == "paper" and not captures:
-            raise ValueError("set MERLIN_PAPER_CAPTURES or pass --captures")
+        if args.kind == "historical" and not captures:
+            raise ValueError("set MERLIN_HISTORICAL_CAPTURES or pass --captures")
         label = args.kind
         if getattr(args, "development_case", False):
             if args.kind != "performance" or args.development_family or len(args.case or ()) != 1:
@@ -520,9 +520,9 @@ def _grade_panel(args) -> int:
             label = f"{label}-{args.family}"
         elif args.family is not None or args.catalog_baseline:
             raise ValueError("--family requires --kind performance")
-        historical = args.paper_reference or (paths.env(args.paper_reference_env) if args.paper_reference_env else None)
-        if args.paper_reference_env and not historical:
-            raise ValueError(f"set {args.paper_reference_env} to a frozen paper reference")
+        historical = args.historical_reference or (paths.env(args.historical_reference_env) if args.historical_reference_env else None)
+        if args.historical_reference_env and not historical:
+            raise ValueError(f"set {args.historical_reference_env} to a frozen historical reference")
         result = panel.grade(_repo(args), Path(source), args.kind, args.out or execution.default_out(label, 0),
                              dense=Path(dense) if dense else None,
                              captures=Path(captures) if captures else None, main_only=args.main_only,
@@ -543,7 +543,7 @@ def _grade_panel(args) -> int:
                              all_functional=args.all_functional, invocation=args.invocation,
                              verify_command_schedule=args.verify_command_schedule,
                              prove=args.prove,
-                             paper_reference=Path(historical) if historical else None)
+                             historical_reference=Path(historical) if historical else None)
     except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -551,11 +551,11 @@ def _grade_panel(args) -> int:
     return 0 if args.verdict or result["passed"] else 1
 
 
-def _paper_figures(args) -> int:
-    from merlin.oot.grading import paper_figures
+def _historical_series(args) -> int:
+    from merlin.oot.grading import historical_series
 
     try:
-        paper_figures.compare(args.catalog, args.figure_data, args.out, coverage=args.coverage, firesim=args.firesim,
+        historical_series.compare(args.catalog, args.figure_data, args.out, coverage=args.coverage, firesim=args.firesim,
                               libraries=args.libraries, firesim_libraries=args.firesim_libraries)
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -564,11 +564,11 @@ def _paper_figures(args) -> int:
     return 0
 
 
-def _paper_libraries(args) -> int:
-    from merlin.oot.grading import paper_libraries
+def _historical_libraries(args) -> int:
+    from merlin.oot.grading import historical_libraries
 
     try:
-        paper_libraries.replay(args.archive, args.panel, args.captures, args.out, names=args.case,
+        historical_libraries.replay(args.archive, args.panel, args.captures, args.out, names=args.case,
                                jobs=args.jobs, timeout=args.timeout)
     except (OSError, ValueError, KeyError, execution.ToolsMissing) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -577,8 +577,8 @@ def _paper_libraries(args) -> int:
     return 0
 
 
-def _paper_firesim(args) -> int:
-    from merlin.oot.grading.paper_figures import replay_firesim
+def _historical_firesim(args) -> int:
+    from merlin.oot.grading.historical_series import replay_firesim
 
     try:
         failures = replay_firesim(args.coverage, args.libraries, args.out, cases=args.case, plan=args.plan)
@@ -755,8 +755,8 @@ def _qualify(args) -> int:
     several = len(args.repo) > 1 or any(grading_versions.is_revision(str(r)) for r in args.repo) and not args.paired
     try:
         base = execution.baseline_repo(args.baseline, args.baseline_from_env)
-        if args.invocation and (not args.whole_phase or several or args.compile_only or args.paired):
-            raise ValueError("--invocation requires single-compiler whole-phase evaluation without --paired")
+        if args.invocation and (not (args.whole_phase or args.blocks) or several or args.compile_only or args.paired):
+            raise ValueError("--invocation requires --whole-phase or --blocks without --paired or --compile-only")
         if fixed and several:
             raise ValueError("qualified phase timing takes one compiler directory")
         receipt = None
@@ -788,12 +788,14 @@ def _qualify(args) -> int:
                 raise ValueError("--blocks accepts a compiler directory and an optional baseline directory")
             from merlin.oot.grading.blocks import qualify_blocks
 
+            if not (args.fidelity or args.engine):
+                options["fidelity"] = "cycle-approx"
             options.pop("keep")
             options["max_macs"] = args.max_macs
             options["baseline"] = base
             options.update(baseline_receipt=receipt, qualify_baseline=args.qualify_baseline,
                            runtime_evidence=args.runtime_evidence)
-            result = qualify_blocks(_repo(args), Path(bundle).resolve(), **options)
+            result = qualify_blocks(_repo(args), Path(bundle).resolve(), invocation=args.invocation, **options)
         elif several:  # every version on the same sites (or phases); the baseline, if any, is graded first
             specs = [*([str(base)] if base is not None else []), *(str(r) for r in args.repo)]
             grading = (phase.grade if args.whole_phase else qualify.grade)(specs, Path(bundle).resolve(), **options)
@@ -1207,6 +1209,8 @@ def register(commands) -> None:
     action.add_argument("--runner", type=Path, help="measure and confirm choices using a dispatch runner")
     action.add_argument("--rv64-runner", action="store_true", help="measure choices with the built-in RV64 runner")
     dispatch.add_argument("--engine", help="simulator for the built-in RV64 runner")
+    dispatch.add_argument("--invocation", choices=("first", "warm"),
+                          help="measure the first call or the call after one complete warmup")
     dispatch.add_argument("--policy", type=Path, help="qualify a reusable compiler plan against the catalog baseline")
     dispatch.add_argument("--min-speedup", type=float, default=1.0, help="policy qualification floor per changed program")
     action.add_argument("--admission", action="store_true", help="report ATen lineage and conditional precision options")
@@ -1269,7 +1273,7 @@ def register(commands) -> None:
     ex.add_argument(
         "--baseline-from-env",
         action="store_true",
-        help="without --baseline, compare with $MERLIN_BASELINE (a seeded run's seed version), when it is set",
+        help="without --baseline, compare with $MERLIN_BASELINE (the compiler version a run started from), when it is set",
     )
     ex.add_argument("--escalate", choices=FIDELITIES, metavar="LEVEL", help="run a program the engine gave no result "
                     "for (a trap, crash or hang) again at LEVEL: it is judged there and left out of the speedup")  # fmt: skip
@@ -1287,13 +1291,14 @@ def register(commands) -> None:
     ex.set_defaults(func=_run)
     fixed = commands.add_parser("grade-panel", help="compile and execute a prepared fixed test panel")
     fixed.add_argument("repo", type=Path, nargs="?")
-    fixed.add_argument("--kind", choices=("functional", "dense", "paper", "performance"), required=True)
+    fixed.add_argument("--kind", choices=("functional", "dense", "historical", "performance"), required=True)
     fixed.add_argument("--family", help="select a family from a prepared performance panel")
     fixed.add_argument("--require-reusable-plan", action="store_true",
                        help="refuse per-input fusion selections in the compiler being graded")
     fixed.add_argument("--require-weight-reuse", action="store_true",
                        help="verify weight-load reduction for a shared-projection speedup")
-    fixed.add_argument("--require-dispatch", choices=("direct_convolution", "biased_direct_convolution", "scaled", "shared_scaled"),
+    fixed.add_argument("--require-dispatch",
+                       choices=("direct_convolution", "biased_direct_convolution", "scaled", "shared", "shared_scaled"),
                        help="require verified lowering and device commands for this dispatch on every case")
     fixed.add_argument("--runtime-evidence", action="store_true",
                        help="establish device compute from the executed ELF instead of a placement receipt")
@@ -1311,8 +1316,8 @@ def register(commands) -> None:
     fixed.add_argument("--panel", type=Path)
     fixed.add_argument("--panel-env")
     fixed.add_argument("--dense-env", help="environment variable naming the dense panel's input bundle")
-    fixed.add_argument("--captures", type=Path, help="checked PyTorch replay directory for the paper panel")
-    fixed.add_argument("--main-only", action="store_true", help="use the 16 main paper workloads")
+    fixed.add_argument("--captures", type=Path, help="checked PyTorch replay directory for the historical panel")
+    fixed.add_argument("--main-only", action="store_true", help="use the 16 main workloads")
     fixed.add_argument("--all-functional", action="store_true", help="grade every case in the functional gate inventory")
     fixed.add_argument("--case", action="append", help="restrict to selected case IDs for a smoke run")
     fixed.add_argument("--development-case", action="store_true", help="check one public family witness")
@@ -1339,38 +1344,38 @@ def register(commands) -> None:
                            help="measure and publish a reference for an entire performance family")
     fixed.add_argument("--reuse-baseline", action="store_true",
                        help="reuse a checked development baseline with the same compiler, inputs and engine")
-    fixed.add_argument("--paired", action="store_true", help="measure the frozen paper cases on Annotated Spike")
+    fixed.add_argument("--paired", action="store_true", help="measure the frozen historical cases on Annotated Spike")
     historical = fixed.add_mutually_exclusive_group()
-    historical.add_argument("--paper-reference", type=Path, help="complete historical timing receipt for the paper roster")
-    historical.add_argument("--paper-reference-env", help="environment variable naming a historical timing receipt")
+    historical.add_argument("--historical-reference", type=Path, help="complete timing receipt for the historical roster")
+    historical.add_argument("--historical-reference-env", help="environment variable naming a historical timing receipt")
     fixed.add_argument("--verdict", action="store_true")
     fixed.set_defaults(func=_grade_panel)
-    figures = commands.add_parser("paper-figures", help="export paper figure data with a frozen compiler")
-    figures.add_argument("--catalog", type=Path, required=True, help="the frozen paper cases.json")
-    figures.add_argument("--figure-data", type=Path, required=True, help="the archived paper figure notes directory")
-    figures.add_argument("--coverage", type=Path, help="paper-coverage.json from the frozen compiler")
+    figures = commands.add_parser("historical-series", help="export historical series data with a frozen compiler")
+    figures.add_argument("--catalog", type=Path, required=True, help="the frozen historical cases.json")
+    figures.add_argument("--figure-data", type=Path, required=True, help="the archived series notes directory")
+    figures.add_argument("--coverage", type=Path, help="historical-coverage.json from the frozen compiler")
     figures.add_argument("--firesim", type=Path, help="case directories with optional FireSim elf-replay.json receipts")
-    figures.add_argument("--firesim-libraries", type=Path, help="case directories with stock FSM FireSim receipts")
-    figures.add_argument("--libraries", type=Path, help="pinned same-engine libraries.json from paper-libraries")
+    figures.add_argument("--firesim-libraries", type=Path, help="case directories with FireSim results for the original kernel library")
+    figures.add_argument("--libraries", type=Path, help="pinned same-engine libraries.json from historical-libraries")
     figures.add_argument("--out", type=Path, required=True)
-    figures.set_defaults(func=_paper_figures)
-    libraries = commands.add_parser("paper-libraries", help="replay the original libraries on Annotated Spike")
+    figures.set_defaults(func=_historical_series)
+    libraries = commands.add_parser("historical-libraries", help="replay the original libraries on Annotated Spike")
     libraries.add_argument("--archive", type=Path, required=True, help="restored frozen kernel evaluation directory")
-    libraries.add_argument("--panel", type=Path, required=True, help="frozen paper catalog and fixture directory")
+    libraries.add_argument("--panel", type=Path, required=True, help="frozen historical catalog and fixture directory")
     libraries.add_argument("--captures", type=Path, required=True, help="checked PyTorch replay directory")
     libraries.add_argument("--case", action="append", help="restrict replay to selected case IDs")
     libraries.add_argument("--jobs", type=int)
     libraries.add_argument("--timeout", type=float, default=900)
     libraries.add_argument("--out", type=Path, required=True)
-    libraries.set_defaults(func=_paper_libraries)
-    hardware = commands.add_parser("paper-firesim", help="replay matched frozen compiler and stock FSM ELFs on FireSim")
-    hardware.add_argument("--coverage", type=Path, required=True, help="paper-coverage.json from frozen grading")
-    hardware.add_argument("--libraries", type=Path, required=True, help="libraries.json with the stock FSM ELF hashes")
-    hardware.add_argument("--case", action="append", required=True, help="paper case ID, repeatable")
+    libraries.set_defaults(func=_historical_libraries)
+    hardware = commands.add_parser("historical-firesim", help="run the recorded compiler's ELFs and the matching original-library ELFs on FireSim")
+    hardware.add_argument("--coverage", type=Path, required=True, help="historical-coverage.json from frozen grading")
+    hardware.add_argument("--libraries", type=Path, required=True, help="libraries.json with the hashes of the original-library ELFs")
+    hardware.add_argument("--case", action="append", required=True, help="historical case ID, repeatable")
     hardware.add_argument("--plan", action="store_true", help="verify ELF hashes and write the plan without FPGA execution")
     hardware.add_argument("--out", type=Path, required=True)
-    hardware.set_defaults(func=_paper_firesim)
-    images = commands.add_parser("grade-images", help="compile and check device images on a private oracle panel")
+    hardware.set_defaults(func=_historical_firesim)
+    images = commands.add_parser("grade-images", help="compile device images and check them on reference cases kept from the compiler author")
     images.add_argument("repo", type=Path, nargs="?")
     images.add_argument("--design", type=Path, required=True)
     for name in ("panel", "checker", "runner", "baseline"):
@@ -1418,7 +1423,7 @@ def register(commands) -> None:
                     f"or .env; default {QUALIFY_BUNDLE}), so tiers can grade several models")  # fmt: skip
     qu.add_argument("--program", help="one program of the bundle (default: all)")
     qu.add_argument("--invocation", choices=("first", "warm"),
-                    help="whole phase on Annotated Spike, first call or one complete warm-up")
+                    help="whole phase or residual blocks on Annotated Spike, first call or one complete warm-up")
     qu.add_argument("--whole-phase", action="store_true", help="compile each entire phase and execute on stored tensors")
     qu.add_argument("--compile-only", action="store_true", help="with --whole-phase: compile and link every phase, "
                     "execute none (the whole model compiles; forbidden instructions still fail)")  # fmt: skip
@@ -1452,7 +1457,7 @@ def register(commands) -> None:
                     help="a second compiler run on the same sites (or phases) and operands: per-site cycles side by "
                     "side and a geomean speedup; a site it fails never fails the candidate")  # fmt: skip
     qu.add_argument("--baseline-from-env", action="store_true",
-                    help="without --baseline, compare with $MERLIN_BASELINE (a seeded run's seed version), when set")
+                    help="without --baseline, compare with $MERLIN_BASELINE (the version a run started from), when set")
     qu.add_argument("--verdict", action="store_true", help="print a grading verdict (JSON)")
     qu.add_argument("--sandbox", action="store_true", help="compile under codex sandbox ($MERLIN_LOOP_DENY hidden)")
     qu.add_argument("--keep", action="store_true",
@@ -1492,7 +1497,7 @@ def register(commands) -> None:
 
     sections.register(commands)
     certify.register(commands)
-    artifacts = commands.add_parser("artifacts", help="publish a portable compilation tree from retained stages")
+    artifacts = commands.add_parser("artifacts", help="write a portable compilation tree from kept stage outputs")
     artifacts.add_argument("--out", type=Path, required=True, help="fresh output directory")
     for option in ("build", "lower", "source", "placed", "design", "cca", "elf", "lift",
                    "numerical", "timing", "reconciliation"):
@@ -1508,7 +1513,7 @@ def register(commands) -> None:
     comp.add_argument("--bundle", type=Path, help="the bundle the program came from (its recipe goes into {context})")
     comp.add_argument("--through", choices=("tile", "cca"), help="stop at virtual tiles or checked command CCA")
     comp.add_argument("--source", type=Path, help="captured program directory for --artifacts")
-    comp.add_argument("--lower", type=Path, help="retained lowering directory for --artifacts")
+    comp.add_argument("--lower", type=Path, help="directory kept from an earlier lowering, for --artifacts")
     comp.add_argument("--artifacts", type=Path, help="publish ordered snapshots in a fresh directory")
     comp.add_argument("--with-cca", action="store_true", help="inspect checked commands and resume lowering")
     comp.add_argument("--no-probes", action="store_true", help="skip trial transformations during --through cca")

@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_dense_segmented_pipeline.py
 """Actual counted segmented operand commands, source cover and epoch hazards."""
 
 from dataclasses import replace

@@ -4,7 +4,7 @@ Each integer is attributed to ``spec:synthetic.<path>``, so a test that changes 
 its source entry and a test that adds a value gets one.
 """
 
-from merlin.contracts import hardware_facts
+from merlin.contracts.hardware import facts as hardware_facts
 
 
 def synthetic(facts: dict) -> dict:

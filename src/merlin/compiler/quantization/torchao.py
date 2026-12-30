@@ -86,6 +86,15 @@ class FloatingTileQuantization(torch.nn.Module):
         m, n, k = self.signature.mnk
         if len(node.args) != 2 or node.kwargs:
             return "expected two positional matmul operands"
+        if self.encoding is not None:
+            # A paired encoder fits its tables before padding. Preserve the common
+            # logical depth, including a partial block, on both source operands.
+            lhs = node.args[0]
+            value = lhs.meta.get("val") if isinstance(lhs, torch.fx.Node) else None
+            if (not isinstance(value, torch.Tensor) or value.ndim != 2
+                    or not isinstance(value.shape[1], int) or not 0 < value.shape[1] <= k):
+                return f"expected a paired operand with reduction depth in [1, {k}]"
+            k = value.shape[1]
         for operand, shape in zip(node.args, ((m, k), (k, n)), strict=True):
             value = operand.meta.get("val") if isinstance(operand, torch.fx.Node) else None
             if (not isinstance(value, torch.Tensor) or value.shape != shape

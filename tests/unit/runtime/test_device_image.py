@@ -9,7 +9,7 @@ from tests.assertions import raises
 
 from merlin.common.digest import sha256_bytes
 from merlin.contracts import load_design
-from merlin.contracts.machine import isa_digest
+from merlin.contracts.dialects.machine import isa_digest
 from merlin.runtime import AsyncQueue, AsyncRegion, QueueQualification, Submission
 from merlin.runtime import device_image
 from merlin.runtime.device_image import emit_image_call, image_binder, link_image_calls, load_image

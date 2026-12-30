@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/transforms/pipeline_state.py
 """Shared pass state and invalidation, independent of transform execution brokers.
 
 These are source/context custody checks, not proof or execution authority.
@@ -12,8 +11,6 @@ from dataclasses import dataclass, replace
 from time import perf_counter_ns
 
 from merlin.compiler.ir.certificates import ir_digest
-
-# ---- pipeline_state ----------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)

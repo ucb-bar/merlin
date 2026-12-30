@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/construction.py
 """Structural traversal and serial projection of dense panel command IR."""
 
 from __future__ import annotations

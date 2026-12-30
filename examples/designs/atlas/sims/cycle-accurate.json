@@ -2,7 +2,7 @@
   "schema": "merlin.oot.sims",
   "target": "atlas",
   "fidelity": "cycle-accurate",
-  "about": "The Atlas SoC RTL, cycle by cycle. verilator-atlas first: the full EE290SimConfig SoC (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu main. atlas-arc next: an arcilator model of AtlasCore alone, declared without a driver; results from it are a fresh elaboration (5a0e200a), never the pinned gold AtlasCore dialect.",
+  "about": "The Atlas SoC RTL, cycle by cycle. verilator-atlas first: the full EE290SimConfig SoC (Shuttle core, Saturn vector unit, Atlas tile) from atlas-npu main. atlas-arc next: an arcilator model of AtlasCore alone, declared without a driver.",
   "options": [
     {
       "name": "verilator-atlas",
@@ -11,25 +11,26 @@
       "sources": [
         {
           "name": "bringup-chipyard",
-          "repo": "git@github.com:ucb-ee194-tapeout/bringup-chipyard.git",
+          "repo": "https://github.com/ucb-ee194-tapeout/bringup-chipyard.git",
           "commit": "245f2a9d203be685176cc01e26e28029c5593202"
         },
         {
           "name": "atlas-npu",
-          "repo": "git@github.com:ucb-bar/atlas-npu.git",
+          "repo": "https://github.com/ucb-bar/atlas-npu.git",
           "commit": "eee27e2113e832ea9678500b1f33fb89fc29d569",
           "env": "MERLIN_EXT_ATLAS_CHIPYARD",
           "path": "generators/atlas-npu"
         },
         {
           "name": "sp26-fp-units",
-          "repo": "git@github.com:ucb-ee194-tapeout/sp26-fp-units.git",
+          "repo": "https://github.com/ucb-ee194-tapeout/sp26-fp-units.git",
           "commit": "9a0cc09c41ab918a3548580185f39cca8d559e0d"
         },
         {
           "name": "fpEX",
-          "repo": "git@github.com:Sh-Anand/fpEX.git",
-          "commit": "ab0cf6f5b0690538f9ebb1d6af46f7caf97837d4"
+          "repo": "https://github.com/Sh-Anand/fpEX.git",
+          "commit": "ab0cf6f5b0690538f9ebb1d6af46f7caf97837d4",
+          "note": "Sh-Anand/fpEX is a public repository in its author's account. atlas-npu pins it as its dependencies/fpex submodule."
         }
       ],
       "build": {
@@ -72,22 +73,23 @@
     {
       "name": "atlas-arc",
       "driver": null,
-      "about": "A circt-arc (arcilator) model of AtlasCore: libatlas_model.so with its AtlasCore_model.h. Fresh elaboration 5a0e200a: same ports and memories as the gold AtlasCore, slightly different register and wire counts.",
+      "about": "A circt-arc (arcilator) model of AtlasCore: libatlas_model.so with its AtlasCore_model.h. The option's build names the elaboration and the tool versions.",
       "sources": [
         {
           "name": "atlas-npu",
-          "repo": "git@github.com:ucb-bar/atlas-npu.git",
+          "repo": "https://github.com/ucb-bar/atlas-npu.git",
           "commit": "0079c0541111197741a231c002e3843fa6f545b2"
         },
         {
           "name": "sp26-fp-units",
-          "repo": "git@github.com:ucb-ee194-tapeout/sp26-fp-units.git",
+          "repo": "https://github.com/ucb-ee194-tapeout/sp26-fp-units.git",
           "commit": "9a0cc09c41ab918a3548580185f39cca8d559e0d"
         },
         {
           "name": "fpEX",
-          "repo": "git@github.com:Sh-Anand/fpEX.git",
-          "commit": "ab0cf6f5b0690538f9ebb1d6af46f7caf97837d4"
+          "repo": "https://github.com/Sh-Anand/fpEX.git",
+          "commit": "ab0cf6f5b0690538f9ebb1d6af46f7caf97837d4",
+          "note": "Sh-Anand/fpEX is a public repository in its author's account. atlas-npu pins it as its dependencies/fpex submodule."
         }
       ],
       "build": {

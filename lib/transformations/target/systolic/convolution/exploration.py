@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/convolution/exploration.py
 """Enumerate bounded original convolution storage and registered pass choices."""
 
 from __future__ import annotations
@@ -38,7 +37,6 @@ from merlin.compiler.target.systolic.convolution.storage import (
     _phase_blocks,
     _verify_batch_input_prefetch,
     _verify_grouped_transport,
-    _verify_input_first_use,
     _verify_input_prefetch,
     _verify_readout_law,
     _verify_readout_transfers,
@@ -374,8 +372,6 @@ def emit_convolution_schedule(
     rhs_phase_prefetch_law=None,
     input_prefetch_law=None,
     batch_input_prefetch_law=None,
-    input_first_use_law=None,
-    invariant_input_law=None,
 ):
     """Emit the checked complete invocation, optionally in original N phases.
 
@@ -401,14 +397,6 @@ def emit_convolution_schedule(
     ``batch_input_prefetch_law`` selects a complete-image consumer whose source
     proves every input row's final K run. Next-image rows replace those dead
     spans under separately admitted target WAR/RAW effects; all drains remain.
-    ``input_first_use_law`` instead owns pending full-image input: original DMA
-    precedes each row's first K/N/M reader under actual target RAW ordering.
-    It grants no input-ready token; the real final consumer drain closes DMA.
-    ``invariant_input_law`` instead retains a completed full-image input union
-    across original N phases. Every original group/input-last-use/phase drain
-    remains; only redundant input transport in later phases is omitted.
-    It may compose with the independent RHS dead-prefix frontier when every
-    actual future RHS write remains disjoint from the retained input union.
     """
     if type(ready_readout) is not bool or ready_readout and output_group is None:
         raise ValueError("ready readout requires an explicit Boolean and checked spatial group")
@@ -418,14 +406,6 @@ def emit_convolution_schedule(
         raise ValueError("input and RHS prefetch require separate selected alternatives")
     if input_prefetch_law is not None and batch_input_prefetch_law is not None:
         raise ValueError("spatial and batch input frontiers are separately selected alternatives")
-    if input_first_use_law is not None and (batch_input_prefetch_law is not None or input_prefetch_law is not None):
-        raise ValueError("first-use pending input requires a separate input transport selection")
-    if invariant_input_law is not None and (
-        type(rhs) is not ConvolutionRhsPhases
-        or not grouped_transport
-        or any(law is not None for law in (input_first_use_law, input_prefetch_law, batch_input_prefetch_law))
-    ):
-        raise ValueError("invariant input reuse needs a separate complete grouped phase traversal")
     if rhs_phase_prefetch_law is not None:
         from merlin.compiler.target.systolic.spatial.rolling_lookahead import RollingRhsFrontierAdmission
 
@@ -496,14 +476,6 @@ def emit_convolution_schedule(
                 grouped_transport,
                 input_prefetch_law,
             )
-            _verify_input_first_use(
-                schedule,
-                input_rows,
-                group,
-                _phase_blocks(schedule, phase.column_intervals),
-                grouped_transport,
-                input_first_use_law,
-            )
             _verify_batch_input_prefetch(
                 schedule,
                 input_rows,
@@ -516,13 +488,7 @@ def emit_convolution_schedule(
         array_identity = _law_digest(array_law)
         frontier_identity = _law_digest(rhs_phase_prefetch_law)
         input_prefetch_identity = _law_digest(input_prefetch_law)
-        first_use_identity = _law_digest(input_first_use_law)
         batch_prefetch_identity = _law_digest(batch_input_prefetch_law)
-        input_reuse = None
-        if invariant_input_law is not None:
-            from merlin.compiler.target.systolic.convolution.input_residency import InvariantConvolutionInput
-
-            input_reuse = InvariantConvolutionInput(schedule, rhs, input_rows, groups, invariant_input_law)
         frontiers = []
         for index, (phase, group) in enumerate(zip(rhs.phases, groups, strict=True)):
             frontier = None
@@ -542,10 +508,6 @@ def emit_convolution_schedule(
                         next_phase.column_intervals,
                     )
                     frontier.require(input_rows.rolling_plan(), phase.layout.k_tiles)
-                if input_reuse is not None:
-                    input_reuse.check_rhs_frontier(index, frontier, rhs_phase_prefetch_law)
-                    if len(_phase_blocks(schedule, phase.column_intervals)) != 1:
-                        raise ValueError("retained input RHS frontier requires one complete phase column consumer")
             frontiers.append(frontier)
         results = []
         for index, (phase, group, frontier) in enumerate(zip(rhs.phases, groups, frontiers, strict=True)):
@@ -570,15 +532,10 @@ def emit_convolution_schedule(
                     rhs_prefetched=rhs_phase_prefetch_law is not None and index > 0,
                     input_prefetch_law=input_prefetch_law,
                     batch_input_prefetch_law=batch_input_prefetch_law,
-                    input_first_use_law=input_first_use_law,
-                    reused_input=input_reuse if index > 0 else None,
                 )
             )
             phase_completion = dict(phase=index, local_row=phase.layout.rhs_base, local_rows=phase.layout.rhs_rows)
-            if input_reuse is None:
-                complete("rhs_phase_last_use", phase_completion)
-            else:
-                input_reuse.complete_phase(index, complete, phase_completion)
+            complete("rhs_phase_last_use", phase_completion)
         rhs.verify_current()
         if (
             rhs.identity != identity
@@ -588,13 +545,10 @@ def emit_convolution_schedule(
             or _law_digest(array_law) != array_identity
             or _law_digest(rhs_phase_prefetch_law) != frontier_identity
             or _law_digest(input_prefetch_law) != input_prefetch_identity
-            or _law_digest(input_first_use_law) != first_use_identity
             or _law_digest(batch_input_prefetch_law) != batch_prefetch_identity
         ):
             raise ValueError("original RHS phases changed during realization")
         phase_report = rhs.summary()
-        if input_reuse is not None:
-            phase_report = dict(phase_report, invariant_input=input_reuse.summary())
         if rhs_phase_prefetch_law is not None:
             rhs_phase_prefetch_law.require()
             phase_report = dict(
@@ -625,5 +579,4 @@ def emit_convolution_schedule(
         grouped_transport=grouped_transport,
         input_prefetch_law=input_prefetch_law,
         batch_input_prefetch_law=batch_input_prefetch_law,
-        input_first_use_law=input_first_use_law,
     )

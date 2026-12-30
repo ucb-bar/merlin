@@ -21,7 +21,7 @@ CONFIG = os.environ.get("MERLIN_TEST_BUNDLES")
 ENTRIES = json.loads(Path(CONFIG).read_text()) if CONFIG else []
 
 
-@pytest.mark.skipif(not CONFIG, reason="set MERLIN_TEST_BUNDLES to a bundle list")
+@pytest.mark.skipif(not CONFIG, reason="set MERLIN_TEST_BUNDLES to a JSON file that lists model bundle directories")
 @pytest.mark.parametrize("entry", ENTRIES, ids=[Path(e["bundle"]).parent.name + "/" + Path(e["bundle"]).name
                                                 for e in ENTRIES])
 def test_release_bundle(entry, tmp_path):

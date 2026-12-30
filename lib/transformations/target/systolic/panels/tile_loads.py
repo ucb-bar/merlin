@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/panels/tile_loads.py
 """Check final wide load bands within the original explicit panel epochs.
 
 The addressing proposal supplies no synchronous completion fiction. The target
@@ -39,8 +38,6 @@ from merlin.compiler.target.systolic.panels.load_coalescing import (
     _substitute,
     expand_tile_load_mapping,
 )
-
-# ---- panel_tile_loads --------------------------------------------------------------------------
 
 
 def _offset_form(value):

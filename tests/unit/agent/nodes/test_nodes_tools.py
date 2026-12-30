@@ -298,8 +298,12 @@ def test_development_status_only_publishes_passing_bound_pending_cases(tmp_path,
     result.passed = False
     panel._publish_timing(choice, 1, result)
     result.passed = True
-    monkeypatch.setenv("MERLIN_FINAL", "1")
-    panel._publish_timing(choice, 2, result)
+    for flag in ("MERLIN_FINAL", "MERLIN_FROZEN_EVALUATION"):
+        with monkeypatch.context() as env:
+            env.setenv(flag, "1")
+            panel._publish_timing(choice, 2, result)
+            panel._publish_case(choice, 2, result)
+    assert not (directory / "passing").exists()
     marker = directory / "progress/pending"
     assert len(list(marker.parent.glob("*.json"))) == 1
     broker = Broker([TOOLS["development"]], tmp_path, [], None,
@@ -334,10 +338,11 @@ def test_diagnostics_follow_the_graded_digest_and_exclude_private_values(tmp_pat
     monkeypatch.setenv("MERLIN_PROGRESS_TIER", "panel")
     monkeypatch.setenv("MERLIN_ROUND_DIR", str(directory))
     monkeypatch.setenv("MERLIN_SNAPSHOT_DIGEST", "snapshot")
-    monkeypatch.setenv("MERLIN_FINAL", "1")
-    diagnostics.publish_failure(0, tmp_path)
-    assert not (directory / "diagnostics").exists()
-    monkeypatch.delenv("MERLIN_FINAL")
+    for flag in ("MERLIN_FINAL", "MERLIN_FROZEN_EVALUATION"):
+        with monkeypatch.context() as env:
+            env.setenv(flag, "1")
+            diagnostics.publish_failure(0, tmp_path)
+            assert not (directory / "diagnostics").exists()
     diagnostics.publish_failure(1, tmp_path, detail="2 output elements wrong; first: private", witnesses=[
         {"offset": 117, "observable": [4], "trace": {"commands": 3, "address": 103}},
     ])

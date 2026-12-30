@@ -3,11 +3,11 @@
     bundle = load_bundle("out/models/tiny_llama/int8/bundle")  # an m2m.bundle directory
     programs = prepare(bundle)                     # admitted, checked and prepared programs
     normalized = normalize(bundle)                 # the exact rewrites every program receives
-    lowered = lower(bundle, [load_design(spec)])   # placed MLIR per program (docs/lowering.md)
+    lowered = lower(bundle, [load_design(spec)])   # placed MLIR per program (docs/05-lower-a-program/README.md)
     report = verify(bundle)                        # independent numerical checks
     inspect(bundle, verify=True)                   # out/models/<workload>/<format>/inspect/REPORT.md
 
-Default output locations follow docs/out-layout.md.
+Default output locations follow docs/12-output-directories-and-cache/README.md.
 """
 
 from __future__ import annotations

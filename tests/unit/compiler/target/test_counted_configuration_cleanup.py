@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_counted_configuration_cleanup.py
 from dataclasses import replace
 
 import pytest

@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/kernel_ir/machine.py
 """The machine a schedule is written against: units, queues, latency and memories.
 
 Built from what a target already declares (its contract and RTL-derived facts) and cross-checked
@@ -21,11 +20,11 @@ class MachError(ValueError):
     """A machine description that cannot be true of any hardware."""
 
 
-#: A datapath that MOVES bytes without computing on them. ``compute_units.KINDS`` deliberately does not
-#: contain this — a DMA engine is not a compute unit and declaring it as one would corrupt every
-#: capability query that reads that vocabulary. But it *is* a schedulable resource: it has occupancy, it
-#: has a completion event, and on one of the three targets it is eight independent channels whose
-#: overlap is the whole prologue. So ``mach`` adds the kind rather than widening the other vocabulary.
+#: A datapath that MOVES bytes without computing on them. :data:`COMPUTE_KINDS` deliberately does not
+#: contain this: a DMA engine is not a compute unit, and declaring it as one would corrupt every
+#: capability query that reads that vocabulary. But it *is* a schedulable resource: it has occupancy and
+#: a completion event, and a design may have several independent channels whose overlap matters. So it
+#: is a kind of its own.
 MOVER_KINDS: frozenset[str] = frozenset({"dma"})
 
 #: A unit the facts EVIDENCE but whose role they do not decide.
@@ -43,18 +42,9 @@ MOVER_KINDS: frozenset[str] = frozenset({"dma"})
 #: determine" is never the question a scheduling decision should be answering.
 ROLE_UNKNOWN: str = "unknown"
 
-#: The kinds a unit may COMPUTE in. Declared here rather than imported from
-#: ``targetgen.compute_units.KINDS``, and held equal to it by a test instead.
-#:
-#: The import was there so the two could not drift, which it achieved at a cost that only became
-#: visible later: it was this module's single reach outside ``merlin.compiler.schedule.commands``, and it is what kept the
-#: machine model out of a minted package. Such a package may not import this tree at all -- the
-#: integrity scan rejects it outright -- so a model that cannot travel cannot be carried alongside the
-#: vocabulary that consumes it.
-#:
-#: A checked agreement is not a weaker guarantee here, only a louder one. A kind added upstream used to
-#: arrive silently and widen what a ``Machine`` accepts; now it fails a test that says to declare it
-#: here too. Widening what this model admits is a decision about the model, and it should read like one.
+#: The kinds a unit may COMPUTE in. Declared here, not imported, so this module depends on nothing
+#: outside ``merlin.compiler.schedule.commands`` and can be copied into a generated compiler package.
+#: Adding a kind widens what a ``Machine`` accepts, so it is a decision about this model.
 COMPUTE_KINDS: frozenset[str] = frozenset({"systolic", "simt", "vector", "scalar", "spatial"})
 
 #: Every kind a schedulable unit may have.
@@ -107,10 +97,7 @@ DISCHARGES_DEPENDENCE: frozenset[str] = frozenset({"completion"})
 class Unknown:
     """A quantity this machine does not have, with the reason it does not have it.
 
-    Deliberately the same shape as ``targetgen.address_space.Unknown``, generalised from "which store"
-    to "which element of the machine", because the discipline is the same one and a second vocabulary
-    for it would be a second thing to keep in agreement. :func:`merlin.compiler.schedule.machine` converts
-    address-space unknowns into these.
+    ``quantity`` names what is missing, ``where`` names the element of the machine it is missing for.
     """
 
     quantity: str
@@ -122,8 +109,8 @@ class Unknown:
 class Unit:
     """One schedulable datapath: the stream work is ISSUED through, and the resource it EXECUTES on.
 
-    These are two different things and conflating them gets the answer wrong on every one of the three
-    machines. A real non-interlocked core states it plainly: long-latency tensor operations *"execute
+    These are two different things and conflating them gets the answer wrong.
+    A real non-interlocked core states it plainly: long-latency tensor operations *"execute
     concurrently with each other and with scalar instructions, but only one new instruction issues per
     cycle"*. Its two matrix units share one frontend and still overlap — that overlap is the whole
     performance lever. The same holds for a command-driven array whose decoupled load / execute / store
@@ -139,7 +126,7 @@ class Unit:
     #: program order; it does NOT stop them running at the same time. A target with one instruction
     #: stream gives every unit the same queue, which is the common case, not a special one.
     queue: str
-    #: How SOFTWARE drives it — a ``targetgen.families.ENDPOINT_KINDS`` token where one is derivable.
+    #: How SOFTWARE drives it, where that is derivable.
     #: ``None`` with an :class:`Unknown` where it is not. One real machine drives its mesh by storing
     #: command words to a control aperture rather than by issuing an instruction, and a model that
     #: assumes "instruction" cannot describe it.
@@ -212,11 +199,10 @@ class Latency:
 class Memory:
     """An on-chip store, with the structure that makes placement a scheduling decision.
 
-    ``banks`` and ``shared_by`` are the fields the loop-nest model lacked. A store modelled as a flat
+    ``banks`` and ``shared_by`` carry that structure. A store modelled as a flat
     byte range cannot express that two engines placed in one bank serialise against each other, and
-    cannot express that an operand tile and an output tile were allocated on top of one another — a
-    real shipped kernel produced 0 of 16,384 correct elements that way, silently, because its
-    destination address was a constant chosen for a smaller tile.
+    cannot express that an operand tile and an output tile were allocated on top of one another, which
+    gives wrong results silently.
     """
 
     name: str
@@ -308,7 +294,7 @@ class Sync:
     """One of the target's synchronisation instructions, and what it orders.
 
     A target declares these; nothing here invents one. The reason they are declared per instruction
-    rather than collapsed into a single fence is the measured one: an IR with one fence concept cannot
+    rather than collapsed into a single fence: an IR with one fence concept cannot
     state that a particular primitive signals issue backpressure and NOT completion, and therefore cannot
     check a schedule that relies on it.
     """
@@ -421,8 +407,7 @@ class Machine:
     #: an absent one is always ignorance. A SIMT or vector machine has no compute array at all, so an
     #: absent edge is usually a fact about the device. Telling those two apart is the DERIVATION's job
     #: (:func:`merlin.compiler.schedule.machine`), which emits the ``Unknown`` only when the facts were
-    #: unreadable rather than empty — the same ABSENT-versus-UNKNOWN distinction
-    #: ``targetgen.address_space`` keeps for its store list.
+    #: unreadable rather than empty.
     array_edge: int | None = None
     #: Each instruction of the design -> the RTL command that decodes its encoding, or ``None`` when the
     #: RTL decodes none. Empty when no command binding was checked, which says nothing about the hardware.
@@ -658,8 +643,7 @@ class Machine:
 
 # ---- derive ------------------------------------------------------------------------------------
 # A machine is built from a design description and, optionally, RTL facts by
-# :mod:`merlin.compiler.schedule.derive`. The donor's derivation from target registries,
-# capability manifests and address-space records was not migrated.
+# :mod:`merlin.compiler.schedule.derive`.
 
 
 def unknown_census(machine: Machine) -> dict[str, int]:
@@ -684,12 +668,9 @@ def unknown_census(machine: Machine) -> dict[str, int]:
 # machine that is not the one being measured. Every cycle count still looks plausible, because the program
 # still runs.
 #
-# WHY THIS LIVES IN THE CORE AND NOT IN A TARGET'S BACKEND. The comparison names no target and needs
-# none: it takes a mapping of declared numbers, derives the machine for whichever target it was given, and
-# reports. Written inside one target's binding it would be correct and then copied, and the second copy is
-# where the two drift -- which is the shape of overfit the repo's cardinal rule exists to prevent. Here it
-# is covered by ``check_no_target_name.py`` for free, so this file can never grow a target literal without
-# a gate saying so.
+# The comparison names no target and needs none: it takes a mapping of declared numbers, derives the
+# machine for whichever target it was given, and reports. It lives here, not in one target's binding, so
+# every target shares one copy.
 #
 # A DISAGREEMENT RAISES, and names both numbers rather than preferring one. Which of the two is stale is
 # not a question this function can answer, and picking silently is how the wrong number becomes the agreed

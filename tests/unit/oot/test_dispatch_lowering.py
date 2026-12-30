@@ -1,3 +1,4 @@
+import json
 import random
 from pathlib import Path
 
@@ -22,6 +23,20 @@ from merlin.oot.repository.dispatch_checks import requirements, verify
 from merlin.oot.repository.forms import forms_of, placed_program, program
 from merlin.runtime.device_calls import connect
 from merlin.verification import reference
+
+
+def test_shared_dispatch_proof_keeps_readout_and_retention_separate(tmp_path):
+    from merlin.oot.grading.panel import _dispatch_rows
+
+    raw = {"scaled": False, "retained": True}
+    scaled = {"scaled": True, "retained": False}
+    path = tmp_path / "dispatch-lowering.json"
+    path.write_text(json.dumps([raw, scaled]))
+    assert _dispatch_rows(tmp_path, "shared", 1) == [raw, scaled]
+    with raises(ValueError, contains="2 checked shared"):
+        _dispatch_rows(tmp_path, "shared", 2)
+    with raises(ValueError, contains="checked shared_scaled"):
+        _dispatch_rows(tmp_path, "shared_scaled", 1)
 
 
 def test_convolution_outline_removes_host_window_materialization():
@@ -77,10 +92,10 @@ def test_structured_window_preserves_values_and_required_commands(boundary):
     prepared = FrontendProgram.from_prepared_ir("forward", source)
     plan = {"schema": "merlin.plan",
             "placement": {"automatic": {"fusion": {"prefer": ["direct_convolution"]}}}}
-    legacy = lower_prepared(prepared, [design], plan, outlined=False)
+    interface = lower_prepared(prepared, [design], plan, outlined=False)
     structured = lower_prepared(prepared, [design], plan, **{boundary: True})
     old_contracts, new_contracts = {}, {}
-    assert requirements(legacy.text, contracts=old_contracts) == requirements(structured.text, contracts=new_contracts)
+    assert requirements(interface.text, contracts=old_contracts) == requirements(structured.text, contracts=new_contracts)
     assert old_contracts == new_contracts
     module = ir.parse(structured.text)
     if boundary == "outlined":
@@ -168,7 +183,6 @@ def _check_host_bindings(source, design):
 
 def test_grading_binds_executed_dispatch_to_saved_program_schedule(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    import json
 
     from merlin.compiler.schedule import program as schedule
     from merlin.oot.grading import dispatch_commands, dispatch_trace, panel
@@ -350,9 +364,9 @@ def test_sum_command_proof_checks_every_byte_and_refuses_racing_loads():
     row = {"inputs": [{"element": "i8", "shape": [2, 16]}] * 2, "outputs": [{"element": "i8", "shape": [2, 16]}]}
     a, b, output = arguments = [0x100, 0x200, 0x300]
 
-    def verify(offset=0, waits=True, second=b, adds=1, relu=0, columns=16):
+    def verify(offset=0, waits=True, second=b, adds=1, relu=0, columns=16, requested=False):
         contracts = {}
-        requirements(sum_witness(design, "byte_sum", (2, 16), offset), contracts=contracts)
+        requirements(sum_witness(design, "byte_sum", (2, 16), offset, relu=requested), contracts=contracts)
 
         def load(address, accumulate, **setting):
             return [event("CONFIG", "load", **{"host_stride_bytes": 16, "block_stride": 16, "shrink": 1, "scale_bits": one, **setting}),
@@ -367,7 +381,9 @@ def test_sum_command_proof_checks_every_byte_and_refuses_racing_loads():
         return dispatch_commands.verify(design, row, contracts[0], arguments, [*events, fence])
 
     assert verify() == {"loads": 2, "stores": 1, "fences": 2} and verify(offset=-128)["loads"] == 3
+    assert verify(requested=True, relu=1)["stores"] == 1
     for change, message in ((dict(waits=False), "may still be running"),
+                            (dict(requested=True), "readout activation"),
                             (dict(offset=5, waits=False), "may still be running"),
                             (dict(second=a), "does not hold its operands"), (dict(second=0x900), "outside the admitted"),
                             (dict(adds=0), "without a computed result"), (dict(relu=1), "readout activation"),
@@ -491,9 +507,12 @@ def test_transfer_probes_use_operand_width_and_geometry():
              "cases": {k: {"mapping": "matmul", "shape_mkn": shape} for k, shape in shapes.items()}}
     assert transfer_probes(panel, spec) == ["long", "right", "tail"]
     spec.software["transfers"]["dma"]["load"]["max_row_bytes"] = 32
-    assert transfer_probes(panel, spec) == ["long", "right", "short"]
+    assert transfer_probes(panel, spec) == ["long", "right", "short", "tail"]
     spec.numerics["formats"]["operand"]["bits"] = 16
-    assert transfer_probes(panel, spec) == ["long", "right", "tiny"]
+    assert transfer_probes(panel, spec) == ["long", "right", "short", "tiny"]
+    spec.software["transfers"]["dma"]["load"]["max_row_bytes"] = 1
+    with raises(ValueError, contains="cannot hold"):
+        transfer_probes(panel, spec)
     spec.software["transfers"]["dma"]["load"]["max_row_bytes"] = 8192
     with raises(ValueError, contains="no selected dense shape"):
         transfer_probes(panel, spec)

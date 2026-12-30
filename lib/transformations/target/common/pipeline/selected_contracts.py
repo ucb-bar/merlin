@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/pipeline/selected_contracts.py
 """Bind schedule passes to selected hardware facts and software/ISA bytes.
 
 Hardware references supply structural bounds; software supplies computation,
@@ -35,7 +34,6 @@ from merlin.compiler.target.common.pipeline.storage_contracts import (
 from merlin.compiler.hardware.isa.dialect_generation import decode_instruction, encode_instruction
 from merlin.compiler.hardware.isa.spec import ResolvedISA, resolve_isa
 
-# ---- selected_contracts ------------------------------------------------------------------------
 
 SCHEMA = "merlin.schedule_effects"
 SCHEDULING_FIELDS = frozenset({"schema", "numerical_policy", "instruction_byteorder", "configuration"})

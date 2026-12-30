@@ -20,8 +20,7 @@ def scaled_shared_regions(design, ops, singles):
             continue
         root = row["ops"][0]
         lhs, rhs = ops[root].inputs
-        mapping = design.software["mappings"][row["mapping"]]
-        if len(lhs.type.get_shape()) != 2 or "rhs" not in mapping.get("retained_inputs", ()):
+        if len(lhs.type.get_shape()) != 2:
             continue
         signature = (row["mapping"], row["exit"], rhs, lhs.type,
                      float(params["scale"]).hex(), params.get("relu", False))
@@ -29,14 +28,14 @@ def scaled_shared_regions(design, ops, singles):
 
     def candidates(rows):
         rows.sort(key=lambda row: row["ops"][0])
-        # A finite accumulator bounds useful cover length before enumeration.
         mapping = rows[0]["mapping"]
-        acc = design.software["mappings"][mapping]["result_storage"]
+        spec = design.software["mappings"][mapping]
+        acc = spec["result_storage"]
         storage = design.tile_storage(mapping)["bytes"].copy()
-        capacity = design.memory(acc)["bytes"] // storage[acc]
+        capacity = design.memory(acc)["bytes"] // storage[acc] if "rhs" in spec.get("retained_inputs", ()) else 0
         if any(size > design.memory(memory)["bytes"] for memory, size in storage.items()):
             return
-        for length in range(2, min(len(rows), capacity) + 1):
+        for length in range(2, len(rows) + 1):
             for start in range(len(rows) - length + 1):
                 members = rows[start:start + length]
                 roots = [row["ops"][0] for row in members]
@@ -57,15 +56,24 @@ def scaled_shared_regions(design, ops, singles):
                     continue
                 if any(not is_side_effect_free(op) for op in ops[indices[0]:end] if op not in inside):
                     continue
-                live = storage | {acc: storage[acc] * length}
-                yield {
-                    **members[0], "ops": indices, "products": members,
-                    "parameters": {**members[0]["parameters"], "retain": "rhs"},
-                    "derivation": {"identity": "reuse_identical_ssa_operand", "operand": "rhs",
-                                   "constituent_roots": roots},
-                    "tile_storage": {"bytes": live, "fits": True},
-                    "original_sites": sorted({site for row in members for site in row["original_sites"]}),
-                }
+                group = {**members[0], "ops": indices, "products": members,
+                         "original_sites": sorted({site for row in members for site in row["original_sites"]})}
+                if length <= capacity:
+                    yield {
+                        **group, "parameters": {**group["parameters"], "retain": "rhs"},
+                        "derivation": {"identity": "reuse_identical_ssa_operand", "operand": "rhs",
+                                       "constituent_roots": roots},
+                        "tile_storage": {"bytes": storage | {acc: storage[acc] * length}, "fits": True},
+                    }
+                # A single tiled projection can stream the stacked rows. Its
+                # pointwise readout commutes with splitting along M. Keep
+                # independently recorded conversion sites on the original path.
+                if not any("prov.int8_conversion" in op.attributes for op in inside):
+                    yield {
+                        **group, "parameters": {**group["parameters"], "row_stack": "rhs"},
+                        "derivation": {"identity": "concatenate_rows_with_shared_rhs",
+                                       "constituent_roots": roots},
+                    }
 
     for rows in groups.values():
         yield from candidates(rows)

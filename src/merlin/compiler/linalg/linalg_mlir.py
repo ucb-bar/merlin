@@ -1,17 +1,9 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/frontend/linalg_mlir.py
 """Parse linalg-on-tensors MLIR (model2MLIR output) and inventory its matmuls.
 
-Works on the real artifacts: ``workloads/smolvla/smolvla.mlir`` (25k lines) parses in
-a few seconds. Two model2MLIR/xDSL impedance notes, both handled here:
-
-- xDSL's linalg parser rejects the parenthesized multi-result form
-  ``} -> (tensor<...>, tensor<...>)`` that MLIR prints for multi-result
-  ``linalg.generic`` (re-verified on the pinned xDSL 0.68: ``Expected '->'``);
-  :func:`strip_paren_results` normalizes it textually before parsing.
-- model2MLIR's *section splitter* can emit use-before-def SSA references
-  (e.g. ``sections/smolvla.model.mlir`` references ``%2034`` which is never defined
-  in that file) — invalid SSACFG IR. Parse the **full** artifact, not the sections,
-  until that upstream bug is fixed.
+xDSL's linalg parser rejects the parenthesized multi-result form
+``} -> (tensor<...>, tensor<...>)`` that MLIR prints for a multi-result ``linalg.generic``;
+:func:`strip_paren_results` normalizes it before parsing. A section file from model2MLIR
+may reference a value it does not define, so parse the whole program, not its sections.
 """
 
 from __future__ import annotations
@@ -22,8 +14,6 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-# ---- linalg_mlir -------------------------------------------------------------------------------
-
 
 def strip_paren_results(text: str) -> str:
     """Drop the parentheses from a multi-result ``linalg`` region terminator.
@@ -32,8 +22,8 @@ def strip_paren_results(text: str) -> str:
 
         } -> (tensor<1x32xf32>, tensor<1x32xi64>)
 
-    and xDSL's linalg custom syntax rejects the parenthesized form — still true on the
-    xDSL pinned here (0.68), verified by parsing that exact text: ``Expected '->'``. So the
+    and the linalg custom syntax of the pinned xDSL rejects the parenthesized form
+    (``Expected '->'``). So the
     parens are removed BEFORE the parse; this repair is what makes the module parseable at
     all, which is why it is textual.
 
@@ -142,20 +132,7 @@ def make_context():
     from xdsl.dialects.scf import Scf
     from xdsl.dialects.tensor import Tensor
 
-    # Teach the parser the fp8 element types (and let them satisfy arith/math's float constraints)
-    # BEFORE any parse, exactly as `xdsl_dialects._common.make_context` does. Without this the two
-    # context builders disagree: a capsule spelling `f8E4M3FN` -- or an ordinary `arith.truncf %x :
-    # f32 to f8E4M3FN` requantize -- loads through one reader and fails `type expected` in the other.
-    from merlin.compiler.dialects.xdsl_context import (
-        linalg_dialect,
-        register_fp8_float_constraints,
-        register_fp8_linalg_named_ops,
-        register_fp8_types,
-    )
-
-    register_fp8_types()
-    register_fp8_float_constraints()
-    register_fp8_linalg_named_ops()
+    from merlin.compiler.dialects.xdsl_context import linalg_dialect
 
     ctx = Context(allow_unregistered=True)
     for d in (Builtin, Func, Arith, linalg_dialect(), Tensor, Scf, Math, Cf, MemRef, layout_bufferization_dialect()):
@@ -166,9 +143,8 @@ def make_context():
 def parse_mlir_text(text: str, ctx=None):
     """Parse linalg-on-tensors MLIR text into an xDSL module.
 
-    ``ctx`` lets a caller supply a context that loads extra dialects (e.g. the quant-aware
-    context in :mod:`merlin.compiler.linalg.quant_ext`); it defaults to the permissive
-    :func:`make_context`.
+    ``ctx`` lets a caller supply a context that loads extra dialects; it defaults to the
+    permissive :func:`make_context`.
     """
     from merlin.compiler.ir.xdsl_io import DenseFloatParser
 
@@ -179,33 +155,14 @@ def parse_mlir_text(text: str, ctx=None):
 def parse_mlir_file(path: str | Path, ctx=None, *, source_text: str | None = None):
     """Parse an MLIR file, in whichever form it was printed.
 
-    ``source_text`` optionally supplies an already captured immutable snapshot.
-    Both direct parsing and generic reprinting consume those exact bytes; the
-    original path remains diagnostic context. Ordinary file calls are unchanged.
+    ``source_text`` optionally supplies an already captured snapshot of the file; the path
+    then only names it in diagnostics.
 
-    xDSL's dialect coverage is deliberately partial: it implements the ops the derivations here
-    reason about and relies on everything else arriving in MLIR's GENERIC form, which needs no
-    per-op parser. A model2MLIR capture is printed that way, so a direct parse holds -- right up
-    until the module has been round-tripped through the MLIR printer, which prints CUSTOM form by
-    default. ``perop_blocks.tag_prepared_mlir`` and ``prov_cse.rewrite_prepared_file`` both do that,
-    so with ``perop_register_block`` or ``cse_through_provenance`` enabled every consumer downstream
-    of them meets a file it cannot read::
-
-        ParseError: Operation tensor.extract_slice does not have a custom format.
-
-    MEASURED, both failure modes from that one cause: it took EVERY ``tiny_llama`` int8 build down
-    outright (that model has a ``tensor.extract_slice``; ``lstmnetvit``, with the identical feature
-    set, does not -- which is why this looked model-specific rather than structural); and where a
-    consumer catches the error instead, it degrades SILENTLY -- the block-table derivation reports
-    "no contractions observed" and drops the register block, so the lever is reported as applied and
-    is not. ``tensor.extract_slice`` is not special and is not the last such op, so the fix cannot be
-    to teach xDSL one more spelling, and it does not belong in each consumer either: this is the one
-    door they all go through.
-
-    The re-print is attempted ONLY after a direct parse fails, so a module that already parses takes
-    exactly the path it took before -- same bytes, no extra subprocess. It fails CLOSED: if the
-    module cannot be re-printed either, the error names both attempts rather than yielding an empty
-    module, because a derivation that silently could not run is what this repo keeps re-learning.
+    xDSL parses the operations it implements in custom form and everything else in MLIR's
+    generic form, so a file that the MLIR tools printed in custom form can fail a direct parse.
+    Only then is the text reprinted in generic form and parsed again: a file that parses
+    directly takes one path, with no extra subprocess. A failure of the second attempt is
+    raised, never turned into an empty module.
     """
     from xdsl.utils.exceptions import ParseError
 

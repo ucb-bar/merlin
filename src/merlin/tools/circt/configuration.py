@@ -76,7 +76,7 @@ def rtl_declaration(target: str, design: Path | None = None) -> tuple[Path, dict
 def _env(design: Path, declaration: dict, key: str) -> str | None:
     canonical = design.name
     alias = declaration.get("env_target", canonical)
-    # `env_target` is an earlier spelling of the target's variables, kept as an alias.
+    # `env_target` names a second prefix under which the design's variables may be set.
     for origin in designs.ORIGINS:
         for target in dict.fromkeys((canonical, alias)):
             value, found = designs.lookup(paths.target_env_name(target, key), design)

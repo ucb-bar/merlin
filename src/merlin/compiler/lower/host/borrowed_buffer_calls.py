@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/host/borrowed_buffer_calls.py
 """Original caller-owned borrowed ABI premises for native lifetime checking.
 
 These data transport a separately qualified implementation contract. Neither an
@@ -17,7 +16,6 @@ from pathlib import Path
 from merlin.common.digest import is_sha256, sha256_file
 from merlin.compiler.lower.host.borrowed_effects import BorrowedBufferEffects, validate_effects
 
-# ---- borrowed_buffer_calls ---------------------------------------------------------------------
 
 SCHEMA = "merlin.borrowed_buffer_calls"
 LIFETIME_SCHEMA = "merlin.borrowed_buffer_lifetime"

@@ -4,7 +4,7 @@ title: int8 operands with wide integer accumulation
 requires: ["int8_int32acc"]
 any: []
 facts: ["Design.numerics.formats", "Design.numerics.reductions", "Design.numerics.functions", "Machine.memories[].accumulates"]
-sources: ["merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/quantization/reference/semantics.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/numeric_formats.md", "merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json"]
+sources: []
 ---
 
 # int8 operands with wide integer accumulation

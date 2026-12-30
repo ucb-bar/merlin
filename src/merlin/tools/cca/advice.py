@@ -15,7 +15,7 @@ from merlin.compiler.target.common.library_sources import capture_admissions
 from merlin.tools.cca.ranking import Candidate, rank
 from merlin.contracts import load_design
 from merlin.tools.cca import analysis, api, compiler, counted, profitability, startup
-from merlin.compiler.target.systolic.dense.products import resolve
+from merlin.tools.cca.read_traffic import cost_change
 
 SCHEMA = "merlin.cca_advice.v1"
 
@@ -31,6 +31,7 @@ def _summary(plan):
     return {
         **({"rows_touched": plan["rows_touched"]} if "rows_touched" in plan else {}),
         **({"weight_staging": plan["weight_staging"]} if "weight_staging" in plan else {}),
+        **({"read_traffic": plan["read_traffic"]} if "read_traffic" in plan else {}),
         "loads": sum(r["requests"] for r in reads.values()),
         "bytes": sum(r["footprint_bytes"] for r in reads.values()),
         "first_compute": plan["first_compute"],
@@ -51,8 +52,8 @@ def _effect(probe, before, after):
     return rule.compare(before, after) if rule else "unmodeled"
 
 
-def _summary_for(text, entry, machine, limit, *, bank_rows=None):
-    return _summary(counted._project(read_schedules(text)[entry], machine, limit, bank_rows=bank_rows))
+def _summary_for(text, entry, design, limit, *, bank_rows=None):
+    return _summary(counted._project(read_schedules(text)[entry], design, limit, bank_rows=bank_rows))
 
 
 SCREENS = {"request_screen": profitability.request_screen, "startup_screen": startup.screen}
@@ -65,6 +66,7 @@ def screen_proposal(before, proposal):
 def checked_effect(probe, before, after):
     """Use the same observations in schedule proposals and paired execution audits."""
     result = dict(status="checked", effect=_effect(probe, before, after), after=after)
+    result.update(cost_change(before, after))
     if probe == "interleaved_weight_banks" and result["effect"] == "observed":
         result["profitability"] = profitability.screen(before, after)
     return result
@@ -73,7 +75,6 @@ def checked_effect(probe, before, after):
 def _probes(text, entry, design, before, limit, *, binding=None):
     menu = library.transformations(design)["catalog"]
     eligible = {row["id"] for row in menu["applicable"]}
-    machine = resolve(design)
     for key, item in library.catalog().items():
         if not (item.get("cca") and item.get("interface") == "mlir" and item.get("level") == "commands"):
             continue
@@ -89,7 +90,7 @@ def _probes(text, entry, design, before, limit, *, binding=None):
                     proposed = library.resolve(item["call"])(text, design)
                 library.judge(key, text, proposed, design)
                 depth = before.get("weight_staging", {}).get("rows_per_band")
-                after = _summary_for(proposed, entry, machine, limit, bank_rows=depth)
+                after = _summary_for(proposed, entry, design, limit, bank_rows=depth)
                 if binding is not None:
                     costs = profitability.issue_costs(read_schedules(proposed)[entry], design, binding)
                     after["costs"] = costs | after["rows_touched"]
@@ -118,7 +119,7 @@ def _decisions(before, after):
                    "counts": {k: v.value.data for k, v in attr.data.items() if isinstance(v, IntegerAttr)}}
 
 
-def _history(directory, bound, machine, limit):
+def _history(directory, bound, design, limit):
     meta = compiler._read(directory, "compile.json")
     _require(sha256_text(meta) == bound["compile_record_sha256"], "compile record changed")
     files = json.loads(meta)["pass_ir"] if bound["passes"] else {}
@@ -130,8 +131,8 @@ def _history(directory, bound, machine, limit):
         row = {k: v for k, v in step.items() if k not in ("before", "after")}
         row["compiler_reported"] = list(_decisions(before, after))[:4]
         if row["compiler_reported"] or row["changed_selected_commands"]:
-            row["before"] = _summary_for(before, bound["routine"], machine, limit)
-            row["after"] = _summary_for(after, bound["routine"], machine, limit)
+            row["before"] = _summary_for(before, bound["routine"], design, limit)
+            row["after"] = _summary_for(after, bound["routine"], design, limit)
         yield row
 
 
@@ -259,7 +260,7 @@ def diagnose(*, grade, case, target, facts, expert_catalog, expert_id, out, admi
         report["load_windows"] = decoded["load_windows"]
     if admission:
         design = load_design(Path(lift["target"]["spec"]["path"]))
-        report["passes"] = list(_history(directory, bound, resolve(design), limit))
+        report["passes"] = list(_history(directory, bound, design, limit))
         from .lifting import load_target
 
         binding = load_target(target, facts, shared_only=True)

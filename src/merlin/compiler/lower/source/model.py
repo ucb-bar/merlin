@@ -1,16 +1,12 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/source/model.py
 """Source regions shared by the dense source families.
 
 A region names the original SSA operations, inputs and results that one checked
-computation replaces. The donor's model preparation and provider link
-transaction is not migrated; families here only check SSA ownership.
+computation replaces. Families here only check SSA ownership.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, is_dataclass
-
-# ---- source_model ------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -30,7 +26,7 @@ def _region_results(region):
 
     Computation/effect admission remains the family's checker. This verifies
     only the new plural bridge's SSA membership, placement and observers. The
-    legacy singleton route keeps its existing last-operation result convention.
+    singleton route keeps its existing last-operation result convention.
     """
     if type(region.outputs) is not tuple:
         raise ValueError("source results require an immutable ordered SSA tuple")

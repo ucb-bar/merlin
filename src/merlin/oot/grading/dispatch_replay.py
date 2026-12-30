@@ -26,7 +26,8 @@ def _file(directory, name):
     return path
 
 
-def _proof(directory, program, design):
+def verify_bindings(directory, program, design, *, contracts=None, placement=None):
+    """Rebuild the host and device bindings from the prepared input and compiled stages."""
     def read(name):
         return receipts.read(_file(directory, name))
 
@@ -46,7 +47,7 @@ def _proof(directory, program, design):
     _require(proof and record["program_bindings"], "no program binding")
     proof["device_ir_sha256"] = sha256_text(final)
     _require(proof == read("program-schedule-lowering.json"), "program binding proof changed")
-    needed = requirements(source)
+    needed = requirements(source, contracts=contracts, placement=placement)
     _require(record.get("dispatch_lowerings", {}) == {str(i): record["program_bindings"][str(i)] for i in needed},
              "program and dispatch bindings disagree")
     special = verify(needed, host, record, module, device_sha256=sha256_text(final))
@@ -114,7 +115,7 @@ def _arm(root, manifest, index, side, design):
     unit = root / side / f"{index:03d}"
     _require(unit.resolve() == unit and (unit / "compile").resolve() == unit / "compile", "redirected case")
     counters = _counter(unit, row, identity)
-    proof = _proof(unit / "compile", program, design)
+    proof = verify_bindings(unit / "compile", program, design)
     return {"receipt_sha256": sha256_file(receipt), **counters, **proof,
             "entry_addresses": _addresses(unit, result, proof["bindings"])}
 

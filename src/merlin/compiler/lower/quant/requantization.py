@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/lower/quant/requantization.py
 """Prove ordered binary32 requantization and signed-i8 output transitions.
 
 These target-independent numeric contracts are evaluated over the complete stated

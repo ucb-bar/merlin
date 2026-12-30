@@ -1,3 +1,5 @@
+"""Write the C function that runs a linked graph: every call in order, with its scratch space laid out ahead of time."""
+
 from dataclasses import dataclass
 
 from .abi import Param, prototype

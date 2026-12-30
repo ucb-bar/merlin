@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/kernel_ir/codegen.py
 """Render a counted command schedule as C using a backend instruction set."""
 
 from __future__ import annotations
@@ -7,7 +6,6 @@ import numpy as np
 
 from merlin.compiler.schedule.commands.ir import NULL, Call, Expr, InstructionSet, IsaError, CommandSchedule, Loop, Ptr, render
 
-# ---- codegen -----------------------------------------------------------------------------------
 
 #: Per-call annotations that ``InstrDef.render_c`` cannot carry, and the speller hook for each.
 #:
@@ -69,7 +67,7 @@ def _spelled(call: Call, field: str, hook: str, description: str, spell, target:
 
 
 def _check_integer_domain(kernel, bits):
-    """Compatibility entry: shared IR validation retains the emitter diagnostic."""
+    """Check that the kernel's integers fit ``bits``; a failure is reported as an :class:`IsaError`."""
     from merlin.compiler.schedule.commands.ir import IntegerDomainError, check_integer_domain
 
     try:

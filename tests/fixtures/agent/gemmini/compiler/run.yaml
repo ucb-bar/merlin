@@ -32,30 +32,18 @@ codex:
   thread: continue
   cli_version: 0.167.1
   deny_read:
-  - ../../../../../../private
   - ../../../../../examples/tutorials
-  - ../../../../../out/development
-  - ../../../../../out/tutorials
-  - ../../../../../out/gemmini-experiment
-  - ../../../../../out/design-derivation
-  - ../../../../../out/design-derivation/full-run
 grader:
   snapshot: true
   private_inputs:
   - $MERLIN_DEVELOPMENT_BUNDLE
   - $MERLIN_QUALIFY_BUNDLE
-  - $MERLIN_PAPER_FIXTURES
-  - $MERLIN_PAPER_CAPTURES
+  - $MERLIN_HISTORICAL_FIXTURES
+  - $MERLIN_HISTORICAL_CAPTURES
   - $MERLIN_FUNCTIONAL_PANEL
   - $MERLIN_PERFORMANCE_PANEL
   - $MERLIN_DENSE_PANEL_BUNDLE
   - $MERLIN_STUDY_TIMING_PANEL
-  - ../../../../../out/development/pytorch-first-oot-tests
-  - ../../../../../out/development/study-operand-coverage
-  - ../../../../../out/development/gemmini-performance-gate
-  - ../../../../../out/development/gemmini-staged-migration
-  - ../../../../../out/experiments/multi/design-derivation/historical-replay
-  - ../../../../../out/experiments/gemmini/compiler/review
   tiers:
   - name: format
     cwd: .
@@ -494,7 +482,7 @@ grader:
     - --timeout
     - '3600'
     - --sandbox
-  - name: paper-correctness
+  - name: historical-correctness
     cwd: .
     timeout_s: 14400
     final: true
@@ -504,7 +492,7 @@ grader:
     - merlin.oot
     - grade-panel
     - --kind
-    - paper
+    - historical
     - --verdict
   - name: whole-phase
     cwd: .

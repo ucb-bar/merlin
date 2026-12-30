@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/infra/test_source_dense_group_freshness.py
 """Original source/callback identity must precede group discovery callbacks."""
 
 from dataclasses import replace

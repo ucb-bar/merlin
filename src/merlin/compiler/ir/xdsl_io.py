@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/ir/xdsl_io.py
 """Bit-preserving xDSL dense-float I/O."""
 
 from __future__ import annotations
@@ -8,10 +7,9 @@ from xdsl.printer import Printer
 
 from merlin.common.xdsl_parse import DenseFloatParser  # noqa: F401 - the other half of this boundary
 
-# ---- dense_float_ir ----------------------------------------------------------------------------
 # Bit-preserving dense float IO at Merlin's xDSL boundary.
 #
-# xDSL 0.68 reads unquoted dense float hex literals as numeric integers, and
+# The pinned xDSL reads unquoted dense float hex literals as numeric integers, and
 # its default printer decodes/re-encodes NaNs. Keep actual bytes authoritative.
 # All grammar, shape checks and non-floating literals remain xDSL-owned. These
 # adapters confer no numerical equivalence or permission to change arithmetic.

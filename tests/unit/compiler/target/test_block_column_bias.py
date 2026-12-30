@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_block_column_bias.py
 """Explicit modular column seeds preserve finite contraction ownership and values."""
 from dataclasses import replace
 import numpy as np

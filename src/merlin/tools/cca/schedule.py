@@ -228,7 +228,7 @@ def storage_history(events, *, spec=None):
     """Resolve storage lifetimes on an issue stream, with or without host PCs."""
     from merlin.contracts.dataflow import handoffs
 
-    from .semantic import Lifetimes
+    from .row_versions import RowVersions
 
     spec = spec or {}
     sem = spec.get("semantics", {})
@@ -238,10 +238,10 @@ def storage_history(events, *, spec=None):
         by_form = {name: {row["mapping"] for row in form["numerical_candidates"]}
                    for name, form in sem["instructions"].items() if form.get("numerical_candidates")}
     edges, examples, traffic = Counter(), [], Counter()
-    owners, pending = {}, defaultdict(set)
     unresolved_reads = 0
+    unresolved_examples = []
     communication = Counter()
-    live = Lifetimes()
+    rows = RowVersions()
     outstanding = defaultdict(list)
     completion_edges, interrupted, completed, empty_waits = [], 0, 0, 0
     for seq, event in enumerate(events):
@@ -261,9 +261,7 @@ def storage_history(events, *, spec=None):
         ):
             interrupted += sum(map(len, outstanding.values()))
             outstanding.clear()
-            live.clear()
-            owners.clear()
-            pending.clear()
+            rows.clear()
             continue
         for direction in ("issues", "completes"):
             if effects.get(direction) is not None:
@@ -274,41 +272,23 @@ def storage_history(events, *, spec=None):
             completed += len(requests)
             for issue in requests[: 16 - len(completion_edges)]:
                 completion_edges.append({"channel": channel, "issue": issue, "completion": seq})
-            for key, producer in pending.pop(channel, ()):
-                if key in owners and owners[key][0] == producer:
-                    owners[key] = (*owners[key][:2], seq)
+            rows.complete(channel, seq)
         if (channel := effects.get("issues")) is not None:
             outstanding[channel].append(seq)
         for side in ("local_reads", "local_writes"):
             for region in effects.get(side, ()):
                 memory, (lo, hi) = region["memory"], region["rows"]
                 traffic[memory, side] += hi - lo
-                width = region.get("columns")
                 if side == "local_writes":
-                    for i in range(lo, hi):
-                        key = memory, i
-                        live.finish(key, seq)
-                        # Conflicting unfinished writes cannot prove a reaching definition.
-                        if key in owners and owners[key][2] is None:
-                            owners[key] = (seq, None, None)
-                            continue
-                        live.last[key] = (seq, seq)
-                        owners[key] = (seq, width, None if effects.get("issues") is not None else seq)
-                        if (channel := effects.get("issues")) is not None:
-                            pending[channel].add((key, seq))
+                    rows.write(seq, region, effects.get("issues"))
                     continue
-                sources = {owners.get((memory, i)) for i in range(lo, hi)}
-                if (
-                    not width
-                    or not sources
-                    or None in sources
-                    or any(not cols or cols < width or end is None for _, cols, end in sources)
-                ):
+                sources, reason = rows.read(seq, region)
+                if reason:
                     unresolved_reads += 1
+                    if len(unresolved_examples) < 16:
+                        unresolved_examples.append({"consumer": seq, "read": region, "reason": reason})
                     continue
-                for i in range(lo, hi):
-                    live.last[memory, i] = (owners[memory, i][0], seq)
-                for producer, _, end in sorted(sources):
+                for producer, end in sorted(sources):
                     edges[memory] += 1
                     if flow and consumer and producer in mappings:
                         for a, b in handoffs(flow, mappings[producer], consumer):
@@ -330,7 +310,7 @@ def storage_history(events, *, spec=None):
         **({"dataflow": {"declared": flow, "candidate_handoffs": samples,
                          "counts": [{"engines": [a, b], "reads": n} for (a, b), n in counts.items()]}}
            if flow else {}),
-        "lifetimes": live.report(),
+        "lifetimes": rows.live.report(),
         "protocol": {
             "completed_issues": completed,
             "unmatched_waits": empty_waits,
@@ -346,6 +326,7 @@ def storage_history(events, *, spec=None):
         "local_dependencies": {
             "producer_read_pairs": dict(edges),
             "unresolved_reads": unresolved_reads,
+            **({"unresolved_examples": unresolved_examples} if unresolved_examples else {}),
             "examples": examples,
         },
     }

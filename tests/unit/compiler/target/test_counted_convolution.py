@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_counted_convolution.py
 """Counted convolution partitions execute original windows, tails and reductions."""
 from dataclasses import replace
 import operator
@@ -31,7 +30,8 @@ class Integers:
     ((1,5,6,3),(2,2),(1,2),(1,0,0,1),(2,2)),
 ])
 @pytest.mark.parametrize("biased",[False,True])
-def test_full_source_numerics_and_one_store_per_output(shape,kernel,stride,padding,dilation,biased):
+@pytest.mark.parametrize("strided_spans", [False, True])
+def test_full_source_numerics_and_one_store_per_output(shape,kernel,stride,padding,dilation,biased,strided_spans):
     window=Window2D(shape,kernel,stride,dilation,padding);oh,ow=window.output_spatial
     plan=CountedConvolutionPlan(window,5,4,min(4,ow),4,4,32,8,0,8,0,biased)
     image=(np.arange(np.prod(shape))%17-8).astype(np.int8).reshape(shape)
@@ -59,7 +59,7 @@ def test_full_source_numerics_and_one_store_per_output(shape,kernel,stride,paddi
             events["store"]+=1;r,c=a["output_row"],a["output_column"]
             output[r:r+a["rows"],c:c+a["columns"]]=acc;written[r:r+a["rows"],c:c+a["columns"]]+=1
         else:raise AssertionError(kind)
-    receipt=emit_counted_convolution(plan,Integers(),lower,synchronous_completion=True)
+    receipt=emit_counted_convolution(plan,Integers(),lower,synchronous_completion=True,strided_spans=strided_spans)
     expected=np.zeros_like(output);pt,pl,_,_=padding;kh,kw=kernel
     for b in range(shape[0]):
         for y in range(oh):

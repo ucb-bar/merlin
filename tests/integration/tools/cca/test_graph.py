@@ -22,7 +22,7 @@ from merlin.tools.cca.graph import graph_coverage
 )
 def test_checked_scope(case, source, build, expected, tmp_path):
     if not (root := os.getenv("MERLIN_CCA_GRAPH_ROOT")):
-        pytest.skip("set MERLIN_CCA_GRAPH_ROOT to the retained mixed compilation experiments")
+        pytest.skip("set MERLIN_CCA_GRAPH_ROOT to a directory with the placed MLIR and compile output of tinyllama-block-provenance and resnet-visible")
     directory = Path(root) / case
     lexical = graph_coverage(directory / source)
     assert lexical["coverage"] == {"placed_only": sum(expected.values())}

@@ -4,7 +4,7 @@ title: Numerical format mechanisms
 requires: []
 any: []
 facts: ["Design.numerics.formats", "Design.numerics.reductions", "Design.numerics.policy", "Design.numerics.readouts", "Machine.memories[].rows", "Machine.memories[].row_bytes", "Design.software.mappings.*.stages", "Design.software.readout_bindings", "Machine.memories[].accumulates"]
-sources: ["merlin-full-model@e7df771e8: docs/design/joint_optimization_catalog.json", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/pass-library/reference/numeric_formats.md"]
+sources: []
 ---
 
 # Numerical format mechanisms

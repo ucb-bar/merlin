@@ -292,6 +292,17 @@ def _conversions(repo: Path, m: Manifest, report: Report) -> None:
             report.warn("conversion", f"{c.path} never mentions the dialect it produces ({target})")
 
 
+def _fixed_toolchain(tree: ast.Module) -> int | None:
+    """Locate literal tool or bin paths without resolving anything on the grader host."""
+    tools = {"clang", "clang++", "llc", "llvm-as", "mlir-translate", "mlir-opt"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            path = Path(node.value)
+            if path.is_absolute() and (path.name == "bin" or path.name in tools):
+                return node.lineno
+    return None
+
+
 def _library_smells(repo: Path, m: Manifest | None, report: Report, forbid: list[str]) -> None:
     suffixes = SOURCES[m.flavor] if m else (*SOURCES["cpp"], *SOURCES["xdsl"])
     code = [p for p in repo.rglob("*") if p.is_file() and p.suffix in suffixes and _owned(repo, p)]
@@ -303,6 +314,9 @@ def _library_smells(repo: Path, m: Manifest | None, report: Report, forbid: list
             report.warn("library", f"{rel}: the file name suggests a fixed kernel, not a lowering")
         tree = _python(text) if path.suffix == ".py" else None
         if tree:
+            if line := _fixed_toolchain(tree):
+                report.warn("portability", f"{rel}:{line} embeds a tool path. Resolve tools from "
+                            "LLVM_BIN, MERLIN_MLIR_INSTALL or PATH at compile time.")
             names = (node.name for node in ast.walk(tree)
                      if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)))
         else:

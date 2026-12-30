@@ -1,4 +1,3 @@
-# Migrated from merlin-full-model@e7df771e8: merlin/tests/ir/test_reroll.py
 """Rerolling a command stream must reproduce it exactly, or decline.
 
 The pass under test replaces N copies of a command with a counted loop. It is applied to every
@@ -87,7 +86,7 @@ def test_a_non_affine_slot_is_refused_not_approximated() -> None:
 
 
 def test_a_carry_out_of_a_packed_field_breaks_the_progression() -> None:
-    """The failure this pass must not paper over.
+    """The failure this pass must not hide.
 
     A packed operand advances linearly until a field overflows into its neighbour, and then jumps.
     Sampling the first few members would admit the whole run and silently corrupt the tail.
@@ -173,9 +172,9 @@ def test_a_mutated_run_is_caught_by_the_reproduction_check() -> None:
 def test_scales_linearly_enough_for_a_real_stream() -> None:
     """A real contraction reaches codegen as tens of thousands of commands.
 
-    An earlier version searched candidate lengths downward and was quadratic; it did not finish on a
-    75k-command kernel. The bound here is loose on purpose -- it is guarding against a complexity
-    regression, not asserting a runtime.
+    Searching candidate lengths downward is quadratic and does not finish on a 75k-command kernel.
+    The bound here is loose on purpose -- it guards against a complexity regression and asserts no
+    runtime.
     """
     import time
 

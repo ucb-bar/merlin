@@ -67,7 +67,7 @@ def execute(text, seed=0):
 
 
 @pytest.mark.parametrize("name,mapping,transposed,live", [
-    ("gemmini", None, False, 7), pytest.param("atlas", "mxu0_matmul", True, 2, id="transposed-two-live"), ("atlas", "mxu1_matmul", False, 2)])
+    ("gemmini", None, False, 21), pytest.param("atlas", "mxu0_matmul", True, 2, id="transposed-two-live"), ("atlas", "mxu1_matmul", False, 2)])
 def test_each_unit_keeps_as_many_sums_as_it_holds_and_the_result_is_exact(name, mapping, transposed, live):
     design = load_design(DESIGNS / name / "spec")
     text = product(100, 40, 70, mapping=mapping, transposed=transposed)
@@ -219,3 +219,33 @@ def test_a_product_that_fits_and_the_rest_of_the_program_stay_as_they_were():
     assert ir.same_typed_graph(ir.parse(accumulate_on(text, (UNIT,))), ir.parse(text))
     with raises(ValueError, contains="does not match"):
         check_on(text, text.replace("constant 0", "constant 1"), (UNIT,))
+
+
+def test_rectangular_reuse_is_visible_in_mlir_and_preserves_a_seed_and_tails():
+    unit = Accumulator("unit", (4, 4, 4), 4, True, True)
+    text = product(7, 8, 6, seeded=True, transposed=True)
+    tiled = accumulate_on(text, (unit,))
+    assert check_on(text, tiled, (unit,)) == {"peak_live": 4, "tiled": 1, "products": 8}
+    products = [op for op in ir.parse(tiled).walk() if op.name == "linalg.generic"]
+    for index in (0, 1):
+        assert len({op.inputs[index] for op in products}) == 4
+    np.testing.assert_array_equal(execute(tiled), execute(text))
+
+
+def test_panel_tradeoffs_match_exhaustive_search():
+    from itertools import product as combinations
+
+    from merlin.compiler.semantic.panels import panel_choices
+
+    for mt, nt, capacity, inputs in combinations(range(1, 10), range(1, 11), range(1, 12), (1, 3, 7)):
+        m, n = 3 * mt - 2, 5 * nt - 1
+        options = panel_choices(m, n, (3, 5, 2), capacity, max_lhs_tiles=inputs)
+        actual = [p.sweeps(mt, nt) for p in options]
+        all_costs = {(-(-nt // w), -(-mt // h))
+                     for h in range(1, min(mt, inputs) + 1) for w in range(1, nt + 1) if h*w <= capacity}
+        assert set(actual) == {(a, b) for a, b in all_costs if not any(
+            x <= a and y <= b and (x, y) != (a, b) for x, y in all_costs)}
+        costs = [a*m + b*n for a, b in actual]
+        assert costs == sorted(costs)
+        for panel in options:
+            assert panel.rows * panel.columns <= capacity and panel.rows <= inputs

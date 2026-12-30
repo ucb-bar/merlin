@@ -4,7 +4,7 @@ title: Schedule exploration
 requires: []
 any: []
 facts: ["Machine.memories[].rows", "Machine.memories[].row_bytes", "Machine.memories[].banks", "Machine.units[].in_flight", "Machine.array_edge", "Machine.hierarchy.levels", "Design.software.mappings.*.tile", "Design.software.memories.*"]
-sources: ["merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/explore-schedules/SKILL.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/author_skills/explore-schedules/reference/evidence.md", "merlin-full-model@e7df771e8: packages/merlin-experiments/src/merlin_experiments/phase1/joint_pass_guidance.py"]
+sources: []
 ---
 
 # Schedule exploration

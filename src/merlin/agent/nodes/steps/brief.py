@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Any
 from merlin.agent import prompts
 from merlin.agent.codex.transcript import clip
 from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, FEEDBACK_LEVELS, Objective, RunConfig
-from merlin.agent.nodes.steps.decide import repeated_failures, score, stagnation
+from merlin.agent.nodes.steps.decide import repeated_failures, score, stagnation, turn_seconds
 from merlin.agent.nodes.steps.grade import Check, Verdict
 from merlin.agent.state import RunState
 
@@ -222,6 +222,13 @@ def _command_feedback(record, objective):
     return None
 
 
+def objective_measurement(o: Objective) -> str:
+    """Describe exactly the tiers combined by objective_value, excluding floor-only tiers."""
+    if not o.also:
+        return f"tier `{o.tier}`"
+    return "the geometric mean of tiers " + ", ".join(f"`{t}`" for t in (o.tier, *o.also))
+
+
 def objective_brief(state: RunState, config: RunConfig, index: int) -> str | None:
     """The objective section of round ``index``'s brief, or None when the run has no objective."""
     o = config.objective
@@ -231,14 +238,13 @@ def objective_brief(state: RunState, config: RunConfig, index: int) -> str | Non
     lines = [
         "## Objective",
         "",
-        f"This run optimizes {metric} as measured by {'the geometric mean of tiers' if o.also else 'tier'} "
-        f"{', '.join(f'`{t}`' for t in (o.tier, *o.also))}; higher is better. A round counts only when "
-        "it passes every gating tier. A round that fails one is a regression and does not count, whatever "
-        "it measures. Passing does not end the run: the round with the best score is the result.",
+        f"This run optimizes {metric} as measured by {objective_measurement(o)}. Higher is better. "
+        "The best score among rounds that pass all gates wins.",
     ]
     if o.metric == "peak_percent":
-        lines += ["", "A program scores the share of the hardware's peak it reaches. One that cannot be timed, or runs over "
-                  "its time limit, scores 0.1%, so making it finish is worth more than tuning a fast one."]
+        lines += ["", "For each eligible program, divide ideal matrix cycles by measured whole-program cycles. "
+                  "Every reduction in cycles improves that share. A missing timing in a required tier prevents "
+                  "a complete score. Use the available case timings to continue tuning."]
     if o.minimums:
         floors = ", ".join(f"`{tier}` ≥ {value:g}" for tier, value in o.minimums.items())
         lines += ["", f"A scored round also needs these timing floors for {metric}: {floors}."]
@@ -262,9 +268,11 @@ def objective_brief(state: RunState, config: RunConfig, index: int) -> str | Non
             value = score(last, o)
             said = f"{o.metric} {value:.4g}, no gain over the incumbent" if value is not None else _score_cell(last, o)
             lines.append(f"- Latest graded round: round {last.index}, {said}.")
-        gain = f"{o.min_gain:.0%} over the best" if o.min_gain else "more than the best"
-        lines.append(f"- An improvement needs {o.metric} of at least {best[1] + o.min_gain * abs(best[1]):.4g} "
-                     f"({gain}).")  # fmt: skip
+        lines.append("- Any strictly higher eligible score becomes the incumbent.")
+        if o.min_gain and config.budget.plateau_rounds:
+            threshold = best[1] + o.min_gain * abs(best[1])
+            lines.append(f"- Resetting the plateau counter requires at least {threshold:.4g} "
+                         f"({o.min_gain:.0%} over the best).")
     if graded and config.experiment.feedback_level != "verdict" and score(graded[-1], o) is None:
         if message := _command_feedback(graded[-1], o):
             lines.append(message)
@@ -291,9 +299,11 @@ def _score_cell(record, objective) -> str:
 
 def _budget_lines(state: RunState, config: RunConfig, index: int) -> list[str]:
     b = config.budget
-    lines = []
+    remaining = None if config.authoring_deadline is None else max(0, int(config.authoring_deadline - time()))
+    limit = turn_seconds(state, b, remaining)
+    lines = [f"- This turn has at most {limit:g} s. Leave time to finish and report your change."]
     if config.early_tuning:
-        lines.append(f"- This turn has at most {b.round_timeout_s:g} s. Submit a coherent compiler change as soon "
+        lines.append("- Submit a coherent compiler change as soon "
                      "as one device case works. Independent grading overlaps the next turn.")
         if getattr(config, "concurrent_tuning", False):
             lines.append("- End the turn to publish the snapshot. The controller starts a performance worker for "
@@ -308,9 +318,8 @@ def _budget_lines(state: RunState, config: RunConfig, index: int) -> list[str]:
     if b.restore_after:
         lines.append(f"- After {b.restore_after} rounds in a row that do not count, the workspace is put back "
                      "to the incumbent's files.")  # fmt: skip
-    if config.authoring_deadline is not None:
-        seconds = max(0, int(config.authoring_deadline - time()))
-        lines.append(f"- About {seconds:,} seconds remain on the stage authoring wall clock.")
+    if remaining is not None:
+        lines.append(f"- About {remaining:,} seconds remain on the stage authoring wall clock.")
     if b.max_wall_s is not None:
         seconds = max(0, int(b.max_wall_s - state.active_wall_s))
         lines.append(f"- About {seconds:,} seconds remain under the agent-active time cap.")
@@ -333,10 +342,104 @@ def unused_tools(state: RunState, tools: Mapping[str, tuple[str, ...]]) -> str |
     return f"## Tools you did not use\n\nGranted Merlin tools you did not call last round: {names}.\n"
 
 
+def _host_gap_lines(timed: list[Measure]) -> list[str]:
+    """Rank by coverage and show the largest static example, without estimating time saved."""
+    routes = {}
+    for measure in timed:
+        profiles = measure.metrics.get("profile_by_program") or {}
+        for program in sorted(measure.timed):
+            activity = (profiles.get(program) or {}).get("activity") or {}
+            for gap in (activity.get("placement") or {}).get("host_gaps", ()):
+                key = tuple(gap.get(k) for k in ("unit", "mapping", "form", "operation", "schedule", "relu"))
+                routes.setdefault(key, {})[measure.name, program] = gap
+    if not routes:
+        return []
+
+    def size(gap):
+        return gap.get("static_output_elements", 0), gap["sites"]
+
+    def priority(item):
+        _, programs = item
+        return len(programs), max(map(size, programs.values()))
+
+    lines = ["### Device routes missing from the backend", "",
+             "Check the selected placement. Implement and verify each route before declaring support."]
+    for key, programs in sorted(routes.items(), key=priority, reverse=True)[:3]:
+        unit, mapping, form, operation, schedule, relu = key
+        route = " / ".join(x for x in (form, operation, schedule, "ReLU" if relu else None) if x)
+        (tier, program), gap = max(programs.items(), key=lambda pair: size(pair[1]))
+        volume = ""
+        if "static_output_elements" in gap:
+            shape = "×".join(map(str, gap["example_shape"]))
+            volume = f" ({shape}). These sites produce {gap['static_output_elements']:,} static output elements"
+        coverage = "1 timed program" if len(programs) == 1 else f"{len(programs)} timed programs"
+        sites = "1 host site needs" if gap["sites"] == 1 else f"{gap['sites']} host sites need"
+        lines.append(f"- {coverage}. In {tier} `{program}`, {sites} `{unit}.{mapping}` "
+                     f"via `{route}`, including `{gap['example']}`{volume}.")
+    return lines
+
+
+def _service_lines(timed: list[Measure]) -> list[str]:
+    """Show the highest service demands, including runs without reservation counters."""
+    from merlin.oot.grading.measurement import genuine_cycles
+
+    examples = {}
+    totals = {}
+    inconsistent = 0
+    for measure in timed:
+        profiles = measure.metrics.get("profile_by_program") or {}
+        for program in sorted(measure.timed):
+            activity = (profiles.get(program) or {}).get("activity") or {}
+            service = activity.get("service") or {}
+            limit = service.get("limit")
+            demand = (service.get("service_cycles") or {}).get(limit)
+            elapsed = measure.metrics["cycles_by_program"][program]
+            if not limit or not genuine_cycles(demand):
+                continue
+            if (service.get("outside_envelope") or demand > elapsed
+                    or activity.get("cycles", elapsed) != elapsed):
+                inconsistent += 1
+                continue
+            key = (measure.name, limit)
+            totals[key] = totals.get(key, 0) + demand
+            if key not in examples or demand > examples[key][0]:
+                examples[key] = demand, elapsed, program, activity
+    if not examples and not inconsistent:
+        return []
+    lines = ["### Modeled service demand", ""]
+    if inconsistent:
+        lines.append(f"Check {inconsistent} timing window(s) with inconsistent cycle counts before tuning.")
+    if examples:
+        lines.append("Demands overlap. The largest rated demand is a lower bound on time, "
+                     "and the traffic counters span different memory boundaries.")
+    # Rank each family and limit by demand across its programs, then show the largest witness.
+    for key in sorted(totals, key=totals.get, reverse=True)[:MAX_PROFILE_PROGRAMS]:
+        tier, limit = key
+        demand, elapsed, program, activity = examples[key]
+        details = [f"{limit} {demand:,.0f} of {elapsed:,.0f} cycles ({demand / elapsed:.0%})"]
+        intensity = (activity.get("intensity_macs_per_byte") or {}).get("dram")
+        if intensity is not None:
+            details.append(f"{intensity:.3g} MAC/DRAM byte")
+        streams = activity.get("streams") or {}
+        for side in ("read", "write"):
+            volumes = []
+            for boundary in ("dma", "device", "dram"):
+                stream = streams.get(f"{boundary}.{side}") or {}
+                if stream.get("unit") == "B" and stream.get("amount") is not None:
+                    volumes.append(f"{boundary} {stream['amount']:,}")
+            if volumes and (limit.endswith(side) or limit == "compute"):
+                details.append(f"{side} bytes ({', '.join(volumes)})")
+        lines.append(f"- {tier} `{program}` — " + ", ".join(details))
+    if any(limit.endswith(("read", "write")) for _, limit in examples):
+        lines.append("Check transfer widths, alignment and reloads against the declared limits. "
+                     "Compare the emitted commands and cycles on the same input.")
+    return lines
+
+
 def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Objective | None = None,
                     ablation: bool = False, passes: bool = False, author: bool = False) -> str | None:
-    """The last timed grade's programs by what their time goes to, with the library ``passes`` that
-    relieve it, or None when no engine that names its units timed a correct program. Before any round is
+    """Report observed reservations and modeled service demand for correctly timed programs.
+    Suggest library ``passes`` for engines that identify their units. Before any round is
     timed, that grade is the seed's. With an ``objective``, only the tiers it scores count: correctness tiers
     also report cycles, of programs nobody asked to make faster. ``ablation``: the author has the tool that
     times one pass. ``author``: the run's author writes the lowering, and is named only the offered passes."""
@@ -370,7 +473,10 @@ def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Obj
                 group["cycles"] += count
                 group["programs"].setdefault(program, (count, unit, share))
                 engines.append(m.label)
+    evidence = _host_gap_lines(timed) + _service_lines(timed)
     if not groups:
+        if evidence:
+            return "\n".join(evidence) + "\n"
         return None
     used = used_entries(repo)
     lines = ["## What the slowest programs spend their time on", "", f"From {', '.join(dict.fromkeys(engines))}."
@@ -378,8 +484,7 @@ def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Obj
     for work, group in sorted(groups.items(), key=lambda item: -item[1]["cycles"])[:2]:
         name, (count, unit, share) = max(group["programs"].items(), key=lambda item: item[1][0])
         more = f" and {len(group['programs']) - 1} more" if len(group["programs"]) > 1 else ""
-        spent = (f"even the busiest unit, `{unit}`, is busy {share:.0%} of the time, so overlapping the units can save "
-                 "more than relieving any one of them"
+        spent = (f"the busiest reported unit, `{unit}`, is busy {share:.0%} of the time"
                  if work == "waiting" else f"`{unit}` ({work}) is busy {share:.0%} of the time")
         lines += ["", f"### {work.capitalize()}: `{name}`{more}", "", f"In `{name}` ({count:,.0f} cycles) {spent}."]
         if not passes:
@@ -395,6 +500,8 @@ def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Obj
         lines += [f"- Not available: `{row['id']}` {row['refusal']}." for row in found["unknown"]]
         if not found["applicable"]:
             lines.append("- The library has no other pass for this on this design; write your own.")
+    if evidence:
+        lines += ["", *evidence]
     if passes:
         lines += ["", "Add one pass at a time and " + (
             "test it with `oot_compare(without=\"<pass name>\")`, which times your compiler with and without it. "
@@ -531,6 +638,13 @@ class Measure:
         return c if isinstance(c, (int, float)) and not isinstance(c, bool) and c > 0 else None
 
     @property
+    def timed(self) -> frozenset[str]:
+        from merlin.oot.grading.measurement import genuine_cycles
+
+        values = self.metrics.get("cycles_by_program") or {}
+        return frozenset(program for program, cycles in values.items() if genuine_cycles(cycles))
+
+    @property
     def basis(self) -> tuple[Any, ...]:
         """What must match for two measurements to be comparable: fidelity, engine and engine binary."""
         build = self.metrics.get("engine_build")
@@ -539,8 +653,15 @@ class Measure:
 
     @property
     def label(self) -> str:
+        from merlin.oot.grading.measurement import FIRST_PROTOCOL, WARM_PROTOCOL
+
         fidelity, engine = self.metrics.get("fidelity"), self.metrics.get("engine")
         parts = [str(fidelity or "fidelity not reported"), str(engine or "engine not reported")]
+        protocol = self.metrics.get("invocation_protocol")
+        if protocol == FIRST_PROTOCOL:
+            parts.append("first call")
+        elif protocol == WARM_PROTOCOL:
+            parts.append("after one warmup")
         build = self.metrics.get("engine_build")
         if isinstance(build, dict) and build.get("pinned") is False:
             parts.append("unpinned build")
@@ -588,17 +709,59 @@ def _cycle_columns(graded) -> list[_Column]:
 
 
 def _column_legend(columns: list[_Column]) -> list[str]:
-    lines = ["", "Cycles are the geomean over the programs whose output was correct; - means not measured."]
+    lines = ["", "Cycles are the geometric mean over correct programs with complete timings. A dash means no measurement."]
     for c in columns:
         spans: list[tuple[int, Measure]] = []
         for index, m in sorted(c.by_round.items()):
-            if not spans or spans[-1][1].basis != m.basis:
+            if (not spans or spans[-1][1].basis != m.basis
+                    or spans[-1][1].metrics.get("invocation_protocol") != m.metrics.get("invocation_protocol")):
                 spans.append((index, m))
         if len(spans) == 1:
             lines.append(f"- {c.header}: {spans[0][1].label}")
             continue
         parts = "; ".join(f"{m.label} from round {index}" for index, m in spans)
-        lines.append(f"- {c.header}: {parts}. The engine or fidelity changed, so these rounds are not comparable.")
+        reason = "The engine or fidelity" if any(m.basis != spans[0][1].basis for _, m in spans) else "The invocation protocol"
+        lines.append(f"- {c.header}: {parts}. {reason} changed, so these rounds are not comparable.")
+    return lines
+
+
+def _fusion_lines(measure: Measure) -> list[str]:
+    """Compare actual placement with available, potentially overlapping regions."""
+    profiles = measure.metrics.get("profile_by_program") or {}
+    examples = {}
+    for program in sorted(measure.timed):
+        activity = (profiles.get(program) or {}).get("activity") or {}
+        for group in (activity.get("placement") or {}).get("fusion", ()):
+            if group["selected"]:
+                continue
+            key = group["unit"], group["mode"]
+            if key not in examples or group["offered"] > examples[key][1]["offered"]:
+                examples[key] = program, group
+    if not examples:
+        return []
+    lines = ["- Unused fusion options can overlap. Check legality and measure the full program."]
+    for program, group in sorted(examples.values(), key=lambda item: -item[1]["offered"])[:3]:
+        status = "preferred" if group["preferred"] else "outside the preference list"
+        lines.append(f"  - `{program}` — `{group['unit']}.{group['mode']}` {status}, "
+                     f"0 of {group['offered']} selected. Inspect `{group['example']}`.")
+    return lines
+
+
+def _transfer_lines(metrics, programs) -> list[str]:
+    """Report executed row widths separately from modeled bandwidth."""
+    profiles = metrics.get("profile_by_program") or {}
+    lines = []
+    for name in programs:
+        profile = profiles.get(name) or {}
+        transfers = profile.get("transfers") or {}
+        observed = []
+        for direction in ("load", "store"):
+            record = transfers.get(direction) or {}
+            count, width = record.get("commands"), record.get("max_row_bytes")
+            if type(count) is int and count > 0 and type(width) is int and width > 0:
+                observed.append(f"{count:,} {direction}s up to {width} B/row")
+        if observed:
+            lines.append(f"- `{name}` executed transfers — {', '.join(observed)}")
     return lines
 
 
@@ -620,7 +783,7 @@ def _performance_lines(graded) -> list[str]:
         elif m.cycles is None:
             lines.append(f"- no correct program, so no cycles ({m.label})")
         else:
-            n = len(by_program)
+            n = len(m.timed)
             over = f"{n} correct program{'' if n == 1 else 's'}"
             lines.append(f"- geomean: {m.cycles:,.0f} cycles ({m.label}) over {over}")
         lines += _previous(graded, m)
@@ -630,15 +793,18 @@ def _performance_lines(graded) -> list[str]:
             lines.append(f"- speedup over the baseline: {speedup:.3g}x geomean (same engine{base})")
         if by_program:
             speedups, shares = (m.metrics.get(f"{name}_by_program") or {} for name in ("speedup", "peak_percent"))
-            ordered = list(by_program.items())
+            timed = m.timed
+            ordered = [(p, c) for p, c in by_program.items() if p in timed]
             if len(ordered) > MAX_PROGRAMS:
                 ordered.sort(key=lambda item: (speedups.get(item[0], float("inf")), -(item[1] or 0)))
             notes = {p: ", ".join([*([f"{speedups[p]:.3g}x"] if isinstance(speedups.get(p), (int, float)) else []),
                                    *([f"{shares[p]:.3g}% of peak"] if p in shares else [])]) for p, _ in ordered}
             shown = [f"`{p}` {c:,.0f}" + (f" ({notes[p]})" if notes[p] else "")
                      for p, c in ordered[:MAX_PROGRAMS] if isinstance(c, (int, float))]
-            more = f"; ... and {len(by_program) - MAX_PROGRAMS} more" if len(by_program) > MAX_PROGRAMS else ""
+            more = f"; ... and {len(ordered) - MAX_PROGRAMS} more" if len(ordered) > MAX_PROGRAMS else ""
             lines.append(f"- per program (cycles): {'; '.join(shown)}{more}")
+            lines += _transfer_lines(m.metrics, (name for name, _ in ordered[:MAX_PROGRAMS]))
+            lines += _fusion_lines(m)
             if shares:
                 lines.append("- share of peak: the cycles the program's multiplications take on a matrix unit that "
                              "never waits, over the cycles measured")
@@ -650,18 +816,30 @@ def timing_gaps(metrics: dict[str, Any], tier: str = "") -> list[str]:
     """Keep numerical correctness separate from missing evidence for a paired speedup."""
     prefix = f"- `{tier}` " if tier else "- "
     lines = []
-    untimed = metrics.get("untimed")
-    if isinstance(untimed, list) and untimed:
+    gaps = metrics.get("untimed") or []
+    timed = Measure(tier, metrics).timed
+    missing_baseline = [name for name in gaps if name in timed]
+    if missing_baseline:
+        shown = ", ".join(f"`{name}`" for name in missing_baseline[:MAX_PROGRAMS])
+        lines.append(f"{prefix}candidate timed but baseline timing unavailable for {len(missing_baseline)} "
+                     f"program(s) including {shown}.")
+    untimed = [name for name in gaps if name not in timed]
+    if untimed:
         shown = ", ".join(f"`{p}`" for p in untimed[:MAX_PROGRAMS])
         more = f" and {len(untimed) - MAX_PROGRAMS} more" if len(untimed) > MAX_PROGRAMS else ""
         lines.append(f"{prefix}no cycle estimate for {len(untimed)} correct program(s): {shown}{more}. "
                      "The engine could not time them. Their outputs still passed.")
         profiles = metrics.get("profile_by_program") or {}
-        if any((profiles.get(name) or {}).get("timing_refusal") == "write_epoch_shared_cache"
-               for name in untimed):
+        reasons = [(profiles.get(name) or {}).get("timing_refusal") for name in untimed]
+        if "write_epoch_shared_cache" in reasons:
             lines.append(f"{prefix}shared-cache service during outstanding writes is outside the timing model. "
-                         "Inspect store ranges, host layout conversions and completion on a public witness. "
+                         "Inspect store ranges and the next host or device access before completion. "
+                         "Try staging independent reads before stores on a public witness. "
                          "Check small RTL before changing synchronization.")
+        if "load_packet_mapping" in reasons:
+            lines.append(f"{prefix}the timing model cannot map a posted load to local storage. "
+                         "Check load width, destination and layout on a public witness. "
+                         "Compare a narrower transfer with the same arithmetic.")
     lost = metrics.get("lost_timing")
     if isinstance(lost, list) and lost:
         lines.append(f"{prefix}paired speedup unavailable. Restore {len(lost)} missing baseline pair(s) "
@@ -680,6 +858,10 @@ def _previous(graded, m: Measure) -> list[str]:
                     f"- the engine or fidelity changed since round {r.index} (then {earlier.label}); "
                     "do not compare with earlier rounds"
                 ]
+            if earlier.metrics.get("invocation_protocol") != m.metrics.get("invocation_protocol"):
+                return [f"- Invocation protocol changed since round {r.index}. Remeasure on the same protocol."]
+            if earlier.timed != m.timed:
+                return [f"- The timed programs changed since round {r.index}. Compare matched programs individually."]
             return [f"- round {r.index}: {earlier.cycles:,.0f} cycles (same fidelity and engine)"]
     return []
 
@@ -695,10 +877,18 @@ def _profile_lines(index: int, v: Verdict) -> list[str]:
         return lines + ["No engine reported profile measurements in this round."]
     body: list[str] = []
     for m, profiles in found:
-        correct = set(m.metrics.get("cycles_by_program") or {})
+        timed = m.timed
+        untimed = set(m.metrics.get("untimed") or ())
         body += ["", f"### {m.name} ({m.label})", ""] if body else [f"### {m.name} ({m.label})", ""]
         for program, profile in list(profiles.items())[:MAX_PROFILE_PROGRAMS]:
-            note = "" if program in correct else " (output not correct)"
+            note = ""
+            if program not in timed:
+                if program in untimed:
+                    note = " (correct, timing unavailable)"
+                elif profile.get("timeout_s"):
+                    note = " (simulation timed out)"
+                else:
+                    note = " (output not verified)"
             activity = profile.get("activity") or {}
             if activity:
                 roof = activity.get("roofline") or {}
@@ -711,14 +901,21 @@ def _profile_lines(index: int, v: Verdict) -> list[str]:
                     "target MAC/cycle": activity.get("macs_per_cycle"),
                     "DRAM MAC/B": activity.get("intensity_macs_per_byte", {}).get("dram"),
                     "roof": {"fraction": service.get("fraction", roof.get("attainment")), "limit": service.get("limit", roof.get("limiting_service")), "memory/compute": service.get("memory_to_compute")},
-                    "host": {"instructions": activity.get("host_instructions"),
+                    "host": {**({"static fp contractions": activity["static_host_fp_contractions"]}
+                                if "static_host_fp_contractions" in activity else {}),
+                             **({"static copies": activity["static_host_copies"]}
+                                if "static_host_copies" in activity else {}),
+                             **({"data bytes": activity["traffic_bytes"]["host_data"]}
+                                if "host_data" in activity.get("traffic_bytes", {}) else {}),
+                             "instructions": activity.get("host_instructions"),
                              **host_pressure(activity, service),
                              "issue fraction": activity.get("resources", {}).get("cpu.issue", {}).get("active_fraction")},
                     "static integer work": activity.get("static_integer_work"),
                     "placement": activity.get("placement"),
                 }
             else:
-                detail = profile
+                # Raw refusal messages may include private simulator paths.
+                detail = {key: value for key, value in profile.items() if key != "unresolved"}
             body.append(clip(f"- `{program}`{note}: {_value(detail)}", PROFILE_LINE_CAP))
         if len(profiles) > MAX_PROFILE_PROGRAMS:
             body.append(f"- ... and {len(profiles) - MAX_PROFILE_PROGRAMS} more programs")

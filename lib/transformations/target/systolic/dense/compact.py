@@ -1,4 +1,3 @@
-# Migrated from merlin-refactored@2451b8134: src/merlin/compiler/schedule/dense/compact.py
 """Compact rectangular dense schedules in the existing counted-loop kernel IR.
 
 Merlin owns panel blocking, retention, tails and source reduction order. An
@@ -34,7 +33,6 @@ from merlin.compiler.target.systolic.planning import (
     choose_dense_block,
 )
 
-# ---- compact_dense -----------------------------------------------------------------------------
 
 if TYPE_CHECKING:
     from merlin.compiler.ir.pipeline_state import AnalysisStamp

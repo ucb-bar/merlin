@@ -37,6 +37,8 @@ Optional fields:
   traits each requires.
 - ``host_compilation``: ``"merlin"`` delegates standard host IR to Merlin for an
   interface-input compiler. The default ``"backend"`` accepts a complete native entry.
+- ``elementwise_mappings`` restricts ``dispatch_elementwise`` to a nonempty subset of
+  the design's mappings. Omit the field to implement all declared mappings.
 - ``structured_dispatches``: an interface-input compiler accepts standard MLIR
   bodies for the verified window and scaled projection forms.
 - ``outlined_dispatches``: pass placed MLIR functions to the compiler.
@@ -75,7 +77,7 @@ PREPARED, IFACE, PLACED = "merlin.prepared", "merlin_iface", "merlin.placed"
 PLACED_INPUTS = (IFACE, PLACED)
 INPUTS = (PREPARED, *PLACED_INPUTS)
 KEYS = {"schema", "target", "kind", "flavor", "input", "dialects", "conversions", "global_opt", "compiler", "accepts",
-        "families", "tile_mappings", "dispatch_schedules", "structured_dispatches", "outlined_dispatches",
+        "families", "tile_mappings", "elementwise_mappings", "dispatch_schedules", "structured_dispatches", "outlined_dispatches",
         "extends", "units", "operations", "kernels", "summary",
         "target_pipeline", "host_compilation", "output"}
 TARGET_PIPELINE = "dialect/transforms/pipeline.json"
@@ -159,6 +161,7 @@ class Manifest:
     operations: tuple[Operation, ...] = ()
     kernels: tuple[Kernel, ...] = ()
     tile_mappings: tuple[str, ...] = ()
+    elementwise_mappings: tuple[str, ...] = ()
     dispatch_schedules: tuple[str, ...] = ()
     host_compilation: str = "backend"
     structured_dispatches: bool = False
@@ -269,11 +272,14 @@ def parse(raw: dict[str, Any]) -> Manifest:
         pipeline = global_opt["pipeline"]
         if not isinstance(pipeline, str) or not pipeline.strip() or Path(pipeline) == Path("."):
             raise ManifestError("global_opt.pipeline must name a file")
-    tile_mappings = raw.get("tile_mappings", [])
-    if (not isinstance(tile_mappings, list)
-            or any(not isinstance(m, str) or not _name(m) for m in tile_mappings)
-            or len(set(tile_mappings)) != len(tile_mappings)):
-        raise ManifestError("tile_mappings must contain distinct mapping names")
+    for field in ("tile_mappings", "elementwise_mappings"):
+        mappings = raw.get(field, [])
+        if (not isinstance(mappings, list)
+                or any(not isinstance(m, str) or not _name(m) for m in mappings)
+                or len(set(mappings)) != len(mappings)):
+            raise ManifestError(f"{field} must contain distinct mapping names")
+    if "elementwise_mappings" in raw and not raw["elementwise_mappings"]:
+        raise ManifestError("elementwise_mappings must name at least one implemented mapping")
     schedules = raw.get("dispatch_schedules", [])
     if (not isinstance(schedules, list) or any(name != "direct_convolution" for name in schedules)
             or len(schedules) > 1 or (schedules and source not in PLACED_INPUTS)):
@@ -305,7 +311,8 @@ def parse(raw: dict[str, Any]) -> Manifest:
         kind="compiler",
         accepts=_accepts(raw.get("accepts"), source),
         families=_families(raw.get("families", ())),
-        tile_mappings=tuple(tile_mappings),
+        tile_mappings=tuple(raw.get("tile_mappings", ())),
+        elementwise_mappings=tuple(raw.get("elementwise_mappings", ())),
         dispatch_schedules=tuple(schedules),
         host_compilation=host_compilation,
         structured_dispatches=structured,
@@ -318,6 +325,8 @@ def parse(raw: dict[str, Any]) -> Manifest:
     )
     if bool(manifest.tile_mappings) != ("dispatch_tile" in manifest.accepts):
         raise ManifestError("dispatch_tile requires the supported tile_mappings")
+    if manifest.elementwise_mappings and "dispatch_elementwise" not in manifest.accepts:
+        raise ManifestError("elementwise_mappings requires dispatch_elementwise")
     for form in ("dispatch_elementwise", "dispatch_move"):
         if form in manifest.accepts and not manifest.outlined_dispatches:
             raise ManifestError(f"{form} requires outlined placed input")
