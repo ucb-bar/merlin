@@ -120,7 +120,7 @@ def load_design(directory: str | Path) -> Design:
             return container[index]
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
             operand = child(node.operand)
-            if type(operand) is int:
+            if type(operand) in (int, float):
                 return -operand
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             operand = child(node.operand)
