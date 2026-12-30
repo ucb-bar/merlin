@@ -893,7 +893,7 @@ def _sims(args) -> int:
                 print(f"    runs: {f'at most {cap} at once on this host' if cap else 'no cap'}, "
                       f"{r['limits']['cpus']} CPU slot(s) each")  # fmt: skip
         for name in empty:
-            print(f"{name:<12} no simulator declared (see examples/designs/{name}/sims/README.md)")
+            print(f"{name:<12} no simulator declared (see examples/designs/{name}/README.md)")
     bad = [r for r in rows if r["available"] and r["pin"] == "mismatch"]
     return 1 if args.check and bad else 0
 

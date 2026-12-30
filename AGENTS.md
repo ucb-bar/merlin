@@ -3,11 +3,11 @@
 - Keep shared compiler mechanisms in Merlin, frontend conversion in model2MLIR, and backend implementations in their external repositories. Within Merlin follow the spec-only rule below.
 - Define optimizations from semantics, shapes, layouts, numerical contracts, and hardware facts. Use the same compiler paths across applications.
 - Keep numerical policies explicit and compare compiler results with an independent reference.
-- Include a runnable example and coverage for each migrated capability. Report source checks, numerical execution, and performance measurements separately.
-- Preserve source provenance and license notices. The source lock records pinned revisions for migrated components.
+- Include a runnable example and coverage for each capability. Report source checks, numerical execution, and performance measurements separately.
+- Preserve source provenance and license notices. Each design's `provenance/sources.json` records the pinned revisions it was written from.
 - Use `type(scope): summary` for commits. Publish changes only with authorization.
 
-## Accelerator independence (all sessions, including subagents)
+## Accelerator independence (every contributor, human or agent)
 
 - The only home for accelerator-specific compiler knowledge in this repository is
   `examples/designs/<accelerator>/spec/`. This includes encodings, address and

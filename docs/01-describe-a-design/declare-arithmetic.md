@@ -50,7 +50,7 @@ The same operands can therefore yield different answers. Even the input range ma
 
 ## Pinned lookup tables
 
-For a unary function such as the Atlas exponential, a [reference table](../../examples/designs/atlas/row-operations-and-result-tables.md) records one output word for each of the 65,536 BF16 inputs. `nums.py` names the digest of the raw words. `provenance/sources.json` identifies their source.
+For a unary function such as the Atlas exponential, a [reference table](../../examples/designs/atlas/provenance/tables/) records one output word for each of the 65,536 BF16 inputs. `nums.py` names the digest of the raw words. `provenance/sources.json` identifies their source.
 
 With `DESIGN` set to the design directory and `TABLES` to the directory of measured tables, Merlin verifies the digests before packaging the data.
 

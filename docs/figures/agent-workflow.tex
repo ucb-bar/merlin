@@ -2,9 +2,9 @@
 \begin{document}
 \begin{tikzpicture}[diagram,cell/.style={minimum width=4.28cm}]
 \fill[mist] (0,0) rectangle (15.5,-1.73);
-\node[input,cell] (input) at (2.5,-.86) {\textbf{Spec and experiment}\\\sub{Target facts, tools and budget}};
+\node[input,cell] (input) at (2.5,-.86) {\textbf{Design and study}\\\sub{RTL facts, tools and budget}};
 \node[tool,cell] (prep) at (7.75,-.86) {\textbf{Prepare the study}\\\sub{Derive test families}};
-\node[generated,cell] (repo) at (13,-.86) {\textbf{Fresh target repository}\\\sub{Dialect, scaffold, public tests}};
+\node[generated,cell] (repo) at (13,-.86) {\textbf{Fresh OOT repository}\\\sub{Dialect, scaffold, public tests}};
 \draw[arrow] (input) -- (prep);
 \draw[arrow] (prep) -- (repo);
 \fill[blush] (0,-2.34) rectangle (15.5,-5.63);

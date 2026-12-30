@@ -400,7 +400,8 @@ def test_the_shipped_declarations_are_well_formed():
             assert all(len(e["sha256"]) == 64 for e in o.binaries.values())
     names = [o.name for lv in [*gemmini.values(), *atlas.values(), *mx.values()] for o in lv.options]
     assert len(names) == len(set(names))  # an engine name picks one option across designs too
-    assert all((d / "sims" / "README.md").is_file() for d in (DESIGNS / n for n in ("gemmini", "atlas", "mx_gemmini")))
+    for name in ("gemmini", "atlas", "mx_gemmini"):
+        assert "## Simulators" in (DESIGNS / name / "README.md").read_text()
 
 
 def test_spike_loads_its_extension_by_path_with_the_declared_environment(tmp_path, monkeypatch):
