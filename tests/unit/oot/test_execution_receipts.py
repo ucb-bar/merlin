@@ -140,6 +140,23 @@ def test_only_intact_positive_proofs_for_identical_inputs_are_reused(tmp_path, m
 
     assert run().status == "pass" and run().evidence["reused"]
     assert attempts == ["proved"]
+    with monkeypatch.context() as env:
+        env.setattr("merlin.contracts.load_design", lambda spec: design)
+
+        def launch(*args, **kwargs):
+            import subprocess
+
+            raise subprocess.TimeoutExpired("verify", 1)
+
+        env.setattr(command_checks.phase_usage, "run", launch)
+        check = command_checks.program_result_apart
+        assert check(tmp_path, "proved", elf, 1).evidence["reused"]
+        assert check(tmp_path, "changed", elf, 1).status == "not_run"
+        elf.write_bytes(b"different")
+        assert check(tmp_path, "proved", elf, 1).status == "not_run"
+        elf.write_bytes(b"binary")
+        env.setenv("MERLIN_FINAL", "1")
+        assert check(tmp_path, "proved", elf, 1).status == "not_run"
     proof, = (tmp_path / "proofs").glob("*.json")
     other = command_checks._receipt(design, "wrong", elf, [])
     other.write_bytes(proof.read_bytes())
@@ -155,3 +172,33 @@ def test_only_intact_positive_proofs_for_identical_inputs_are_reused(tmp_path, m
             assert not run().evidence["reused"]
     monkeypatch.setattr(command_checks.proofs, "installed", lambda: None)
     assert not run().evidence["reused"]
+
+
+def test_build_receipt_is_single_flight_and_damage_requires_a_rebuild(tmp_path, monkeypatch):
+    from merlin.infra import build_receipts
+    from merlin.oot.repository.driver import _compile_env
+
+    monkeypatch.setenv(receipts.ENV, str(tmp_path / "receipts"))
+    calls = []
+
+    def run(_):
+        def build():
+            calls.append(1)
+            return b"object"
+
+        return build_receipts.reuse("object", ["compiler", "options", "source"], build)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(run, range(12)))
+    assert len(calls) == 1 and results.count((b"object", True)) == 11
+    path, = (tmp_path / "receipts/build/object").glob("*/*")
+    path.write_bytes(b"truncated")
+    assert run(0) == (b"object", False)
+    for flag in ("MERLIN_FINAL", "MERLIN_FROZEN_EVALUATION", measurement.FRESH_ENV):
+        with monkeypatch.context() as env:
+            env.setenv(flag, "1")
+            assert run(0) == (b"object", False)
+    for _ in range(2):
+        assert build_receipts.reuse("link", ["bad"], lambda: None) == (None, False)
+    with _compile_env(tmp_path, {}, {}) as environment:
+        assert receipts.ENV not in environment

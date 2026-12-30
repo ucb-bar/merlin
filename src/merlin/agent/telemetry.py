@@ -138,6 +138,11 @@ def phase_totals(root: Path) -> dict:
                     try:
                         row = json.loads(line)
                         phase = row["phase"]
+                        if phase == "reuse":
+                            if row["step"] in {"lower", "object", "link", "proof"} and type(row["hit"]) is bool:
+                                group = totals.setdefault("reuse", {}).setdefault(row["step"], {"hits": 0, "misses": 0})
+                                group["hits" if row["hit"] else "misses"] += 1
+                            continue
                         if phase == "slot":
                             wait, held = float(row["wait_s"]), float(row["held_s"]) * int(row["cpus"])
                             group = totals.setdefault(phase, dict(count=0, wait_s=0., max_wait_s=0., held_cpu_s=0.))

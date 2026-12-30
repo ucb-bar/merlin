@@ -326,7 +326,8 @@ def run_oot_session(repo, bundle, out, *, repeats=None, inputs=None, design=None
                     (compiled / "compile.json").write_text(json.dumps(record, indent=2) + "\n")
                 artifact = link_input(compiled, record, parameter_count=len(params), target_triple=host_profile.target_triple,
                                       object_flags=host_profile.object_flags,
-                                      compatible_triples=host_profile.compatible_triples)
+                                      compatible_triples=host_profile.compatible_triples,
+                                      default_startup=tools.native is None)
             phases.append(CompiledPhase(program.name, artifact, params, layouts, packs))
             compilation.append((source, sha256_text(text), schedule_sha256))
         host = any(p["executor"] == "host" for p in placements)

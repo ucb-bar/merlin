@@ -1,10 +1,13 @@
 """Resolve a checked OOT compile result for the bare-pointer C ABI."""
 
+import struct
 import tempfile
 from pathlib import Path
 from string import ascii_letters, digits
 
+from merlin.common.digest import sha256_file
 from merlin.common.paths import env
+from merlin.infra import build_receipts
 from merlin.infra.processes import ToolError, run
 from merlin.infra.toolchains import ToolNotFound, resolve
 
@@ -110,7 +113,7 @@ def _check_signature(llvm_ir: str, count: int | None, *, entry: str = "forward")
 
 def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: str | None = None,
                object_flags: tuple[str, ...] = (), compatible_triples: tuple[str, ...] = (),
-               destination: Path | None = None, abi: str = "merlin.c") -> Path:
+               destination: Path | None = None, abi: str = "merlin.c", default_startup: bool = True) -> Path:
     """Return an OOT link input or compile its declared final LLVM-dialect MLIR to an object.
 
     The compile record and stage chain must already have passed the OOT probe. Compilers
@@ -133,13 +136,15 @@ def link_input(out: Path, record: dict, *, parameter_count: int, target_triple: 
     # Stage in the runtime's directory, then publish the complete object atomically.
     destination = destination or out.parent / (out.name + ".merlin.o")
     return assemble_llvm(source, destination, parameter_count=parameter_count, target_triple=target_triple,
-                         object_flags=object_flags, compatible_triples=compatible_triples)
+                         object_flags=object_flags, compatible_triples=compatible_triples,
+                         default_startup=default_startup)
 
 
 def assemble_llvm(source: Path, destination: Path, *, parameter_count: int | None, entry: str | None = "forward",
                   target_triple: str | None = None, object_flags: tuple[str, ...] = (),
                   compatible_triples: tuple[str, ...] = (), timeout: float | None = None,
-                  optimize_host_ir: bool = False) -> Path:
+                  optimize_host_ir: bool = False, stack_entries: set[str] | None = None,
+                  default_startup: bool = True) -> Path:
     """Assemble LLVM-dialect MLIR after checking the entry and any declared buffer ABI."""
     with tempfile.TemporaryDirectory(prefix=".assemble-", dir=destination.parent) as work:
         ir, obj = Path(work) / "forward.ll", Path(work) / "forward.o"
@@ -151,6 +156,11 @@ def assemble_llvm(source: Path, destination: Path, *, parameter_count: int | Non
             prefix = 'target triple = "'
             triple = next((line[len(prefix):-1] for line in text.splitlines()
                            if line.startswith(prefix) and line.endswith('"')), None)
+            # Only Merlin's built-in startup has the fixed riscv-tests stack.
+            checked = ({entry} if entry is not None else set()) if stack_entries is None else stack_entries
+            frame_report = Path(work) / "frames.su"
+            check_stack = bool(default_startup and target_triple is None and checked)
+            reusable = build_receipts.enabled() and default_startup and target_triple is None and not object_flags
             if target_triple is None:
                 # Clang expands the bare-metal shorthand to arch-vendor-os-environment.
                 target_triple = "riscv64-unknown-elf"
@@ -167,8 +177,33 @@ def assemble_llvm(source: Path, destination: Path, *, parameter_count: int | Non
                 run([llvm_tool("opt"), f"-mtriple={target_triple}", "-passes=default<O2>", ir, "-o", optimized],
                     timeout=timeout, log=source.parent / "llvm-optimize.log")
                 ir = optimized
-            run([llvm_tool("llc"), "-O2", f"-mtriple={target_triple}", *object_flags,
-                 "-filetype=obj", ir, "-o", obj], timeout=timeout)
+            llc = llvm_tool("llc")
+            flags = ["-O2", f"-mtriple={target_triple}", *object_flags, "-filetype=obj"]
+
+            def emit():
+                report = [f"-stack-usage-file={frame_report}"] if check_stack else []
+                run([llc, *flags, *report, ir, "-o", obj], timeout=timeout)
+                if reusable and obj.stat().st_size <= build_receipts.MAX_BYTES:
+                    frames = frame_report.read_bytes() if check_stack else b""
+                    return struct.pack(">Q", len(frames)) + frames + obj.read_bytes()
+
+            # ABI and stack checks stay outside the cached emission. Inline
+            # assembly can read external files, so always reassemble it.
+            reusable = reusable and "asm" not in text
+            if reusable:
+                inputs = [build_receipts.tool(llc), flags, check_stack, sha256_file(ir)]
+                data, hit = build_receipts.reuse("object", inputs, emit)
+                if hit:
+                    end = 8 + struct.unpack_from(">Q", data)[0]
+                    if check_stack:
+                        frame_report.write_bytes(data[8:end])
+                    obj.write_bytes(data[end:])
+            else:
+                emit()
+            if check_stack:
+                from merlin.runtime.rv64_stack import check_frames
+
+                check_frames(frame_report, checked)
         except (ToolNotFound, ToolError) as error:
             raise ValueError(f"assembling OOT LLVM dialect: {error}") from error
         obj.replace(destination)

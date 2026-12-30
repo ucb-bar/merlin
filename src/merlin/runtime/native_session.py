@@ -17,13 +17,16 @@ import numpy as np
 from merlin.common import cpu_pool
 from merlin.common.digest import sha256_file
 from merlin.common.text import hexadecimal
-from merlin.oot.engines import MARKER
-from merlin.verification.numerical import read_npz, read_safetensors
+from merlin.compiler.normalize.weights import STORED
+from merlin.oot.engines import MARKER, STACK_OVERRUN_EXIT
+from merlin.runtime import rv64_stack
+from merlin.verification.numerical import FloatPolicy, read_npz, read_safetensors
 from merlin.verification.reference import storage_dtype
 
 from .abi import Param
 from .packing import WeightPack, bindings
 from .artifact import ARTIFACT_SUFFIXES
+from .output_checks import FLOAT_CTYPES, float_check, word_check, word_prepare
 from .toolchain import Tools, host_link_inputs
 
 if TYPE_CHECKING:
@@ -76,11 +79,14 @@ def rename_phase(obj, directory, entry, objcopy, *, env=None):
 
 def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[CompiledPhase], out: str | Path, *,
                           tools: Tools, repeats=None, inputs=None, input_sequences=None, storage_type=None,
-                          argument_layout="auto", link_inputs=None, host=False, rotate_feedback=False) -> LinkedSession:
+                          argument_layout="auto", link_inputs=None, host=False, rotate_feedback=False,
+                          goldens=None) -> LinkedSession:
     """Link already-compiled phases in bundle order, validating their declared tensor ABI.
 
     Phase objects or assembly must implement the supplied bare-pointer `forward`.
     The caller owns compilation and verification of those machine artifacts.
+    Supply independent final outputs in result order to check them on the
+    target after timing. Otherwise the caller must validate the UART readback.
     """
     from merlin.compiler.frontend import Bundle, open_bundle
 
@@ -119,7 +125,7 @@ def link_compiled_session(bundle: Bundle | str | Path, phases: Sequence[Compiled
                                 cycle_reader=profile.cycle_reader, storage_type=storage_type,
                                 packs={phase.name: phase.packs for phase in phases},
                                 argument_layout=argument_layout, input_sequences=input_sequences,
-                                rotate_feedback=rotate_feedback)
+                                rotate_feedback=rotate_feedback, goldens=goldens, stack_guard=tools.native is None)
         env = tools.child_env()
         linked, selected_digests = [], []
         for index, (obj, directory) in enumerate(zip(objects, phase_dirs, strict=True)):
@@ -235,8 +241,32 @@ def _assembly(binary, arguments, far):
     return "\n".join(assembly) + "\n"
 
 
+def _session_checks(program, goldens, stream, embedded, final_output):
+    """Poison the returned buffers before execution and compare them after completion."""
+    if not program.results or len(program.results) != len(goldens):
+        raise ValueError("expected one golden per final session result")
+    prepare, checks = [], ["  long bad = 0; int reported_exact_mismatch = 0;"]
+    for index, (result, expected) in enumerate(zip(program.results, goldens, strict=True)):
+        tensor = result.tensor
+        value = np.asarray(expected)
+        if value.shape != tensor.shape or value.dtype != np.dtype(storage_dtype(tensor.dtype)):
+            raise ValueError(f"session result {index}: expected {tensor.dtype}{tensor.shape}")
+        name = f"returned_{index}"
+        _embed_argument(stream, embedded, {}, name + "_expected", value, reusable=False)
+        prepare.append(f"  unsigned char *const {name} = {final_output(program.name, index)};")
+        prepare.append(word_prepare(name, value.nbytes))
+        if value.dtype in FLOAT_CTYPES:
+            checks.append(float_check(name, value, FloatPolicy()))
+        else:
+            checks.append(word_check(name, index, value.size, value.itemsize))
+    checks.append(f'  printf("{MARKER} cycles=%lu mismatches=%ld\\n", elapsed, bad);')
+    checks.append("  return bad != 0;")
+    return prepare, checks
+
+
 def write_harness(out, bundle, repeats, inputs, phases, *, packs=None, cycle_reader: Path | None = None, storage_type=None,
-                  argument_layout="near", input_sequences=None, rotate_feedback=False) -> SessionHarness:
+                  argument_layout="near", input_sequences=None, rotate_feedback=False, goldens=None,
+                  stack_guard=False) -> SessionHarness:
     """Emit one ELF entry for the session using the declared argument sources and live producer edges."""
     if set(repeats) - {p.name for p in bundle.programs} or any(
         type(count) is not int or count < 1 or count > 2**31 - 1 for count in repeats.values()
@@ -347,8 +377,10 @@ def write_harness(out, bundle, repeats, inputs, phases, *, packs=None, cycle_rea
                         if value.shape != param.shape:
                             raise ValueError(f"{p.name} argument {j}: invalid physical weight layout")
                     value = np.ascontiguousarray(value)
+                    # File-backed buffers, like parameters, are const in merlin.c.
+                    # Mutable state travels on the separate input and feedback edges.
                     first_value = _embed_argument(stream, embedded, weights, f"in_{i}_{j}", value,
-                                                  reusable=arg.kind in {"parameter", "constant"} and not param.output)
+                                                  reusable=arg.kind in STORED)
                 if next_source is not None and count > 1:
                     if j in layouts:
                         raise ValueError(f"{p.name} argument {j}: recurrent state cannot use a file layout adapter")
@@ -389,6 +421,9 @@ def write_harness(out, bundle, repeats, inputs, phases, *, packs=None, cycle_rea
             calls.extend(feedback)
             calls.append("  }")
             files.clear()
+        last = bundle.programs[-1]
+        if goldens is not None:
+            preparation, results = _session_checks(last, goldens, stream, embedded, final_output)
     if pending:
         raise ValueError(f"unknown or producer-bound session inputs: {list(pending)}")
     if sequences:
@@ -398,10 +433,6 @@ def write_harness(out, bundle, repeats, inputs, phases, *, packs=None, cycle_rea
                               (argument_layout == "auto" and image_bytes >= RV64_NEAR_IMAGE_BUDGET))
     extern = "extern const unsigned char *const {};" if far else "extern const unsigned char {}[];"
     declarations[:0] = [extern.format(symbol) for symbol, _, _ in embedded]
-    last = bundle.programs[-1]
-    results = []
-    for n, result in enumerate(last.results):
-        results.append(f"  emit({n}, {final_output(last.name, n)}, {_tensor_bytes(result.tensor)});")
     # Use fixed-size rows so a UART, emulator or remote console need not support unbounded lines.
     code = r"""
 #include <stddef.h>
@@ -414,7 +445,12 @@ static unsigned long cycle(void) {
   unsigned long v; __asm__ volatile("rdcycle %0" : "=r"(v) :: "memory"); return v;
 }
 """
-    code += r"""
+    if goldens is None:
+        preparation = []
+        results = [f"  emit({n}, {final_output(last.name, n)}, {_tensor_bytes(result.tensor)});"
+                   for n, result in enumerate(last.results)]
+        results.extend([f'  printf("{MARKER} cycles=%lu mismatches=0\\n", elapsed);', "  return 0;"])
+        code += r"""
 static void emit(unsigned index, unsigned char *data, size_t bytes) {
   static const char hex[] = "0123456789abcdef";
   for (size_t off = 0; off < bytes; off += 32) {
@@ -429,11 +465,16 @@ static void emit(unsigned index, unsigned char *data, size_t bytes) {
   }
 }
 """
+    if stack_guard:
+        code += rv64_stack.GUARD
+        preparation.insert(0, rv64_stack.INITIALIZE)
+        results.insert(0, rv64_stack.CHECK.format(overrun=STACK_OVERRUN_EXIT))
     code += "\n".join(declarations) + "\n__attribute__((noinline)) void forward(void) {\n"
     code += "\n".join(calls) + "\n}\n"
-    code += "\nint main(void) {\n  unsigned long start = cycle();\n  forward();\n"
-    code += "  unsigned long elapsed = cycle() - start;\n" + "\n".join(results)
-    code += f'\n  printf("{MARKER} cycles=%lu mismatches=0\\n", elapsed);\n  return 0;\n}}\n'
+    code += "\nint main(void) {\n" + "\n".join(preparation)
+    code += "\n  unsigned long start = cycle();\n  forward();\n"
+    code += '  __asm__ volatile("fence rw, rw" ::: "memory");\n'
+    code += "  unsigned long elapsed = cycle() - start;\n" + "\n".join(results) + "\n}\n"
     harness, arguments = out / "session.c", out / "arguments.S"
     harness.write_text(code)
     arguments.write_text(_assembly(binary, embedded, far))

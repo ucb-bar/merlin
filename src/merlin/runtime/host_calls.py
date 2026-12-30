@@ -203,7 +203,7 @@ def compile_host_graph(module, directory: Path, tools, *, timeout=300, contracti
     host = assemble_llvm(final, directory / "host.o", parameter_count=count + bool(scratch), entry=name,
                          target_triple=profile.target_triple, object_flags=profile.object_flags,
                          compatible_triples=profile.compatible_triples, timeout=timeout,
-                         optimize_host_ir=profile.optimize_host_ir)
+                         optimize_host_ir=profile.optimize_host_ir, default_startup=profile.target_triple is None and tools.native is None)
     if not scratch:
         return host, scratch
 
@@ -253,9 +253,12 @@ def finish_host_graph(directory: Path, record, tools, *, source_text: str, timeo
         if final.is_absolute() or not device_ir.is_relative_to(directory.resolve()):
             raise ValueError("the device LLVM IR must be inside the compile directory")
         profile = tools.profile or HostProfile()
+        entries = {op.callee.root_reference.data for op in ir.entry_function(module).walk()
+                   if isinstance(op, func.CallOp)}
         device = assemble_llvm(device_ir, work / "device.o", entry=None, parameter_count=None,
                                target_triple=profile.target_triple, object_flags=profile.object_flags,
-                               compatible_triples=profile.compatible_triples, timeout=timeout)
+                               compatible_triples=profile.compatible_triples, timeout=timeout,
+                               stack_entries=entries, default_startup=profile.target_triple is None and tools.native is None)
     from merlin.compiler.global_opt.host_contraction import HostContractions
 
     contractions = HostContractions()

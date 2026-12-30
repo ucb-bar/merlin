@@ -48,9 +48,10 @@ def confined(read=(), write=(), deny=(), environment=None) -> dict[str, str]:
     hidden inside a readable one and behind a link to it, and a writable path stays open inside a denied one.
     """
     # Codex's own: its sandbox helper, its program and the search tool it puts on a command's PATH.
-    program = shutil.which("codex")
+    settings = os.environ if environment is None else environment
+    program = shutil.which("codex", path=settings.get("PATH"))
     package = [Path(program).resolve().parent, Path(program).resolve().parents[1] / "codex-path"] if program else []
-    helper = [Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "tmp", *package]
+    helper = [Path(settings.get("CODEX_HOME") or Path.home() / ".codex") / "tmp", *package]
     hidden = {form for path in map(Path, deny) for form in (path.absolute(), path.resolve())}
     ways = (list(_followed(path.absolute())) for path in (*readable_roots(environment), *helper, *map(Path, read)) if path.exists())
     roots = {form for way in ways if not any(hidden.intersection((form, *form.parents)) for form in way) for form in way}
@@ -104,7 +105,10 @@ def _compile_env(repo, values, env, *, temporary_parent=None):
     environment = cpu_pool.child_env({**os.environ, **(env or {})})
     if temporary_parent is not None:  # confined: the launcher's temporary folder is not the candidate's to read
         environment["TMPDIR"] = str(temporary_parent)
-    for name in (phase_usage.LOG_ENV, "MERLIN_PROGRESS_TIER", "MERLIN_ROUND_DIR", "MERLIN_SNAPSHOT_DIGEST", "MERLIN_DEVELOPMENT_PROGRESS"):
+    from merlin.infra import build_receipts
+
+    for name in (phase_usage.LOG_ENV, build_receipts.ENV, "MERLIN_PROGRESS_TIER", "MERLIN_ROUND_DIR",
+                 "MERLIN_SNAPSHOT_DIGEST", "MERLIN_DEVELOPMENT_PROGRESS"):
         environment.pop(name, None)
     descriptor = repo / "compiler-provider.json"
     if descriptor.exists() or descriptor.is_symlink():
@@ -173,12 +177,18 @@ def run_command(
     """Run a manifest command (with ``env`` added to the environment); return "" on success, else why it failed."""
     values = {"python": sys.executable, "repo": str(repo), **values}
     try:
-        with (_own_folders(jail, values) as jail,
+        with (contextlib.ExitStack() as launch,
+              _own_folders(jail, values) as jail,
               _compile_env(repo, values, env, temporary_parent=jail and jail.writable[-1]) as environment,
               _context(argv, repo, values, environment, temporary_parent=jail and jail.writable[-1]) as supplied,
               _command_design_context(repo, supplied, environment, jail and jail.writable[-1]) as invocation):
             command = [a.format(**invocation) if "{" in a else a for a in argv]
             if jail is not None:
+                # Parallel Codex launches clean up PATH aliases in CODEX_HOME/tmp.
+                # Give each helper its own lifetime, outside candidate-writable scratch.
+                home = Path(launch.enter_context(tempfile.TemporaryDirectory(prefix="merlin-sandbox-")))
+                (home / "tmp").mkdir()
+                environment["CODEX_HOME"] = str(home)
                 # The jail already holds the resolved exclusions. Passing the
                 # launcher's path lists again leaks private filenames and can
                 # exhaust execve's per-string budget on large studies.
@@ -195,9 +205,14 @@ def run_command(
                 # unchanged, including quotes and whitespace, through "$@".
                 marker = "merlin-compiler-started\n"
                 wrapper = 'printf "%s" "$1" >&2; shift; exec "$@"'
-                command = [*jail.argv(handed, environment), "env", f"TMPDIR={environment['TMPDIR']}",
+                command = [*jail.argv(handed, environment), "env", "-u", "CODEX_HOME", f"TMPDIR={environment['TMPDIR']}",
                            "/bin/sh", "-c", wrapper, "merlin-compile", marker, *command]
-                environment = {**environment, "TMPDIR": tempfile.gettempdir()}
+                # Codex requires CODEX_HOME outside its own temporary root.
+                registry = Path(tempfile.gettempdir()) / f"merlin-launch-{os.getuid()}"
+                registry.mkdir(mode=0o700, exist_ok=True)
+                if registry.is_symlink() or registry.stat().st_uid != os.getuid() or registry.stat().st_mode & 0o077:
+                    raise SandboxLaunchError("compiler sandbox needs a private launcher directory")
+                environment = {**environment, "TMPDIR": str(registry)}
             with phase_usage.launch("compile", command, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   text=True, env=environment, start_new_session=True) as proc:
                 try:
