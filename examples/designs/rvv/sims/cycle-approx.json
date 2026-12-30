@@ -1,0 +1,32 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "rvv",
+  "fidelity": "cycle-approx",
+  "about": "Static throughput and resource pressure on a reference CPU.",
+  "options": [
+    {
+      "name": "llvm-mca",
+      "driver": null,
+      "about": "Repeated assembly regions on the SiFive X280 scheduling model. Supply vector width and grouping in the assembly. Excludes cache misses and branch prediction. No Saturn calibration.",
+      "sources": [
+        {
+          "name": "llvm-project",
+          "repo": "https://github.com/llvm/llvm-project.git",
+          "commit": "a47bddccec30255619bb8c37fa59700e661d4e66"
+        }
+      ],
+      "run": {
+        "profile": {
+          "interface": "llvm-mca",
+          "triple": "riscv64",
+          "cpu": "sifive-x280",
+          "features": "+v",
+          "instruments": {
+            "RISCV-SEW": ["E8", "E16", "E32", "E64"],
+            "RISCV-LMUL": ["M1", "M2", "M4", "M8", "MF2", "MF4", "MF8"]
+          }
+        }
+      }
+    }
+  ]
+}

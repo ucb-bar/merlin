@@ -1,0 +1,50 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "vortex",
+  "fidelity": "cycle-accurate",
+  "about": "Verilator runs the Vortex RV32 RTL with one core, four warps and four threads per warp.",
+  "options": [
+    {
+      "name": "rtlsim",
+      "driver": null,
+      "about": "The RTL core reports busy cycles through MCYCLE. The simulator measures elapsed launch cycles separately. The harness models external memory and uses DPI floating point.",
+      "sources": [
+        {
+          "name": "vortex",
+          "repo": "https://github.com/vortexgpgpu/vortex.git",
+          "commit": "8fe341a36ec1b58c81cd0f256fe91bde43282093"
+        },
+        {
+          "name": "verilator",
+          "repo": "https://github.com/vortexgpgpu/vortex-toolchain-prebuilt.git",
+          "commit": "71ef312d76af61cfa0ef7a00851b2393a48c40a7",
+          "note": "Verilator 5.050 from the v3.0.13 Linux x86-64 bundle."
+        },
+        {
+          "name": "softfloat",
+          "repo": "https://github.com/ucb-bar/berkeley-softfloat-3.git",
+          "commit": "b51ef8f3201669b2288104c28546fc72532a1ea4"
+        },
+        {
+          "name": "ramulator",
+          "repo": "https://github.com/CMU-SAFARI/ramulator2.git",
+          "commit": "e62c84a6f0e06566ba6e182d308434b4532068a5"
+        }
+      ],
+      "build": {
+        "configure": "--xlen=32",
+        "configuration": "VX_config.toml defaults",
+        "target": "sw/runtime/rtlsim",
+        "SIM_TOOL": "verilator",
+        "PERF": 1
+      },
+      "run": {
+        "profile": {
+          "interface": "jsonl",
+          "runner": "targets/vortex/run/run_rtlsim.py",
+          "model": "rtlsim-rv32"
+        }
+      }
+    }
+  ]
+}

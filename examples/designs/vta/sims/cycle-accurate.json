@@ -1,0 +1,43 @@
+{
+  "schema": "merlin.oot.sims",
+  "target": "vta",
+  "fidelity": "cycle-accurate",
+  "about": "Verilator runs VTA's Chisel TestDefaultPynqConfig with DPI memory.",
+  "options": [
+    {
+      "name": "tsim",
+      "driver": null,
+      "about": "The device register counts launch through finish. This checks the Chisel implementation. Merlin's Xilinx implementation has a different queue depth and reset behavior.",
+      "sources": [
+        {
+          "name": "tvm",
+          "repo": "https://github.com/apache/tvm.git",
+          "commit": "51bdaec6e35cddb8256f19a5cd2184b0bb7cb824"
+        },
+        {
+          "name": "tvm-vta",
+          "repo": "https://github.com/apache/tvm-vta.git",
+          "commit": "d4a15f627d5cc9762a82270d1be60a136e6af9c2",
+          "note": "Use the design revision at 3rdparty/vta-hw in place of TVM's gitlink 36a91576edf633479c78649e050f18dd2ddc8103."
+        }
+      ],
+      "build": {
+        "configuration": "3rdparty/vta-hw/config/vta_config.json",
+        "TARGET": "tsim",
+        "target": "vta_tsim + vta_hw",
+        "wheel": "tlcpack_nightly-0.15.dev118+g51bdaec6e-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+        "wheel_sha256": "ec43509e19df6b3319c5e2d4cedc6e5a66bc33d135cdb58a41910b663d624905",
+        "USE_VTA_TSIM": "ON",
+        "rtl": "vta.TestDefaultPynqConfig",
+        "verilator": "5.022"
+      },
+      "run": {
+        "profile": {
+          "interface": "jsonl",
+          "runner": "targets/vta/run/tsim",
+          "model": "tsim"
+        }
+      }
+    }
+  ]
+}
