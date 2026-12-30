@@ -20,6 +20,32 @@ def _float_shape(node):
     )
 
 
+def attention_products(graph):
+    """Follow the score operand of a last-axis softmax to its product, preserving any mask or scale."""
+    from m2m.quantize.attention import softmax_produced
+
+    products = {"aten.matmul.default", "aten.bmm.default"}
+    roles = {}
+    for node in graph.nodes:
+        if _op(node) not in products or not softmax_produced(node.args[0]):
+            continue
+        score = node.args[0]
+        while _op(score) not in ("aten.softmax.int", "aten._softmax.default"):
+            score = score.args[2 if _op(score) == "aten.where.ScalarSelf" else 0]
+        shape = _float_shape(score)
+        if len(shape) < 2 or score.args[1] not in (-1, len(shape) - 1):
+            continue
+        score = score.args[0]
+        while _op(score) in {
+            "aten.to.dtype", "aten._to_copy.default", "aten.mul.Tensor", "aten.div.Tensor",
+            "aten.add.Tensor", "aten.masked_fill.Scalar", "aten.where.ScalarOther", "aten.where.self",
+        }:
+            score = score.args[1 if _op(score).startswith("aten.where.") else 0]
+        if _op(score) in products and _float_shape(score) == shape == _float_shape(node.args[0]):
+            roles[score], roles[node] = "qk", "pv"
+    return roles
+
+
 def _single_reader(node):
     return next(iter(node.users)) if len(node.users) == 1 else None
 

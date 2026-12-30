@@ -48,6 +48,8 @@ Use `--recipe` to bind floating products to a single mapping and quantify the er
 
 Module tests that use a calibrated product keep the exported weights and draw calibration inputs with a separate seed. The report records that seed and the whole-output and local errors against the original FP32 module. These metrics describe quantization loss. Bound products still require exact agreement with the quantized program.
 
+For recipes declaring attention scales, the two products on either side of a last-axis softmax use live query, key and value scales per head. The probability exponent can be fixed or computed from the head. Inspect the `qk` and `pv` roles in `sources/<program>/annotations.json`. Softmax and masking retain their PyTorch semantics.
+
 For a complete module on a device-image target, use an evaluator-owned image checker, runner and RTL facts directory. The runner pins the panel at preparation time. This example uses an outlined compiler.
 
 ```sh

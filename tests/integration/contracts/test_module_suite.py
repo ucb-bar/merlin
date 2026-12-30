@@ -133,6 +133,10 @@ def test_module_uses_the_bound_quantizer_and_cached_interface(tmp_path, monkeypa
             assert recipe["design_sha256"] == design.sha256 and recipe["mapping"] == mapping
         sites = json.loads((folder / names[0] / "sources" / names[0] / "annotations.json").read_text())
         assert [site["status"] for site in sites] == ["replaced", "replaced"]
+        if variant == "tile_dynamic":
+            attention = folder / "scaled_dot_product_attention/sources/scaled_dot_product_attention"
+            sites = json.loads((attention / "annotations.json").read_text())
+            assert [s["role"] for s in sites] == ["qk", "pv"]
         monkeypatch.setattr(panel, "_build", lambda *_: pytest.fail("recompiled the same placed module"))
 
 

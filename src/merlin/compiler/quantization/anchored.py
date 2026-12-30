@@ -16,17 +16,28 @@ def recipe(design, mapping):
 
 def scaling(design, mapping, *, recipe="tensor"):
     """Bind source groups to the output rows and columns of the selected mapping."""
-    options = design.reduction_policy(mapping)["scale"].get("recipes", {})
+    scale = design.reduction_policy(mapping)["scale"]
+    options = scale.get("recipes", {})
     if recipe == "tensor":
         spec = {"activation": "static", "weight": "tensor", "activation_rule": "reference", "weight_rule": "reference"}
     elif isinstance(recipe, str) and recipe in options:
         spec = options[recipe]
     else:
         raise ValueError(f"{mapping} does not declare scale recipe {recipe!r}")
-    if (not isinstance(spec, dict) or set(spec) != {"activation", "weight", "activation_rule", "weight_rule"}
+    rules = ("reference", "never_clip")
+    required = {"activation", "weight", "activation_rule", "weight_rule"}
+    if (not isinstance(spec, dict) or set(spec) - {"attention"} != required
             or spec["activation"] not in ("static", "block") or spec["weight"] not in ("tensor", "panel")
-            or any(spec[key] not in ("reference", "never_clip") for key in ("activation_rule", "weight_rule"))):
+            or any(spec[key] not in rules for key in ("activation_rule", "weight_rule"))):
         raise ValueError("unsupported source scale grouping or exponent rule")
+    if "attention" in spec:
+        head = spec["attention"]
+        if not isinstance(head, dict) or set(head) != {"qkv", "probability"} or head["qkv"] not in rules:
+            raise ValueError("expected a per-head scale rule for both attention products")
+        lo, hi = scale["exponent"]
+        p = head["probability"]
+        if p not in rules and not (type(p) is int and lo <= p <= hi):
+            raise ValueError("invalid probability scale rule or exponent")
     m, n, _ = virtual_tile_signatures(design)[mapping].mnk
     return {**spec, "recipe": recipe, "activation_rows": m if spec["activation"] == "block" else None,
             "weight_rows": n if spec["weight"] == "panel" else None}
@@ -66,7 +77,7 @@ def _encode(value, exponent, padding):
 class CalibratedMatmul(torch.nn.Module):
     """Calibrate over full K. Round every K window and restore once per output tile."""
 
-    def __init__(self, design, mapping, lhs, rhs, *, variant="tensor"):
+    def __init__(self, design, mapping, lhs, rhs, *, variant="tensor", role=None):
         super().__init__()
         from merlin.testgen.workload.tile_references import register_tile
 
@@ -87,6 +98,15 @@ class CalibratedMatmul(torch.nn.Module):
         self.rows, self.depth, self.columns = a.shape[0], a.shape[1], b.shape[1]
         self.scale, self.maximum = scale, encoding["finite_max"]
         self.offset = math.floor(math.log2(self.maximum))
+        self.identity = register_tile(body, {"kind": "anchored_fp8_bf16", "unit": design.name,
+                                             "output_shape": [self.m, self.n]})
+        if role is not None and (role not in ("qk", "pv") or "attention" not in groups):
+            raise ValueError("expected a declared attention scale for this product")
+        self.head = None
+        if role:
+            rules = groups["attention"]
+            self.head = rules["probability" if role == "pv" else "qkv"], rules["qkv"]
+            return
         self.never_clip = groups["activation_rule"] == "never_clip"
         self.activation = None if groups["activation_rows"] else _exponent(a, self.maximum, never_clip=self.never_clip)
         panels = b.T.split(self.n) if groups["weight_rows"] else (b,)
@@ -98,15 +118,13 @@ class CalibratedMatmul(torch.nn.Module):
                 or self.activation is not None and (not lo <= self.activation <= hi
                     or any(not lower <= self.activation + w <= upper for w in self.weights))):
             raise ValueError("calibrated exponent outside the declared domain")
-        self.identity = register_tile(body, {"kind": "anchored_fp8_bf16", "unit": design.name,
-                                             "output_shape": [self.m, self.n]})
 
-    def _live_exponent(self, block):
+    def _live_exponent(self, block, never_clip):
         """The peak and the no-clipping correction stay in the exported graph."""
         peak = block.bfloat16().float().abs().amax(dim=1, keepdim=True).amax(dim=0, keepdim=True)
         exponent = torch.floor(torch.log2(torch.where(peak == 0, 1., peak))) - self.offset
         exponent = torch.where(peak == 0, 0., exponent)
-        if self.never_clip:
+        if never_clip:
             exponent = torch.where(peak > self.maximum * torch.exp2(exponent), exponent + 1., exponent)
         lo, hi = self.scale["exponent"]
         torch._assert_async(((lo <= exponent) & (exponent <= hi)).all(), "invalid live exponent")
@@ -126,10 +144,17 @@ class CalibratedMatmul(torch.nn.Module):
                 return [(row, shifts[0]) for row in packed.split(rows)]
             result = []
             for index, block in enumerate(value.split(rows)):
-                shift = shifts[index] if shifts else self._live_exponent(block)
+                shift = shifts[index] if shifts else self._live_exponent(block, self.never_clip)
                 result.append((_encode(block, shift, tail), shift))
             return result
 
+        if self.head:
+            # Both operands are live. Every tile within a head uses the same scale over all K.
+            a, rule = self.head
+            if isinstance(a, str):
+                a = self._live_exponent(lhs, a == "never_clip")
+            b = self._live_exponent(rhs, rule == "never_clip")
+            return panels(lhs, self.m, (a,)), panels(rhs.T, self.n, (b,))
         left = panels(lhs, self.m, () if self.activation is None else (self.activation,))
         return left, panels(rhs.T, self.n, self.weights)
 

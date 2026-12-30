@@ -81,8 +81,10 @@ class AtlasMath:
         # These are source quantizers. Every K continuation sees the same two scales.
         panel = {"weight": "panel", "weight_rule": "never_clip"}
         policy["scale"]["recipes"] = {
-            "tile_static": {**panel, "activation": "static", "activation_rule": "reference"},
-            "tile_dynamic": {**panel, "activation": "block", "activation_rule": "never_clip"},
+            "tile_static": {**panel, "activation": "static", "activation_rule": "reference",
+                            "attention": {"qkv": "reference", "probability": -8}},
+            "tile_dynamic": {**panel, "activation": "block", "activation_rule": "never_clip",
+                             "attention": {"qkv": "never_clip", "probability": "never_clip"}},
         }
         return policy
 
