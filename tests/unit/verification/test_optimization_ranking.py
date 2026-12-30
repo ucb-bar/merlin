@@ -14,7 +14,15 @@ def test_pass_omissions_require_unique_names(tmp_path):
     write_pretty_json(repo / pipeline, {"passes": [{"name": "x"}, {"name": "y"}]})
     with pytest.raises(ValueError, match="exactly one"):
         variants(repo, tmp_path / "bad", {"variant": "missing"})
-    variants(repo, tmp_path / "ok", {"one": "x", "two": "y"})
+    package = (repo / pipeline).parent / "passes" / "independent"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("def run(text): return text\n")
+    registration = package / "pass.json"
+    write_pretty_json(registration, {"name": "z", "after": "isa", "order": 10})
+    variants(repo, tmp_path / "ok", {"one": "x", "two": "y", "three": "z"})
+    assert not (tmp_path / "ok/three" / registration.relative_to(repo)).exists()
+    assert (tmp_path / "ok/three" / pipeline).read_bytes() == (repo / pipeline).read_bytes()
+    assert (tmp_path / "ok/full" / registration.relative_to(repo)).read_bytes() == registration.read_bytes()
     for arm, names in [("one", ["y"]), ("two", ["x"]), ("full", ["x", "y"])]:
         actual = json.loads((tmp_path / "ok" / arm / pipeline).read_text())
         assert [p["name"] for p in actual["passes"]] == names

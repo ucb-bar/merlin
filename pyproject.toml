@@ -75,6 +75,7 @@ testpaths = ["tests"]
 
 [tool.setuptools.package-data]
 "merlin.runtime" = ["memref_copy.c", "rv64_libc.c", "rv64_session.ld"]
+"merlin.oot.grading" = ["sequence.S"]
 "merlin.compiler.discovery" = ["proofs/*.lean", "proofs/*.smt2"]
 # Lean proofs that sit beside the Python they are about, and the files `python -m merlin.verification.proofs` builds from.
 "merlin.compiler.schedule.commands" = ["*.lean"]

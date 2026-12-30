@@ -788,3 +788,28 @@ def test_a_repository_asks_for_joins_in_place(tmp_path):
     path.write_text('{"join_in_place": 1}')
     with pytest.raises(ValueError, match="invalid host profile options"):
         HostProfile.load(tmp_path)
+
+
+def test_rv64_frame_bound_uses_compiled_entries_and_builtin_startup(tmp_path):
+    from merlin.runtime.artifact import assemble_llvm
+
+    _tools("mlir-translate", "llc")
+    source = tmp_path / "device.mlir"
+    source.write_text("""module {
+      llvm.func @consume(!llvm.ptr)
+      llvm.func @small() { llvm.return }
+      llvm.func @large() {
+        %n = llvm.mlir.constant(1 : i64) : i64
+        %a = llvm.alloca %n x !llvm.array<150000 x i8> : (i64) -> !llvm.ptr
+        llvm.call @consume(%a) : (!llvm.ptr) -> ()
+        llvm.return
+      }
+    }""")
+    obj = tmp_path / "device.o"
+    with pytest.raises(ValueError, match="large: compiled stack frame.*131072"):
+        assemble_llvm(source, obj, parameter_count=None, entry=None, stack_entries={"large"})
+    assert not obj.exists()
+    assemble_llvm(source, obj, parameter_count=None, entry=None, stack_entries={"small"})
+    expected = obj.read_bytes()
+    assemble_llvm(source, obj, parameter_count=None, entry=None, stack_entries={"large"}, default_startup=False)
+    assert obj.read_bytes() == expected

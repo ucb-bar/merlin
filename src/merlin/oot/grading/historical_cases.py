@@ -31,7 +31,8 @@ def timed_reference(path, catalog, engine):
     cases = record["cases"]
     if cases.keys() != roster.keys():
         raise ValueError("historical reference must account for the entire frozen case roster")
-    if any(row.get("family") != roster[name] or not measurement.genuine_cycles(row.get("cycles"))
+    if any(row.get("passed") is not True or row.get("family") != roster[name]
+           or not measurement.genuine_cycles(row.get("cycles"))
            or not is_sha256(row.get("elf_sha256")) for name, row in cases.items()):
         raise ValueError("historical reference contains an invalid case measurement")
     return record

@@ -6,6 +6,66 @@ from math import prod
 AXES = ("m", "k", "n")
 
 
+def linear_probes(captures, cohorts, tile, capacity):
+    """Exercise captured linear weight aspect ratios with fresh integer inputs.
+
+    A floating-point capture supplies dimensions only. This does not qualify a
+    quantization recipe or claim that the application can execute on device.
+    """
+    cohort = cohorts.get("linear", {})
+    visible = {tuple(row["mkn"]) for row in cohort.get("development", ())}
+    reserved = {tuple(row["mkn"]) for row in cohort.get("holdout_candidates", ())}
+    choices = {}
+    for capture in captures:
+        for phase in capture["phases"]:
+            for row in phase["operand_obligations"]:
+                for product in row["products"]:
+                    shape = tuple(product["mkn"])
+                    if product["kind"] != "linear" or shape not in visible:
+                        continue
+                    m, k, n = shape
+                    if k * n <= capacity or min(shape) <= 0:
+                        continue
+                    aspect = "expand" if n > k else "contract" if k > n else "square"
+                    # Preserve the high-traffic single-row regime independently.
+                    key = "decode" if m == 1 else aspect
+                    sites = phase["aten_signatures"][row["signature"]]["sites"]
+                    work = len(sites) * phase["invocations"] * k * n
+                    choices.setdefault(key, []).append((work, shape))
+    for key, rows in sorted(choices.items()):
+        for _, anchor in sorted(rows, reverse=True):
+            _, k, n = anchor
+            heights = (1,) if key == "decode" else (tile[0] - 1, tile[0], tile[0] + 1)
+            probes = [(h, k, n) for h in heights if h > 0]
+            if not reserved.intersection(probes):
+                yield key, anchor, probes
+                break
+
+
+def narrow_products(anchors, tile, capacity):
+    """Cross the row-tile boundary while streaming a captured RHS larger than local storage.
+
+    For byte operands, a row tile of A and one column tile of B must fit
+    together. Keep one real K,N pair per output-column tail regime, preferring
+    recurring shapes and then the smallest complete sweep. Do not invent
+    application frequency for the perturbed rows.
+    """
+    tm, tk, tn = tile
+    choices = {}
+    for anchor, count in anchors.items():
+        _, k, n = anchor
+        pk = (k + tk - 1) // tk * tk
+        if k * n <= capacity or pk * (tm + tn) > capacity:
+            continue
+        regime = "tail" if n % tn else "aligned"
+        rank = (-count, k * n, anchor)
+        if regime not in choices or rank < choices[regime]:
+            choices[regime] = rank
+    for regime, (_, _, anchor) in sorted(choices.items()):
+        _, k, n = anchor
+        yield regime, anchor, [(m, k, n) for m in (tm - 1, tm, tm + 1) if m > 0]
+
+
 def stripe_probes(tile, capacity, width):
     """Probe repeated activation loads when the RHS spills past one local stripe.
 

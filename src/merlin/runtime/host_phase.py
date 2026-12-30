@@ -197,7 +197,7 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
     artifact = assemble_llvm(llvm, destination, parameter_count=count, entry=entry,
                              target_triple=profile.target_triple, object_flags=profile.object_flags,
                              compatible_triples=profile.compatible_triples, timeout=timeout,
-                             optimize_host_ir=profile.optimize_host_ir)
+                             optimize_host_ir=profile.optimize_host_ir, default_startup=profile.toolchain is None)
     record = {"schema": "merlin.runtime.host-phase.v1", "abi": abi if count is not None else "target.c",
               "entry": entry,
               "pipeline": pipeline, "stages": [{"level": "llvm", "ir": llvm.name}]}

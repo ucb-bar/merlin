@@ -52,3 +52,28 @@ def test_checked_aten_witness_must_be_packaged(tmp_path):
     write_pretty_json(support, {"cases": [{"overload": "aten.mm.default", "form": "mm", "status": "checked"}]})
     with raises(ValueError, contains="missing checked ATen case"):
         _aten({}, {}, [], index, support)
+
+
+def test_declared_quantization_refusal_cannot_shrink_the_gate(tmp_path):
+    from merlin.testgen.workload.functional_gate import _quantization, require_complete
+
+    path = tmp_path / "quantization.json"
+    refused = {"status": "refused", "recipe_sha256": "a", "parameters": {"observer": "range"}}
+    write_pretty_json(path, {"mappings": {"dot": {"arms": [refused]}, "other": {"arms": [], "status": "missing"}}})
+    cases, required, excluded = {}, {}, []
+    _quantization(cases, required, excluded, path)
+    assert not cases and len(required) == 2
+    assert all(row["placement"] == "uncovered" for row in required.values())
+    assert excluded[0]["recipe_sha256"] == refused["recipe_sha256"]
+    accepted = {"schema": "merlin.functional_gate.v1", "uncovered": [], "selected": ["a"],
+                "full_cases": {"a": {"covers": ["round"]}}, "obligations": {"round": {}},
+                "replay": {"ok": True, "cases": [{"case": "a", "ok": True}]}}
+    require_complete(accepted | {"excluded_evidence": [{"family": "aten", "status": "opaque"}]})
+    with raises(ValueError, contains="omits requested quantization"):
+        require_complete(accepted | {"excluded_evidence": excluded})
+    with raises(ValueError, contains="obligations"):
+        require_complete(accepted | {"obligations": {"round": {}, "saturate": {}}})
+    with raises(ValueError, contains="every selected"):
+        require_complete(accepted | {"replay": {"ok": True, "cases": [{"case": "a", "ok": False}]}})
+    with raises(ValueError, contains="selection"):
+        require_complete(accepted | {"selected": ["a", "a"]})

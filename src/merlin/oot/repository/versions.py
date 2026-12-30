@@ -109,6 +109,8 @@ def combine(git_dir: Path, base: str, incumbent: str, candidate: str) -> tuple[s
 
 
 def _merge_file(git_dir: Path, directory: Path, index: Path, path: str, entries: dict) -> bool:
+    from merlin.oot.repository.hooks import KNOBS
+
     modes = {mode for mode, _ in entries.values()}
     if path == "NOTES.md" and {"2", "3"} <= entries.keys() and modes == {"100644"}:
         # Keep both authors' records even for add/add. Never apply union merging to executable files.
@@ -131,14 +133,25 @@ def _merge_file(git_dir: Path, directory: Path, index: Path, path: str, entries:
             subprocess.run(["git", *_SAFE, f"--git-dir={git_dir}", "cat-file", "blob", blob],
                            stdout=data, check=True)
         files.append(file)
-    # merge-file's nonzero status indicates overlapping changes. No repository configuration or merge driver runs.
-    merged = subprocess.run(["git", "merge-file", "-p", *files], capture_output=True, cwd=directory, check=False)
     result = directory / "merged"
-    if not merged.returncode:
-        result.write_bytes(merged.stdout)
-    elif path == "pyproject.toml" and modes == {"100644"}:
-        from merlin.oot.repository.package_merge import merge
-
+    # Separate lines can still change the domain and value of the same parameter.
+    # Other files get Git's built-in text merge, without any author-defined driver.
+    structured = path == KNOBS
+    if not structured:
+        merged = subprocess.run(["git", "merge-file", "-p", *files], capture_output=True, cwd=directory, check=False)
+        if not merged.returncode:
+            result.write_bytes(merged.stdout)
+        else:
+            structured = True
+    if structured:
+        if modes != {"100644"}:
+            return False
+        if path == KNOBS:
+            from merlin.oot.repository.knob_merge import merge
+        elif path == "pyproject.toml":
+            from merlin.oot.repository.package_merge import merge
+        else:
+            return False
         try:
             text = merge(*(file.read_text() for file in (files[1], files[0], files[2])))
         except UnicodeDecodeError:
@@ -146,8 +159,6 @@ def _merge_file(git_dir: Path, directory: Path, index: Path, path: str, entries:
         if text is None:
             return False
         result.write_text(text)
-    else:
-        return False
     blob = git(git_dir, "hash-object", "-w", "--no-filters", str(result))
     git(git_dir, "update-index", "--add", "--cacheinfo", next(iter(modes)), blob, path, index=index)
     return True

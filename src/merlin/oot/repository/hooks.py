@@ -183,12 +183,24 @@ def _pipeline(hooks: Hooks) -> None:
     allowed = {"name", "module", "summary", "derived_from"} if xdsl else {"name", "summary"}
     staged = hooks.manifest.staged_pipeline
     stages = {dialect.level for dialect in hooks.manifest.dialects}
+    # The generated xDSL driver also records the final LLVM dialect before assembly.
+    if xdsl and not hooks.manifest.extends and hooks.manifest.chain[-1] == "llvm":
+        stages.add("llvm")
     if staged:
         allowed.add("after")
         if xdsl:
             allowed |= {"transform", "library"}
     passes = []
-    for i, entry in enumerate(raw.get("passes", [])):
+    rows = raw.get("passes", [])
+    if staged and xdsl:
+        from merlin.oot.repository.pass_registry import entries
+
+        try:
+            rows = entries(path, rows)
+        except (OSError, ValueError) as exc:
+            hooks.problems.append(("pipeline", str(exc)))
+            return
+    for i, entry in enumerate(rows):
         where = f"{hooks.manifest.pipeline} passes[{i}]"
         required = {"name"}
         if staged:
@@ -317,6 +329,13 @@ def without_pass(repo: Path, name: str) -> None:
     """Remove the declared pass ``name`` from the repository at ``repo``: a target pass or a global transform."""
     manifest = load_manifest(repo)
     declared = []
+    if manifest.staged_pipeline and manifest.flavor == "xdsl":
+        from merlin.oot.repository.pass_registry import registrations
+
+        for path, entry in registrations(repo / manifest.pipeline):
+            if entry["name"] == name:
+                path.unlink()
+                return
     for relative, rows, key in ((manifest.pipeline, "passes", "name"), (GLOBAL_PIPELINE, "passes", "pass"),
                                 (PLAN, "transforms", "pass")):
         path = repo / relative
@@ -500,47 +519,59 @@ def _knobs(hooks: Hooks) -> None:
         if not path.is_file():
             hooks.problems.append(("knobs", f"{KNOBS} is missing: declare the knobs (an empty list is fine)"))
         return
-    if not isinstance(raw, dict) or raw.get("schema") != KNOBS_SCHEMA or set(raw) - {"schema", "knobs", "values"}:
-        hooks.problems.append(("knobs", f"{KNOBS} is {{schema: {KNOBS_SCHEMA}, knobs, values}}"))
-        return
+    hooks.knobs, hooks.values = parse_knobs(raw, hooks.problems)
+
+
+def parse_knobs(raw, problems):
+    """Validate one registry before using its declarations or merging independent edits."""
+    if (not isinstance(raw, dict) or raw.get("schema") != KNOBS_SCHEMA
+            or not isinstance(raw.get("knobs"), list) or set(raw) - {"schema", "knobs", "values"}):
+        problems.append(("knobs", f"{KNOBS} is {{schema: {KNOBS_SCHEMA}, knobs, values}}"))
+        return (), {}
     knobs = []
     for i, entry in enumerate(raw.get("knobs", [])):
         where = f"{KNOBS} knobs[{i}]"
         allowed = {"name", "type", "default", "facts", "values", "min", "max", "summary"}
         needed = {"name", "type", "default", "facts"}
         if not isinstance(entry, dict) or set(entry) - allowed or not needed <= set(entry):
-            hooks.problems.append(("knobs", f"{where}: a knob is "
+            problems.append(("knobs", f"{where}: a knob is "
                                             "{name, type, default, facts[, values, min, max, summary]}"))
             continue
-        if not _name(str(entry["name"])) or entry["type"] not in KNOB_TYPES:
-            hooks.problems.append(("knobs", f"{where}: name is lower_snake_case and type one of {sorted(KNOB_TYPES)}"))
+        if (not isinstance(entry["name"], str) or not _name(entry["name"])
+                or not isinstance(entry["type"], str) or entry["type"] not in KNOB_TYPES):
+            problems.append(("knobs", f"{where}: name is lower_snake_case and type one of {sorted(KNOB_TYPES)}"))
+            continue
+        if not isinstance(entry.get("values", []), list) or any(
+            key in entry and type(entry[key]) not in (int, float) for key in ("min", "max")
+        ):
+            problems.append(("knobs", f"{where}: expected a list of values and numeric bounds"))
             continue
         facts = entry["facts"]
         if not isinstance(facts, list) or not facts or not all(isinstance(f, str) and f.strip() for f in facts):
-            hooks.problems.append(("knobs", (f"{where} ({entry['name']}): facts must name what the value rests "
+            problems.append(("knobs", (f"{where} ({entry['name']}): facts must name what the value rests "
                                              "on (design fields, RTL facts, measurements)")))
             continue
         knob = Knob(entry["name"], entry["type"], entry["default"], tuple(facts), tuple(entry.get("values", ())),
                     entry.get("min"), entry.get("max"), str(entry.get("summary", "")))
         if not knob.admits(knob.default):
-            hooks.problems.append(("knobs", f"{where} ({knob.name}): the default {knob.default!r} is outside "
+            problems.append(("knobs", f"{where} ({knob.name}): the default {knob.default!r} is outside "
                                             "its domain"))
             continue
         knobs.append(knob)
     names = [k.name for k in knobs]
     if len(set(names)) != len(names):
-        hooks.problems.append(("knobs", f"{KNOBS}: knob names must be unique"))
+        problems.append(("knobs", f"{KNOBS}: knob names must be unique"))
     values = raw.get("values", {})
     if not isinstance(values, dict):
-        hooks.problems.append(("knobs", f"{KNOBS}: values maps a knob name to its selected value"))
+        problems.append(("knobs", f"{KNOBS}: values maps a knob name to its selected value"))
         values = {}
     declared = {k.name: k for k in knobs}
     for name, value in values.items():
         if name not in declared:
-            hooks.problems.append(("knobs", f"{KNOBS}: a value for {name!r}, which is not declared"))
+            problems.append(("knobs", f"{KNOBS}: a value for {name!r}, which is not declared"))
         elif not declared[name].admits(value):
-            hooks.problems.append(("knobs", f"{KNOBS}: {name}={value!r} is outside its domain"))
-    hooks.knobs, hooks.values = tuple(knobs), {k: v for k, v in values.items() if k in declared}
+            problems.append(("knobs", f"{KNOBS}: {name}={value!r} is outside its domain"))
+    return tuple(knobs), {k: v for k, v in values.items() if k in declared}
 
 
 # ---- library families --------------------------------------------------------------------------------

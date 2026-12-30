@@ -10,11 +10,41 @@ import math
 from collections import Counter
 from pathlib import Path
 
-from merlin.compiler.semantic.work import static_contractions
+from merlin.compiler.semantic.work import selected_readouts, static_contractions
 
 
 def _count(value):
     return type(value) is int and value >= 0
+
+
+def _movement(counters):
+    """Command classes and requested payloads measured in the same window.
+
+    A zero fill may count as a load but reads no host bytes. The exact
+    distribution and repeated addresses require checked command replay.
+    """
+    out = {}
+    for short, key in (("loads", "class.load"), ("fences", "fences"),
+                       ("zero_rows", "posted.zero_row_requests"),
+                       ("read_admission_wait_cycles", "posted.mshr_admission.device_read.wait_cycles"),
+                       ("fence_wait_cycles", "posted.modeled_target_fence_wait_cycles")):
+        value = counters.get("target." + key)
+        if _count(value):
+            out[short] = value
+    stores = [v for k, v in counters.items()
+              if k.startswith(("target.class.store", "target.class.pool_store"))]
+    if stores and all(map(_count, stores)):
+        out["stores"] = sum(stores)
+    for direction, command in (("read", "load"), ("write", "store")):
+        count = out.get(command + "s")
+        size = counters.get(f"target.requested_{direction}_bytes")
+        if count and _count(size):
+            out[f"bytes_per_{command}"] = size / count
+    requested = counters.get("target.requested_read_bytes")
+    transferred = counters.get("device.requested_read_bytes")
+    if _count(requested) and requested and _count(transferred):
+        out["device_read_per_requested_byte"] = transferred / requested
+    return out
 
 
 def _ratio(value, total):
@@ -266,6 +296,7 @@ def _placement(directory):
         **({"host_gaps": data["host_gaps"]} if data.get("host_gaps") else {}),
         **({"fusion": data["fusion"]} if data.get("fusion") else {}),
         "static_integer_macs": static_contractions(data["sites"]),
+        "selected_readouts": selected_readouts(data["sites"]),
         "dispatches": data["dispatches"],
         "device_site_fraction": _ratio(
             sum(sites.values()) - sites["host"], sum(sites.values())
@@ -353,7 +384,8 @@ def analyze(report, *, model_path=None, directory=None):
     if _count(useful):
         result.update(useful_macs=useful, macs_per_cycle=useful / cycles)
         if _count(padded) and padded >= useful:
-            result.update(padded_macs=padded, shape_efficiency=_ratio(useful, padded))
+            result.update(padded_macs=padded, shape_efficiency=_ratio(useful, padded),
+                          unused_mac_slots=padded - useful)
         boundaries = {
             k: sum(d.values())
             for k, d in traffic.items()
@@ -364,6 +396,12 @@ def analyze(report, *, model_path=None, directory=None):
         result["intensity_macs_per_byte"] = {
             k: _ratio(useful, b) for k, b in boundaries.items()
         }
+    from .issue import device_sites, issue_cost, output_cost
+
+    if issue := issue_cost(window["instructions"], counters, useful):
+        result["issue"] = issue
+    if movement := _movement(counters):
+        result["movement"] = movement
     result["traffic_bytes"] = traffic
     result["wait_cycles"] = {
         k: v for k, v in counters.items() if k.endswith("wait_cycles") and _count(v)
@@ -387,6 +425,14 @@ def analyze(report, *, model_path=None, directory=None):
         if directory:
             from xdsl.utils.exceptions import ParseError
 
+            root = directory.resolve() / "compile"
+            for key, read in (("output_cost", lambda: output_cost(root, window["instructions"], traffic)),
+                              ("static_device", lambda: device_sites(root))):
+                try:
+                    if diagnostics := read():
+                        result[key] = diagnostics
+                except (ParseError, OSError, KeyError, ValueError, TypeError, AttributeError, IndexError):
+                    result["missing"].append(key)
             try:
                 inventory = _host_inventory(directory)
                 if inventory is not None:

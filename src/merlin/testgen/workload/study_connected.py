@@ -105,33 +105,9 @@ def dense_softmax_witness(length, bounds):
 def capture_blocks(design, report, mapping, tile, bounds, capture, development):
     import torch
 
+    from merlin.testgen.workload.fixtures import GroupedSignedAttention, SignedAttention
+
     dot = torch.ops.aten._int_mm.default
-
-    class Attention(torch.nn.Module):
-        def __init__(self, scale):
-            super().__init__()
-            self.scale = scale
-
-        def forward(self, query, key, value):
-            scores = dot(query, key.transpose(-1, -2)).float() * self.scale
-            return torch.softmax(scores, -1) @ value.float()
-
-    class GroupedAttention(torch.nn.Module):
-        """Independent queries per KV head. Expose the shared transpose in FX."""
-
-        def __init__(self, scale, groups, fanout):
-            super().__init__()
-            self.scale, self.groups, self.fanout = scale, groups, fanout
-
-        def forward(self, *args):
-            keys = tuple(key.transpose(-1, -2) for key in args[:self.groups])
-            values = args[self.groups:2 * self.groups]
-            queries = args[2 * self.groups:]
-            scores = tuple(dot(query, keys[i // self.fanout]) for i, query in enumerate(queries))
-            return tuple(
-                torch.softmax(score.float() * self.scale, -1) @ values[i // self.fanout].float()
-                for i, score in enumerate(scores)
-            )
 
     class Connected(torch.nn.Module):
         def __init__(self, shift, observe):
@@ -160,20 +136,23 @@ def capture_blocks(design, report, mapping, tile, bounds, capture, development):
             else rows + int(development)
         )
         suffix = f"{mapping}_{m}x{k}x{s}x{n}_{source['source_sha256'][:10]}"
-        def attention(name, model, shapes, keys, metadata):
+        def attention(name, layer, shapes, keys, metadata, **settings):
             # Full-range integer dots can underflow almost every softmax entry.
             # Repeating each head's key rows gives equal logits for every query.
             # Keep queries and values independent and the exported graph unchanged.
-            capture("attention", name, model, shapes, bounds)
+            init = {"scale": scale, **settings}
+            model = layer(**init)
+            capture("attention", name, model, shapes, bounds, module_config=init)
             sources[name] = source | metadata | {"scale": scale, "inputs": "full_range"}
             if dense_softmax_witness(s, bounds):
                 dense = name + "_uniform"
-                capture("attention", dense, model, shapes, bounds, repeated_rows=keys, paired_with=name)
+                capture("attention", dense, model, shapes, bounds, repeated_rows=keys, paired_with=name,
+                        module_config=init)
                 sources[dense] = source | metadata | {
                     "scale": scale, "inputs": "equal_key_rows", "nonzeros_per_row": s, "paired_with": name,
                 }
 
-        attention("attention_" + suffix, Attention(scale), [(m, k), (s, k), (s, n)],
+        attention("attention_" + suffix, SignedAttention, [(m, k), (s, k), (s, n)],
                   (1,), {"kind": "mixed_attention"})
         # A derived stress test. Two distinct keys and two readers per key
         # are the minimum that distinguish row stacking from batched stacks.
@@ -182,10 +161,10 @@ def capture_blocks(design, report, mapping, tile, bounds, capture, development):
         if "rhs" in design.software["mappings"][mapping].get("retained_inputs", ()):
             name = f"grouped_attention_{groups}x{fanout}_{suffix}"
             shapes = [(s, k)] * groups + [(s, n)] * groups + [(m, k)] * (groups * fanout)
-            attention(name, GroupedAttention(scale, groups, fanout), shapes, range(groups), {
+            attention(name, GroupedSignedAttention, shapes, range(groups), {
                 "kind": "derived_grouped_attention",
                 "groups": groups, "queries_per_group": fanout,
-            })
+            }, groups=groups, fanout=fanout)
         if not bounded_signed_dot(design, mapping, s):
             continue
         # A separate numerical contract, never a substitution for float softmax.

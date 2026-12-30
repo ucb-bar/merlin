@@ -61,8 +61,23 @@ def build(params, *, seed):
 '''
 
 
+def capture_chain(source, recipe, output, *, emit_fx=False):
+    """Run capture in a fresh process with the workload's declared ATen kernels."""
+    import subprocess
+    import sys
+
+    command = [sys.executable, "-m", "m2m.cli", "capture", str(source), "--format", "int8",
+               "--out", str(output), "--recipe", str(recipe), "--keep-exports"]
+    if emit_fx:
+        command.append("--emit-fx")
+    process = subprocess.run(command, capture_output=True, text=True)
+    if process.returncode:
+        explanation = process.stderr.strip() or process.stdout.strip()
+        raise ValueError(f"TorchAO capture failed: {explanation[-1000:]}")
+    return output
+
+
 def _integer_chain(design, mapping, row, destination, *, calibration_count):
-    from m2m.capture import capture
 
     from merlin.testgen.workload.pytorch_corpus import lower_cases
     from merlin.verification.numerical import FloatPolicy, compare, load_program
@@ -85,8 +100,9 @@ def _integer_chain(design, mapping, row, destination, *, calibration_count):
         folder.mkdir()
         result = {"recipe_sha256": digest, "parameters": arm["parameters"], "path": digest}
         try:
-            bundle = capture(destination, format="int8", out=folder / "bundle", recipe=arm["recipe"],
-                             keep_exports=True, emit_fx=True)
+            recipe = folder / "recipe.json"
+            write_pretty_json(recipe, arm["recipe"])
+            bundle = capture_chain(destination, recipe, folder / "bundle", emit_fx=True)
             package = lower_cases(design, folder, bundle)
             for receipt in package["programs"]:
                 program = receipt["name"]

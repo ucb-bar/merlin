@@ -68,7 +68,9 @@ def test_binding_ordinal_and_feedback(tmp_path):
     assert "merlin_phase_2(out_1_0, out_2_0)" in text
     assert "in_1_3:" not in harness.arguments.read_text()
     assert text.index("void forward(void)") < text.index("int main(void)")
-    assert "unsigned long start = cycle();\n  forward();\n  unsigned long elapsed = cycle() - start;" in text
+    main = text[text.index("int main(void)"):]
+    assert main.index("start = cycle()") < main.index("forward();") < main.index('"fence rw, rw"')
+    assert main.index('"fence rw, rw"') < main.index("elapsed = cycle() - start") < main.index("emit(")
     assert (tmp_path / "arguments.bin").read_bytes().endswith(state.tobytes())
 
 
@@ -102,6 +104,19 @@ def test_rotation_keeps_initial_producers_live_and_uses_the_final_buffer(tmp_pat
                    manifest=changed.manifest | {"bindings": [initial, earlier]})
     harness = write_harness(tmp_path, tail, {recurrent.name: 3}, {}, phases[:2], rotate_feedback=True)
     assert "emit(0, out_1_0[0], 64);" in harness.source.read_text()
+    harness = write_harness(tmp_path, tail, {recurrent.name: 2}, {}, phases[:2], rotate_feedback=True,
+                            goldens=[np.zeros((2, 8), dtype=np.float32)])
+    main = harness.source.read_text().split("int main(void)")[1]
+    assert "returned_0 = out_1_0[1];" in main and "emit(" not in main
+    assert main.index("word = ~word") < main.index("start = cycle()") < main.index("elapsed = cycle()")
+    assert main.index("elapsed = cycle()") < main.index("cosine_ok=") < main.index("return bad != 0;")
+
+
+@pytest.mark.parametrize("goldens", [[], [np.zeros((2, 4), dtype=np.int32)], [np.zeros(8, dtype=np.float32)]])
+def test_session_rejects_incompatible_final_reference(tmp_path, goldens):
+    bundle = open_bundle(FIXTURE)
+    with raises(ValueError, contains="expected"):
+        write_harness(tmp_path, bundle, {}, {}, _phases(bundle), goldens=goldens)
 
 
 def test_rotation_preserves_distinct_copy_buffers_for_feedback_fanout(tmp_path):
@@ -189,13 +204,14 @@ def test_harness_uses_authored_storage_mapping(tmp_path):
     assert "emit(0, out_0_0, 2);" in harness.source.read_text()
 
 
-def test_session_embeds_read_only_parameters_once_after_layout_conversion(tmp_path):
+@pytest.mark.parametrize("kind", ["parameter", "constant", "buffer"])
+def test_session_embeds_read_only_parameters_once_after_layout_conversion(tmp_path, kind):
     weight = np.arange(6, dtype=np.int8).reshape(2, 3)
     np.savez(tmp_path / "tensors.npz", logical=weight, physical=weight.T, other=weight.T + 1)
     result = Result(0, TensorRef("i8", (3, 2), "outputs.npz", "out0"))
 
     def phase(name, key, shape):
-        parameter = Argument(0, "weight", "parameter", TensorRef("i8", shape, "tensors.npz", key))
+        parameter = Argument(0, "weight", kind, TensorRef("i8", shape, "tensors.npz", key))
         activation = Argument(1, "activation", "input", TensorRef("i8", (3, 2), "tensors.npz", "physical"))
         return Program(name, tmp_path, name, (parameter, activation), (result,), {"files": {"tensors.npz": {}}})
 

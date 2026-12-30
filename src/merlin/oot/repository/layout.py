@@ -280,6 +280,13 @@ def _conversions(repo: Path, m: Manifest, report: Report) -> None:
         if not path.is_relative_to(repo / "conversion") or not path.is_dir():
             report.error("conversion", f"{c.source} -> {c.target}: {c.path} must be a directory under conversion/")
             continue
+        if m.flavor == "xdsl":
+            from merlin.oot.repository.pass_registry import conversion_rules
+
+            try:
+                list(conversion_rules(path))
+            except ValueError as exc:
+                report.error("conversion", f"{c.path}: {exc}")
         sources = _sources(path, m.flavor)
         if not sources:
             report.error("conversion", f"{c.source} -> {c.target}: {c.path} holds no {m.flavor} sources")

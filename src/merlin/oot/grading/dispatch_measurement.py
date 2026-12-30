@@ -100,7 +100,7 @@ def _run_host_trial(tools, choice, manifest, target_design, text, directory, arr
     elf = directory / "forward.elf"
     with run.cpu_pool.slot(label="compile dispatch trial on host"):
         artifact = compile_host(source, compiled, len(params), timeout, profile=tools.profile)
-        sources = harness(directory, params, arrays, goldens, exact_float=True, warmup=warmup, complete=True)
+        sources = harness(directory, params, arrays, goldens, exact_float=True, warmup=warmup)
         if error := tools.link([*sources, artifact], elf, link_inputs=host_link_inputs(tools.profile)):
             raise ValueError(error)
     result = run.Outcome("forward", "dispatch_trial", {}, False, elf=str(elf), sha256=sha256_file(elf))
@@ -233,7 +233,7 @@ def _run_device_trial(repo, manifest, tools, choice, admitted, text, module, arr
         manifest.compile,
         resolve(repo),
         Program("forward", text, {}, "dispatch_trial", bundle=admitted, interface=manifest.input in PLACED_INPUTS,
-                exact_float=True, warmup=warmup, complete=True),
+                exact_float=True, warmup=warmup),
         0,
         0,
         dest / "trial",

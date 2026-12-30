@@ -128,7 +128,11 @@ def test_an_interface_manifest_defaults_to_the_bare_dispatch():
     assert parse(raw).accepts == ("dispatch",) and parse(GOOD).input == IFACE
 
 
-def test_probe_applies_the_candidate_plan_to_prepared_families(tmp_path):
+def test_probe_applies_the_candidate_plan_to_prepared_families(tmp_path, monkeypatch):
+    from merlin.agent.telemetry import phase_totals
+
+    monkeypatch.setenv("MERLIN_EXECUTION_RECEIPTS", str(tmp_path / "private"))
+    monkeypatch.setenv("MERLIN_PHASE_LOG", str(tmp_path / "phase-usage.jsonl"))
     repo = _iface_compiler(tmp_path / "r", accepts=("dispatch",))
     plan = repo / hooks.PLAN
     captures = []
@@ -150,7 +154,11 @@ def test_probe_applies_the_candidate_plan_to_prepared_families(tmp_path):
     assert compile_case(tmp_path / "admitted.mlir", program, tmp_path) == "captured input"
     _edit(plan, lambda r: r["placement"].update(prefer="smallest"))
     assert compile_case(tmp_path / "smallest.mlir", program, tmp_path) == "captured input"
-    assert captures == [["dispatch"], ["dispatch_bias"], ["dispatch"]]
+    assert compile_case(tmp_path / "again.mlir", program, tmp_path) == "captured input"
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "1")
+    assert compile_case(tmp_path / "restricted.mlir", program, tmp_path) == "captured input"
+    assert captures == [["dispatch"], ["dispatch_bias"], ["dispatch"], ["dispatch"], ["dispatch"]]
+    assert phase_totals(tmp_path)["reuse"]["lower"] == {"hits": 1, "misses": 4}
 
 
 def test_design_schemes_admit_explicit_epilogues_and_per_channel_weights():
@@ -786,3 +794,91 @@ def test_placed_probe_cannot_bypass_the_production_policy(tmp_path, monkeypatch)
 @pytest.mark.parametrize("automatic", [[], {"case_id": 7}, {"fusion": {"site": "site0"}}])
 def test_production_policy_rejects_undeclared_selectors(automatic):
     assert hooks.production_plan_problem({"placement": {"automatic": automatic}})
+
+
+def test_library_pass_runs_between_llvm_conversion_and_emission(tmp_path):
+    """Run the generated driver and check the exact text handed to the backend."""
+    from tests.unit.compiler.target.test_regular_steps import reduction
+
+    repo = _iface_compiler(tmp_path / "r")
+    conversion = repo / "conversion/isa_to_llvm/__init__.py"
+    header = conversion.read_text().splitlines()[0]
+    conversion.write_text(f"""{header}
+
+def convert(text):
+    return {reduction(32, 8)!r}
+
+def emit(text, out):
+    (out / "emitted.mlir").write_text(text)
+""")
+    _edit(repo / "dialect/transforms/pipeline.json", lambda plan: plan.update(passes=[
+        {"name": "regular", "library": "loops.regular_steps", "after": "llvm"}
+    ]))
+    assert layout.check(repo).ok
+    source = tmp_path / "input.mlir"
+    source.write_text(forms.program("dispatch", 12, 16, 12, unit="gemmini"))
+    out = tmp_path / "out"
+    record = probe.compile(repo, source, out, design=DESIGNS / "gemmini/spec")
+    assert record["passes"][-1] == "regular"
+    emitted = (out / "emitted.mlir").read_text()
+    assert "llvm.lshr" in emitted and "llvm.srem" not in emitted
+    assert (out / record["stages"][-1]["ir"]).read_text() == emitted
+
+
+def test_pass_packages_compose_in_declared_order_in_driver_and_verifier(tmp_path):
+    repo = _iface_compiler(tmp_path / "r")
+    pipeline = repo / "dialect/transforms/pipeline.json"
+    original = pipeline.read_bytes()
+    for name, order in (("finish", 10), ("start", 5)):
+        path = pipeline.parent / "passes" / name
+        path.mkdir()
+        (path / "__init__.py").write_text("def run(text):\n    return text\n")
+        (path / "pass.json").write_text(json.dumps(dict(name=name, after="tile", order=order)))
+    assert layout.check(repo).ok
+    loaded = hooks.load(repo, load(repo))
+    assert hooks.staged_pass_names(loaded, "tile")[1:] == ["start", "finish"]
+    result = probe.probe(repo, count=2, seed=3)
+    assert result.passed, result.to_dict()
+    hooks.without_pass(repo, "finish")
+    assert pipeline.read_bytes() == original
+    assert hooks.staged_pass_names(hooks.load(repo, load(repo)), "tile")[1:] == ["start"]
+    manifest = path / "pass.json"
+    other = path.parent / "finish/pass.json"
+    other.write_bytes(manifest.read_bytes())
+    assert not layout.check(repo).ok
+    other.unlink()
+    other.symlink_to(manifest)
+    assert not layout.check(repo).ok
+    other.unlink()
+    for invalid in (dict(name="start", after="tile", order=True), dict(name="extra", after="unknown", order=1)):
+        manifest.write_text(json.dumps(invalid))
+        assert not layout.check(repo).ok
+
+
+def test_local_conversion_rules_decline_and_compose_without_shared_edits(tmp_path):
+    repo = _iface_compiler(tmp_path / "r")
+    conversion = repo / "conversion/input_to_tile"
+    original = (conversion / "__init__.py").read_bytes()
+    rules = conversion / "rules"
+    rules.mkdir()
+    (rules / "first.py").write_text(
+        "def try_convert(text, context):\n    context['scratch'] = 1\n    return None\n"
+    )
+    source = tmp_path / "input.mlir"
+    source.write_text(forms.program("dispatch", 12, 16, 12, unit="gemmini"))
+    fallback = probe.compile(repo, source, tmp_path / "fallback")
+    assert "conversion_rules" not in fallback
+    (rules / "second.py").write_text(
+        "from .. import convert\n"
+        "def try_convert(text, context):\n"
+        "    assert 'scratch' not in context\n"
+        "    return convert(text)\n"
+    )
+    (rules / "third.py").write_text("raise AssertionError('must stop on success')\n")
+    assert layout.check(repo).ok
+    selected = probe.compile(repo, source, tmp_path / "alternative")
+    assert list(selected["conversion_rules"].values()) == ["conversion/input_to_tile/rules/second.py"]
+    assert selected["passes"] == fallback["passes"]
+    assert (conversion / "__init__.py").read_bytes() == original
+    (rules / "alias.py").symlink_to(rules / "second.py")
+    assert not layout.check(repo).ok

@@ -12,11 +12,11 @@ from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 
 from merlin.common import cache
-from merlin.common.digest import canonical_sha256
+from merlin.common.digest import canonical_sha256, is_sha256
+from merlin.infra.build_receipts import FRESH_ENV
 from merlin.oot.engines import Outcome
 
 INDEX = "measurement.json"
-FRESH_ENV = "MERLIN_OOT_FRESH"
 SCHEMA = "merlin.oot.measurement.v1"
 PENDING_METRIC = "measurement_incomplete"
 FIRST_PROTOCOL = "merlin.first_complete_measure_once.v1"
@@ -35,6 +35,13 @@ def invocation_protocol(invocation, *, default_warm):
 
 def compiler_identity(repo, commit=None):
     return commit or cache.tree_digest(repo, ignore=_IGNORE)
+
+
+def design_identity(spec):
+    """Pin the authored views and the final platform before authoring starts."""
+    spec = Path(spec)
+    hardware = spec.parent / "sims" / "fpga-sim.json"
+    return {"spec": compiler_identity(spec), "fpga": cache.sha256(hardware) if hardware.is_file() else None}
 
 
 def retryable(outcome):
@@ -76,6 +83,35 @@ def write(path, value):
 
 def genuine_cycles(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
+def verify_replays(stage, verdict, *, required=False):
+    """Match fresh objective replays to the promoted run and report timing drift."""
+    metrics = verdict["metrics_by_tier"]
+    replays = {t.removeprefix("replay-"): v for t, v in metrics.items() if t.startswith("replay-")}
+    if not required and not replays:
+        return {}
+    objective = stage["plan"]["objective"]
+    if not objective or replays.keys() != {objective["tier"], *objective.get("also", ())}:
+        raise ValueError("frozen replay differs from the scored objective")
+    changes = {}
+    for tier, replay in replays.items():
+        original = stage.get("measured", {}).get(tier, {})
+        cases = replay.get("cycles_by_program")
+        prior = original.get("cycles_by_program")
+        checks = [c["name"].partition("/")[2] for c in verdict["checks"]
+                  if c["name"].partition("/")[0] == f"replay-{tier}"]
+        identity = ("workload_sha256", "invocation_protocol", "engine_build", "fidelity")
+        if (not is_sha256(replay.get("workload_sha256"))
+                or replay.get("invocation_protocol") not in (FIRST_PROTOCOL, WARM_PROTOCOL)
+                or replay.get("fidelity") != "cycle-approx" or not replay.get("engine_build")
+                or any(replay.get(k) != original.get(k) for k in identity)
+                or not isinstance(cases, dict) or not cases or not isinstance(prior, dict)
+                or len(checks) != len(cases) or set(checks) != cases.keys() or cases.keys() != prior.keys()
+                or not all(genuine_cycles(n) for series in (cases, prior) for n in series.values())):
+            raise ValueError(f"{tier}: frozen replay changed the workloads, simulator or protocol, or lacks timings")
+        changes[tier] = {name: cases[name] - prior[name] for name in cases if cases[name] != prior[name]}
+    return changes
 
 
 @contextmanager

@@ -53,8 +53,8 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             return f"compiler plan: {exc}"
     if needs_lowering:
         from merlin.compiler.frontend.prepare import FrontendProgram
-        from merlin.compiler.pipeline import lower_prepared
         from merlin.contracts import load_design
+        from merlin.oot.grading import lowering_receipts
 
         try:
             path = design_path(manifest.target, program.design, env)
@@ -65,11 +65,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
             if problems := hooks.admit_recipe(controls.schemes, recipe):
                 raise hooks.HookRefusal(problems)
             prepared = FrontendProgram.from_prepared_ir(program.name, program.text, captured=program.captured)
-            lowered = lower_prepared(prepared, [design], controls.plan, bundle=program.bundle,
-                                     tile_recipe=recipe["recipe"] if recipe else None,
-                                     structured=manifest.structured_dispatches,
-                                     outlined=manifest.outlined_dispatches,
-                                     supports_region=lambda region: forms.supports_region(manifest, region))
+            lowered = lowering_receipts.lower(prepared, design, controls, program.bundle, recipe)
             if refused := hooks.refused_dispatches(manifest, lowered.text, dialects=prepared.dialects):
                 raise hooks.HookRefusal([f"declare the emitted dispatch forms: {refused[:3]}"])
             host_only = lowered.placement["dispatches"] == 0

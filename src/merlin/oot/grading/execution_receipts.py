@@ -12,11 +12,11 @@ from fcntl import LOCK_EX, flock
 from pathlib import Path
 
 from merlin.common.digest import canonical_sha256, sha256_file
+from merlin.infra.build_receipts import ENV
 from merlin.oot.engines.base import read_result
 from merlin.oot.engines.drivers import annotated_spike as spike
 from merlin.oot.grading import measurement
 
-ENV = "MERLIN_EXECUTION_RECEIPTS"
 RETRY_AFTER_S = 3600
 
 

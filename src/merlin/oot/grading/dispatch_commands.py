@@ -18,6 +18,7 @@ from merlin.contracts.isa.policy import forbidden
 from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
 from merlin.contracts.numerics.readout import SCALED, local_i8_readout
 from merlin.oot.grading import command_checks
+from merlin.oot.grading.transfers import LoadDependencies, Transfers
 from merlin.runtime.abi import Param
 from merlin.verification.command_stream import Abstained, Machine, Refuted
 
@@ -38,9 +39,12 @@ class Rows(Machine):
     of each host row, (first byte, bytes, memory row). ``constants`` admits loads that repeat one host row from
     outside the inputs, as address zero; that it holds the right constant is for the outputs to show."""
 
-    def __init__(self, design, inputs, retained, stored, constants=False):
+    def __init__(self, design, inputs, retained, stored, constants=False, *, padding=(), profile=False):
         super().__init__(design)
         self.buffers, self.retained, self.stored, self.constants = inputs, retained, stored, constants
+        self.transfers = Transfers() if profile else None
+        self.dependencies = LoadDependencies() if profile else None
+        self.padding = padding
         self.held, self.used, self.counts = {}, set(), Counter()
 
     def lines(self, place, rows, columns, waits=True):
@@ -53,6 +57,8 @@ class Rows(Machine):
                 at = place.name, (place.cell(c, r) if place.transposed else place.cell(r, c))[0]
                 if waits:
                     self.landing.pop(at, None)
+                    if self.dependencies:
+                        self.dependencies.wait(at)
                 yield r, c, min(columns - c, place.width), at
 
     def move(self, op, sources, into):
@@ -69,7 +75,10 @@ class Rows(Machine):
             if have != (rows, columns) or any(row is None or not row.result for line in found.values() for *_, row in line):
                 raise Refuted("stores rows without a computed result")
             self.counts["stores"] += 1
-            self.stored(StridedBytes(into.at, rows, pitch, columns * size), found)
+            tile = StridedBytes(into.at, rows, pitch, columns * size)
+            self.stored(tile, found)
+            if self.transfers:
+                self.transfers.write(tile)
         elif not source.store:
             size, pitch = self.host_row("load", source, into.format, rows, columns)
             self.counts["loads"] += 1
@@ -77,19 +86,28 @@ class Rows(Machine):
             if not source.null:
                 tile = StridedBytes(source.at, rows, pitch, columns * size)
                 ports = [i for i, (start, end) in enumerate(self.buffers) if tile.within(start, end)]
-                if not ports and (pitch or not self.constants):
+                if not ports and any(tile.within(*span) for span in self.padding):
+                    self.counts["padding_loads"] += 1
+                elif not ports and (pitch or not self.constants):
                     overlap = any(tile.bounds[0] < end and start < tile.bounds[1] for start, end in self.buffers)
                     reason = ("load spans a buffer boundary" if overlap else
                               "load has no input overlap. A materialized host copy cannot prove a direct input load")
                     raise Refuted(f"reads outside the admitted input buffers ({reason})")
+                if self.transfers:
+                    self.transfers.read(ports, tile)
                 if self.retained in ports:
                     self.counts["retained_loads"] += 1
                     loads = frozenset([self.counts["loads"]])
+            elif self.transfers:
+                self.transfers.zero(rows * columns * size)
             for r, c, n, at in self.lines(into, rows, columns, waits="load" not in self.unordered):
                 address = source.at + r * pitch + c * size if source.null or ports else 0
                 row = Row() if source.null else Row((address, n * size), loads=loads)
                 if "load" in self.unordered:
-                    self.land(*at, 0, "added" if into.accumulate else row.source)
+                    value = "added" if into.accumulate else row.source
+                    self.land(*at, 0, value)
+                    if self.dependencies:
+                        self.dependencies.load(at, value)
                 if into.accumulate and (old := self.held.get(at)):
                     terms = [term for each in (old, row) for term in (each.added or (each.source,)) if term]
                     row = replace(self.combine([old, row]), result=True, added=tuple(terms))
@@ -110,8 +128,13 @@ class Rows(Machine):
         size, pitch = self.host_row("store", into, image.format, 1, image.columns)
         width, held = image.columns * size, [self.held.get(at) for *_, at in self.lines(image, image.rows, image.columns)]
         self.counts["stores"] += 1
+        size_written = 0
         for r, window in windows.materialized():
+            size_written += width
             self.stored(StridedBytes(into.at + r * pitch, 1, pitch, width), {0: [(0, width, [held[pixel] for pixel in window])]})
+
+        if size_written and self.transfers:
+            self.transfers.write(StridedBytes(into.at, 1, pitch, size_written))
 
     def matmul(self, op, sources, into):
         lhs, rhs = sources
@@ -231,15 +254,15 @@ def issued(design, events):
         offset += len(batch)
 
 
-def verify(design, row, contract, arguments, events):
+def verify(design, row, contract, arguments, events, *, padding=()):
     """Check the traced commands of one call: ``(pc, word, rs1, rs2)`` each, with no word for a fence."""
     try:
-        return check(design, row, contract, arguments, issued(design, events))
+        return check(design, row, contract, arguments, issued(design, events), padding=padding, profile=True)
     except (Refuted, Abstained) as error:
         raise ValueError(str(error)) from error
 
 
-def check(design, row, contract, arguments, stream):
+def check(design, row, contract, arguments, stream, *, padding=(), profile=False):
     """Check all transfers, readout modes, products and completion within one call."""
     if "moves" in contract:
         raise ValueError("move device execution requires a qualified storage and completion verifier")
@@ -295,13 +318,19 @@ def check(design, row, contract, arguments, stream):
                             not line <= address <= address + nbytes <= line + width for address, nbytes in held.left):
                         raise Refuted("stores a raw projection from the wrong input row")
 
+    if any(a < end and start < b for a, b in padding for start, end in ranges[len(inputs):]):
+        raise ValueError("device outputs overlap read-only padding storage")
+    if not contract["window"] or not any(contract["window"]["padding"]):
+        padding = ()
     machine = Rows(design, ranges[:len(inputs)], contract["retained_port"], stored,
-                   bool(work and (work["operation"] == MAX_POOL or work["offset"])))
+                   bool(work and (work["operation"] == MAX_POOL or work["offset"])), padding=padding, profile=profile)
     disallowed, pending = forbidden(design), False
     for at, command, fields in stream:
         if command is not None and command.partition(".")[0] in disallowed:
             raise ValueError(f"illegal instruction {command} at event {at}")
         machine.counts["fences"] += command is None
+        if command is None and machine.dependencies:
+            machine.dependencies.barriers += 1
         pending = command is not None
         machine.issue(at, command, fields)
     if not (work or machine.counts["computes"]) or pending:
@@ -319,7 +348,11 @@ def check(design, row, contract, arguments, stream):
         machine.counts["reused_weight_loads"] = sum(len(served) > 1 for served in reused.values())
         if not machine.counts["reused_weight_loads"]:
             raise ValueError("no retained weight load served several results")
-    return dict(machine.counts)
+    counts = dict(machine.counts)
+    if profile:
+        counts["transfers"] = machine.transfers.summary()
+        counts["synchronization"] = machine.dependencies.summary()
+    return counts
 
 
 def _check_readout(machine, command, fields, binding, readout, first_column, columns):

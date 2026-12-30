@@ -1,7 +1,29 @@
 """Write Python declarations for functional PyTorch test graphs."""
 
 import ast
+import inspect
+import math
 from runpy import run_path
+
+
+def write_module(model, path, config):
+    """Publish a self-contained, parameter-free PyTorch fixture before FX decomposition."""
+    cls = type(model)
+    if next(model.parameters(), None) is not None or next(model.buffers(), None) is not None:
+        raise ValueError("publish stateful layers with their explicit parameter ABI")
+    inspect.signature(cls).bind(**config)
+    for value in config.values():
+        if value is None or type(value) in (bool, int):
+            continue
+        if type(value) is not float or not math.isfinite(value):
+            raise ValueError("fixture arguments must be finite Python scalars or None")
+    args = ", ".join(f"{name}={value!r}" for name, value in config.items())
+    path.write_text(
+        "import torch\n\n\n" + inspect.getsource(cls).rstrip()
+        + f"\n\n\nclass Case({cls.__name__}):\n"
+        + "    def __init__(self):\n"
+        + f"        super().__init__({args})\n"
+    )
 
 
 def write_declaration(export, path, *, required=True):

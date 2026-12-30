@@ -2,8 +2,6 @@
 
 import argparse
 import json
-import subprocess
-import sys
 from collections import Counter
 from dataclasses import replace
 from math import prod
@@ -180,9 +178,14 @@ def _quantization(cases, required, excluded, path):
     if "torchao" in report:
         mappings["torchao-logical"] = report["torchao"] | {"status": "cpu_iface_checked"}
     for mapping, row in mappings.items():
-        for arm in row.get("arms", [row]):
-            if arm["status"] != "cpu_iface_checked":
-                excluded.append({"family": "quantization", "mapping": mapping, "status": arm["status"]})
+        probes = row.get("arms") or [row]
+        for arm in probes:
+            if arm["status"] != "cpu_iface_checked" or not arm.get("programs"):
+                detail = {"mapping": mapping, "parameters": arm.get("parameters", {})}
+                if "recipe_sha256" in arm:
+                    detail["recipe_sha256"] = arm["recipe_sha256"]
+                _obligation(required, "quantization", detail)
+                excluded.append({"family": "quantization", **detail, "status": arm["status"]})
                 continue
             base = path.parent / row["path"] if "arms" in row else path.parent
             bundle = base / arm["bundle"]
@@ -212,6 +215,31 @@ def _quantization(cases, required, excluded, path):
                                  interface=result["interface"], cost=_cost(v["shape"] for v in record["arguments"]),
                                  program=program, comparison="capture_policy", elements=arm.get("elements", []))
                 _obligation(required, "quantization", detail, case)
+
+
+def require_complete(record):
+    """Reconcile each selected witness with its obligations and actual replay."""
+    if (record.get("schema") != "merlin.functional_gate.v1" or record.get("uncovered") != []
+            or record.get("replay", {}).get("ok") is not True):
+        raise ValueError("expected a passing functional gate with complete modeled coverage")
+    if any(row.get("family") == "quantization" for row in record.get("excluded_evidence", ())):
+        raise ValueError("functional gate omits requested quantization evidence. Regenerate the numerical probes.")
+    selected = record.get("selected")
+    cases = record.get("full_cases")
+    if (not isinstance(selected, list) or not selected or not isinstance(cases, dict)
+            or any(not isinstance(name, str) or name not in cases for name in selected)
+            or len(set(selected)) != len(selected)):
+        raise ValueError("invalid functional gate selection")
+    if "obligations" in record:
+        covered = {key for name in selected for key in cases[name]["covers"]}
+        if not covered or covered != set(record["obligations"]):
+            raise ValueError("functional gate selection disagrees with declared obligations")
+    replay = record["replay"]
+    if "cases" in replay or "obligations" in record:
+        rows = replay.get("cases", [])
+        if (len(rows) != len(selected) or {row.get("case") for row in rows} != set(selected)
+                or any(row.get("ok") is not True for row in rows)):
+            raise ValueError("functional gate replay does not confirm every selected case")
 
 
 def plan(design, *, panels, aten_index=None, aten_support=None, operators=None, attention=None, quantization=None):
@@ -306,13 +334,9 @@ def _recapture_quantized(case, artifacts, scratch, original):
     config = artifacts["workload_config"]
     if source.parent != config.parent:
         raise ValueError("authored quantization workload and configuration must share a directory")
-    captured = scratch / "recapture"
-    process = subprocess.run([sys.executable, "-m", "m2m.cli", "capture", str(source.parent), "--format", "int8",
-                              "--out", str(captured), "--recipe", str(artifacts["recipe"]), "--keep-exports"],
-                             capture_output=True, text=True)
-    if process.returncode:
-        explanation = process.stderr.strip() or process.stdout.strip()
-        raise ValueError(f"TorchAO recapture failed: {explanation[-1000:]}")
+    from merlin.testgen.workload.study_quantization import capture_chain
+
+    captured = capture_chain(source.parent, artifacts["recipe"], scratch / "recapture")
     fresh = load_bundle(captured)
     program = case["program"]
     actual = load_program(fresh.path, program)

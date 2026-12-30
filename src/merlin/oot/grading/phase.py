@@ -25,73 +25,16 @@ from merlin.oot.grading.input import design_path
 from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail
 from merlin.oot.repository.composition import resolve
+from merlin.runtime import rv64_stack
+from merlin.runtime.output_checks import FLOAT_CTYPES, float_check, word_check as _word_check, word_prepare as _word_prepare
 from merlin.verification import reference
 from merlin.verification.numerical import FloatPolicy, load_program
 
-#: The harness of ``merlin oot run`` with one step before the timed call: :data:`PREPARE` fills the
-#: outputs. The anchor is the line that starts the clock.
-_CLOCK = "  uint64_t start = cycle();"
 PREPARE = "  merlin_prepare();\n"
 
 
-def _word_prepare(name, size):
-    """Complement aligned bytes through alias-safe RV64 words, then handle the byte tail."""
-    # Both arrays have 64-byte alignment: one from the generated C declaration,
-    # the other from embed() below. memcpy preserves each byte on either endianness.
-    return (
-        f"  {{\n"
-        f"    const unsigned char *expected = {name}_expected;\n"
-        f"    unsigned char *output = {name};\n"
-        f"    size_t i = 0;\n"
-        f"    for (; i + sizeof(uint64_t) <= {size}; i += sizeof(uint64_t)) {{\n"
-        f"      uint64_t word;\n"
-        f"      __builtin_memcpy(&word, __builtin_assume_aligned(expected + i, 8), sizeof(word));\n"
-        f"      word = ~word;\n"
-        f"      __builtin_memcpy(__builtin_assume_aligned(output + i, 8), &word, sizeof(word));\n"
-        f"    }}\n"
-        f"    for (; i < {size}; ++i) output[i] = (unsigned char)~expected[i];\n"
-        f"  }}\n"
-    )
-
-
-def _word_check(name, output, elements, element_bytes):
-    """Scan aligned words, then recover exact element counts and the first differing byte on failure."""
-    size = elements * element_bytes
-    return (
-        f"  {{\n"
-        f"    const unsigned char *actual = {name}, *expected = {name}_expected;\n"
-        f"    uint64_t difference = 0;\n"
-        f"    size_t i = 0;\n"
-        f"    for (; i + sizeof(uint64_t) <= {size}; i += sizeof(uint64_t)) {{\n"
-        f"      uint64_t a, e;\n"
-        f"      __builtin_memcpy(&a, __builtin_assume_aligned(actual + i, 8), sizeof(a));\n"
-        f"      __builtin_memcpy(&e, __builtin_assume_aligned(expected + i, 8), sizeof(e));\n"
-        f"      difference |= a ^ e;\n"
-        f"    }}\n"
-        f"    for (; i < {size}; ++i) difference |= actual[i] ^ expected[i];\n"
-        f"    if (difference) {{\n"
-        f"      for (size_t element = 0; element < {elements}; ++element) {{\n"
-        f"        for (size_t byte = 0; byte < {element_bytes}; ++byte) {{\n"
-        f"          size_t offset = element * {element_bytes} + byte;\n"
-        f"          if (actual[offset] == expected[offset]) continue;\n"
-        f"          if (!reported_exact_mismatch) {{\n"
-        f'            printf("{execution.MARKER} first mismatch: output {output} element %lu byte %lu '
-        f'expected=%02x observed=%02x\\n",\n'
-        f"                   (unsigned long)element, (unsigned long)byte,\n"
-        f"                   (unsigned int)expected[offset], (unsigned int)actual[offset]);\n"
-        f"            reported_exact_mismatch = 1;\n"
-        f"          }}\n"
-        f"          ++bad;\n"
-        f"          break;\n"
-        f"        }}\n"
-        f"      }}\n"
-        f"    }}\n"
-        f"  }}\n"
-    )
-
-
 def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), *, exact_float=False, warmup=False,
-            word_poison=False, complete=False):
+            word_poison=False):
     """Embed the captured bytes in the ELF. Compare integer and boolean outputs byte for byte, and
     ``f32``/``f64`` outputs under ``policy`` (:func:`float_check`), as ``merlin.verification`` does.
 
@@ -104,8 +47,6 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
     """
     if not goldens:
         raise ValueError("whole-phase grading needs at least one stored result")
-    if _CLOCK not in execution.HARNESS:
-        raise RuntimeError("merlin oot run's harness changed: whole-phase grading cannot place merlin_prepare()")
     asm, declarations, checks, call, prepare_lines = [], [], [], [], []
     output, has_word_check = 0, False
     payload = dest / "capture.bin"
@@ -172,70 +113,30 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
         + ", ".join("void *" if p.output else "const void *" for p in params)
         + ")"
     )
-    template = execution.HARNESS.replace(_CLOCK, PREPARE + _CLOCK, 1)
-    if complete or warmup:
-        # The timed boundary must include the same completion in both modes.
-        completion = '  asm volatile ("fence rw, rw" ::: "memory");\n'
-        template = template.replace("  forward({call});\n", "  forward({call});\n" + completion, 1)
-        template = template.replace(' : "=r"(value));', ' : "=r"(value) :: "memory");', 1)
+    prepare = PREPARE
     if warmup:
         # Keep one direct call to forward in main for Annotated Spike's PC
         # binding. Device completion is inside both invocation boundaries.
         declarations.insert(0, prototype + ";")
         arguments = ", ".join(call)
         declarations.append("__attribute__((noinline, noclone)) static void merlin_warm(void) {\n"
-                            f"  forward({arguments});\n{completion}" + "}")
-        template = template.replace(PREPARE, PREPARE + "  merlin_warm();\n" + PREPARE, 1)
+                            f"  forward({arguments});\n{execution.COMPLETION}" + "}")
+        prepare += "  merlin_warm();\n" + PREPARE
     sources[0].write_text(
         "#include <stddef.h>\n"
-        + template.format(
+        + execution.HARNESS.format(
+            prepare=prepare,
+            completion=execution.COMPLETION,
             name="whole phase",
             prototype=prototype,
             arrays="\n".join(declarations),
             call=", ".join(call),
             checks="".join(checks),
             marker=execution.MARKER,
-            overrun=execution.STACK_OVERRUN_EXIT,
+            **rv64_stack.fields(execution.STACK_OVERRUN_EXIT),
         )
     )
     return sources
-
-
-FLOAT_CTYPES = {np.dtype(np.float32): "float", np.dtype(np.float64): "double"}
-
-
-def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
-    """C that adds one mismatch when a float output fails ``policy`` (``numerical.compare``).
-
-    Agreement is exact bits, or: the same non-finite values at the same places, and over the
-    finite pairs a cosine of at least ``policy.min_cosine`` and a relative L2 error of at most
-    ``policy.max_rel_l2``. The harness has no libm, so both are compared squared, in double.
-    The stored outputs come from the framework's own kernels: a compiler that follows the IR
-    exactly can still differ from them in the last bits (summation order, ``exp``), which
-    ``merlin.verification`` accepts under the same policy.
-    """
-    ctype, c2, r2 = FLOAT_CTYPES[value.dtype], policy.min_cosine**2, policy.max_rel_l2**2
-    return (
-        f"  {{\n    const {ctype} *a = (const {ctype} *){name}, *e = (const {ctype} *){name}_expected;\n"
-        f"    double ae = 0, aa = 0, ee = 0, dd = 0; int exact = 1, nonfinite = 0;\n"
-        f"    unsigned long different = 0;\n"
-        f"    for (size_t i = 0; i < {value.size}; ++i) {{\n"
-        f"      for (size_t j = 0; j < sizeof({ctype}); ++j)\n"
-        f"        if (((const unsigned char *)(a + i))[j] != ((const unsigned char *)(e + i))[j]) {{ exact = 0; ++different; break; }}\n"
-        f"      double x = a[i], y = e[i];\n"
-        f"      int fx = x - x == 0, fy = y - y == 0;  /* finite: inf - inf and NaN are NaN */\n"
-        f"      if (!fx || !fy) {{\n"
-        f"        int same = (x != x && y != y) || x == y;\n"
-        f"        if (!same) nonfinite = 1;\n"
-        f"        continue;\n      }}\n"
-        f"      ae += x * y; aa += x * x; ee += y * y; dd += (x - y) * (x - y);\n    }}\n"
-        f"    int cosine = aa * ee == 0 ? dd == 0 : ae >= 0 && ae * ae >= {c2!r} * aa * ee;\n"
-        f"    int rel = dd <= {r2!r} * (ee == 0 ? 1.0 : ee);\n"
-        f"    if (!exact && (nonfinite || !cosine || !rel)) {{\n"
-        f'      printf("{execution.MARKER} first mismatch: float tensor {name}, %lu/{value.size} bitwise differences, '
-        f'nonfinite=%d cosine_ok=%d rel_l2_ok=%d\\n", different, nonfinite, cosine, rel);\n'
-        f"      ++bad;\n    }}\n  }}\n"
-    )
 
 
 def tidy(dest: Path, passed: bool, *, keep: bool = False) -> bool:
@@ -452,7 +353,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         raise ValueError(f"no captured phase matching {program!r}")
     digest = hashlib.sha256((admitted.path / "bundle.json").read_bytes()).hexdigest()
     cases = [Program("forward", _forward(phase), {}, "whole_phase", design=design, bundle=admitted, captured=phase,
-                     warmup=paired or warm, complete=not compile_only and runner.driver == "annotated-spike")
+                     warmup=paired or warm)
              for phase in phases]
     costs = [_cost(phase) for phase in phases]
     described = []
@@ -475,7 +376,8 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
                              shares=list(range(len(phases))), prunes=False)  # fmt: skip
         lane.finish = _settle(lane, phases, policy, keep or paired or warm, placement_evidence=placement_evidence,
                               runtime_evidence=runtime_evidence, choice=choice, tools=tools, design=design,
-                              timeout=timeout_s)
+                              timeout=timeout_s, publish=n == len(found_versions) - 1 and not compile_only,
+                              warm=paired or warm)
         lanes.append(lane)
 
     def materials(index: int) -> tuple[list, None, list]:  # read when the first version builds the phase
@@ -507,6 +409,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
                     metrics["measurement"] = str(out / measurement.INDEX)
                     result["artifacts"].append({"path": str(out / measurement.INDEX)})
         result.setdefault("metrics", {})["invocation_protocol"] = measurement.invocation_protocol(None, default_warm=paired or warm)
+        result["metrics"]["workload_sha256"] = digest
         return result | {"bundle_sha256": digest, "workload": admitted.workload, "programs": lanes[index].report.programs,
                          "oracle": ORACLE, "out": str(lanes[index].out)}  # fmt: skip
 
@@ -647,7 +550,7 @@ def _placement_evidence(placement: dict, timing: dict, elf_sha256: str, *, searc
 
 
 def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False, runtime_evidence=False,
-            choice=None, tools=None, design=None, timeout=None):
+            choice=None, tools=None, design=None, timeout=None, publish=False, warm=False):
     """A lane's ``finish``: the outcome takes its phase's name, fails on a forbidden instruction in its compile,
     and its directory is tidied at once (:func:`tidy`)."""
 
@@ -683,6 +586,10 @@ def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False, runti
                     f"device MACs {evidence['observed_device_macs']}/{evidence['expected_contraction_macs']} "
                     "observed/expected"
                 )
+        if publish:
+            from merlin.oot.grading.panel import _publish_timing
+
+            _publish_timing(choice, index, outcome, measurement.invocation_protocol(None, default_warm=warm))
         outcome.pruned = tidy(directory, outcome.passed, keep=keep)
 
     return finish
