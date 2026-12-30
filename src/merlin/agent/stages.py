@@ -521,7 +521,8 @@ def _rank_cases(verdict, tier):
     missing.update(check["name"] for check in measurement.get("checks", ())
                    if not check["passed"] and check["name"] in known_cases)
     profiles = metrics.get("profile_by_program") or {}
-    cases = sorted(set(cycles) | set(speedups) | missing, key=lambda name: (
+    timed = (cycles.keys() | speedups.keys()) - set(metrics.get("check_only", ()))
+    cases = sorted(timed | missing, key=lambda name: (
         name not in missing, speedups.get(name, 1.0) >= 1, -(cycles.get(name) or 0), name,
     ))
     ranked = []

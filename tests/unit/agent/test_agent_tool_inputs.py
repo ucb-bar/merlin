@@ -570,6 +570,18 @@ def test_snapshot_marker_does_not_hide_public_design(tmp_path):
     assert doctor._probe_design(design, (design.parent / "experiments",)).status == "ok"
 
 
+def test_public_image_list_explains_which_checks_are_unscored(tmp_path, capsys, monkeypatch):
+    from argparse import Namespace
+
+    from merlin.agent.nodes.tools.oot import _images
+    from merlin.oot.grading import image_panel
+
+    cases = {"timed": {}, "guard": {"check_only": True}}
+    monkeypatch.setattr(image_panel, "load_panel", lambda _: ({"cases": cases}, cases))
+    assert _images(Namespace(names=[], panel=tmp_path)) == 0
+    assert json.loads(capsys.readouterr().out) == {"programs": ["timed", "guard"], "check_only": ["guard"]}
+
+
 def test_image_replay_is_only_available_with_a_bound_development_panel(tmp_path, monkeypatch):
     assert "oot_images" not in _listing(_broker(tmp_path, "oot"))
     bound = {name: tmp_path / "hidden" / name for name in ("spec", "runner", "checker", "panel")}

@@ -126,10 +126,11 @@ def check_study_panels(environment):
         if baseline := environment.get(variable):
             pending = {name: {"passed": False, "summary": "pending", "cycles": None} for name in cases}
             verdict = result_record(path, adapter, runner, pending, interlocked=False)
-            _speedup(json.loads(Path(baseline).read_text()), verdict, check_only=_check_only(record))
+            _speedup(json.loads(Path(baseline).read_text()), verdict, check_only=check_only_cases(record))
 
 
-def _check_only(record):
+def check_only_cases(record):
+    """Programs required for correctness whose time is excluded from optimization."""
     return {name for name, row in record.get("cases", {}).items() if row.get("check_only") is True}
 
 
@@ -355,9 +356,12 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
         except (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.TimeoutExpired) as exc:
             results[name] = {"passed": False, "summary": str(exc), "cycles": None}
     verdict = result_record(panel, adapter, runner_sha256, results, interlocked=interlocked)
+    checks = check_only_cases(record).intersection(results)
+    if checks:
+        verdict["metrics"]["check_only"] = sorted(checks)
     if baseline is not None:
         _speedup(json.loads(Path(baseline).read_text()), verdict, min_case_speedup=min_case_speedup,
-                 check_only=_check_only(record))
+                 check_only=checks)
     write_pretty_json(out / "verification.json", verdict)
     return verdict
 

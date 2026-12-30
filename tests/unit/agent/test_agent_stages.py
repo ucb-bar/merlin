@@ -105,6 +105,12 @@ def test_assignments_are_disjoint_and_prioritize_missing_and_regressed_cases():
     assert [[row["case"] for row in arm] for arm in assignments] == [["untimed", "large"], ["regression", "small"]]
     assert assignments[0][1]["busy_resource"] == "mesh"
     assert assignments[1][1]["busy_resource"] == "DMA0"
+    metrics["check_only"] = ["large"]
+    ranked, = stages.assign_performance_cases(verdict, stages.Objective("perf"), 1)
+    assert [row["case"] for row in ranked] == ["untimed", "regression", "small"]
+    verdict.measured["perf"]["checks"] = [{"name": "large", "passed": False}]
+    ranked, = stages.assign_performance_cases(verdict, stages.Objective("perf"), 1)
+    assert ranked[0]["case"] == "large"
 
 
 class TeamAuthor:

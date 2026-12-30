@@ -287,8 +287,8 @@ def _images(args) -> int:
 
     try:
         if not args.names:
-            _, cases = image_panel.load_panel(args.panel)
-            print(json.dumps({"programs": list(cases)}))
+            panel, cases = image_panel.load_panel(args.panel)
+            print(json.dumps({"programs": list(cases), "check_only": sorted(image_panel.check_only_cases(panel))}))
             return 0
         if len(args.names) > MAX_COUNT:
             raise ValueError(f"select at most {MAX_COUNT} programs")
@@ -300,6 +300,7 @@ def _images(args) -> int:
         print(f"error: {exc}")
         return 2
     print(json.dumps({"passed": result["passed"], "checks": result["checks"],
+                      "check_only": result["metrics"].get("check_only", []),
                       "cycles_by_program": result["metrics"]["cycles_by_program"], "timing_scope": "device"}))
     return 0 if result["passed"] else 1
 
