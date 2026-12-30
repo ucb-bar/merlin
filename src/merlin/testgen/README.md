@@ -87,6 +87,19 @@ requested dispatch placed and executed exactly receive credit. An incomplete run
 Inspect `qualification/report.json` under the capture for placement decisions and
 `execution/verification.json` under the grading directory for simulator results.
 
+To keep the placed probes in the development loop, add their image panel when preparing the timing witnesses.
+Use the same spec, runner and facts for both. Regrade the paired baseline on this combined panel.
+
+```sh
+merlin design study-panel "$SPEC" --facts "$MERLIN_RTL_FACTS" --image-runner "$MERLIN_IMAGE_RUNNER" \
+  --out "$OUT/study.json" --emit-timing-witnesses "$OUT/development" \
+  --check-panel "$OUT/execution/image-panel.json"
+```
+
+Every included program must pass. Only the timing witnesses count toward speedup and its per-case floor.
+The same option accepts an image panel from `module-tests`. Keep qualification captures separate.
+The original coverage report still counts unplaced requests.
+
 The operator screen exercises a bounded domain. A support report records its shapes, dtypes, positive and negative obligations, and accepted registry calls. Capsule production combines those witnesses with the applicable numerical checks and supplied application phases. The discovery and proof rules live in [the compiler](../compiler/discovery/). Downstream graders use the published cases and workload frequencies. Historical OOT suites can use their original Python import paths through the static re-exports in [_compat](_compat). See the [capsule and replay walkthrough](../../../docs/derivation-capsules.md) for the full frontend and proof-tool setup.
 
 Use [package_cases](workload/pytorch_corpus.py) to save a PyTorch case, a checked CPU golden, and its lowered `merlin_iface` together. A case supplies its export directory, concrete inputs, and independently computed expected arrays. To capture and replay a whole phase's live section boundaries, run `python -m merlin.testgen.workload.section_replay phase BUNDLE --design SPEC --program PHASE --out DIR` in the PyTorch frontend environment. The command checks both the PyTorch section graph and the connected interfaces. [Experiment prep](../../../examples/tutorials/02-experiment-prep.ipynb) shows how to supply example cases.
