@@ -78,11 +78,14 @@ Use the same spec, runner and facts for both. Regrade the paired baseline on thi
 ```sh
 merlin design study-panel "$SPEC" --facts "$MERLIN_RTL_FACTS" --image-runner "$MERLIN_IMAGE_RUNNER" \
   --out "$OUT/study.json" --emit-timing-witnesses "$OUT/development" \
-  --check-panel "$OUT/execution/image-panel.json"
+  --check-panel "$OUT/execution/image-panel.json" \
+  --emit-performance "$OUT/qualification" \
+  --qualification-check-panel "$OUT/held-out-execution/image-panel.json"
 ```
 
 Every included program must pass. Only the timing witnesses count toward speedup and its per-case floor.
-The same option accepts an image panel from `module-tests`. Keep qualification captures separate.
+Prepare the held-out execution panel with a different input seed in a separate directory.
+Both options also accept panels from `module-tests`. Preflight rejects shared captures or identical inputs.
 The original coverage report still counts unplaced requests.
 
 The operator screen exercises a bounded domain. A support report records its shapes, dtypes, positive and negative obligations, and accepted registry calls. Capsule production combines those witnesses with the applicable numerical checks and supplied application phases. The discovery and proof rules live in [the compiler](../compiler/discovery/). Downstream graders use the published cases and workload frequencies. Historical OOT suites can use their original Python import paths through the static re-exports in [_compat](_compat). See the [capsule and replay walkthrough](../../../docs/derivation-capsules.md) for the full frontend and proof-tool setup.

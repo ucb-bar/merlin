@@ -136,6 +136,10 @@ def test_two_reductions_keep_shared_inputs_and_private_goldens(tmp_path, monkeyp
         create_panel(SPEC, Path(__file__), cases, folder / "images.json")
         assert json.loads((folder / "images.json").read_text())["facts_sha256"] == sha256_file(facts)
     check_split(public / "images.json", private / "images.json")
+    reused = private / "reused.json"
+    create_panel(SPEC, Path(__file__), [cases[-1]], reused, check_panels=[public / "images.json"])
+    with pytest.raises(ValueError, match="share a capture"):
+        check_split(public / "images.json", reused)
     from merlin.testgen.workload.saved_pytorch_workload import load_programs
 
     model = private / "bundle/pytorch-reference.json"

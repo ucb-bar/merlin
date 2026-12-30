@@ -8,6 +8,20 @@ from merlin.testgen.workload.study_precision import choose_schedules, dense_hold
 from merlin.testgen.workload.study_timing import _raw_shared_shapes, _shared_witness_shapes, _witness_weight_boundary
 
 
+def test_qualification_checks_need_the_held_out_panel(tmp_path):
+    import argparse
+
+    from merlin.testgen.workload import study_panel
+
+    parser = argparse.ArgumentParser()
+    study_panel.configure(parser)
+    options = ["spec", "--facts", "facts", "--out", str(tmp_path / "study.json"), "--image-runner", "runner",
+               "--check-panel", "public", "--emit-timing-witnesses", str(tmp_path / "dev"),
+               "--qualification-check-panel", "held"]
+    with pytest.raises(ValueError, match="--emit-performance"):
+        study_panel.run(parser.parse_args(options))
+
+
 def test_dense_holdout_avoids_visible_geometry_on_every_axis():
     from pathlib import Path
 

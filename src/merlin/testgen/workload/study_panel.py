@@ -427,6 +427,8 @@ def configure(parser):
     parser.add_argument("--image-runner", type=Path, help="pin each checked timing bundle for grade-images")
     parser.add_argument("--check-panel", type=Path, action="append", default=[],
                         help="require these prepared image cases in development without scoring their cycles")
+    parser.add_argument("--qualification-check-panel", type=Path, action="append", default=[],
+                        help="require these separate, unscored image cases during qualification")
     parser.add_argument("--emit-biased-windows", type=Path, help="fresh output for checked biased convolution probes")
     parser.add_argument("--biased-window-seed", type=int, default=1, help="input seed for biased convolution probes")
     parser.add_argument("--emit-dense-holdout", type=Path, help="fresh directory for dense shapes outside the development roster")
@@ -561,6 +563,8 @@ def run(args):
 
     if args.check_panel and not (args.image_runner and args.emit_timing_witnesses):
         raise ValueError("--check-panel needs --image-runner and --emit-timing-witnesses")
+    if args.qualification_check_panel and not (args.image_runner and args.emit_performance):
+        raise ValueError("--qualification-check-panel needs --image-runner and --emit-performance")
     if args.image_runner and not (args.emit_kernels or args.emit_timing_witnesses or args.emit_performance
                                   or args.emit_dense_holdout or args.emit_dense_sweep):
         raise ValueError("--image-runner requires a timing or dense panel")
@@ -613,7 +617,7 @@ def run(args):
         from merlin.testgen.workload.study_timing import emit_performance
 
         timing = emit_performance(design, report, destination, development=development)
-        pin_images(destination, check_panels=args.check_panel if development else ())
+        pin_images(destination, check_panels=args.check_panel if development else args.qualification_check_panel)
         print(f"{sum(map(len, timing['families'].values()))} checked PyTorch timing probes in {destination}")
     if args.emit_biased_windows:
         from merlin.testgen.workload.study_timing import emit_biased_windows
