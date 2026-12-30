@@ -61,8 +61,10 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
 
     def dataflow(self) -> Dataflow:
         systolic, tree = self.engines.matrix
+        matrices = systolic.engine("systolic") | tree.engine("tree")
         vpu = self.engines.vector.engine("vpu")
-        return (systolic.engine("systolic") | tree.engine("tree")).feeds(vpu)
+        # A BF16 readout and a vector result can each supply a register pair.
+        return matrices.feeds(vpu).feeds(matrices)
 
     def transfers(self) -> Transfers:
         cfg, isa = self.cfg, self.isa
