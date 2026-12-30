@@ -141,6 +141,34 @@ def test_nested_function_requires_types(independent):
         check_structure(independent)
 
 
+def test_lift_hardware_inputs_keeps_word_slices_and_banks_distinct(tmp_path):
+    from merlin.contracts.lift import lift
+    from merlin.tools.circt.facts import Evidence, Fact, FactSet
+
+    source = tmp_path / "build.json"
+    geometry = {"width": 64, "depth": 16, "banks": 2, "slices": 2, "instances": 3, "bytes_per_bank": 128, "total_bytes": 768}
+    fact = Fact("store.a", "storage", "rows", geometry, (Evidence("Core", "ram", ()),))
+    facts = FactSet("independent", "Core", {}, [fact])
+    facts.write(source)
+    assert "size=768, banks=6, row_bytes=8" in lift(source, ["lines=store.a"])
+    geometry["slices"] = 3
+    facts.write(source)
+    with pytest.raises(ValueError, match="slices"):
+        lift(source, ["lines=store.a"])
+    geometry["slices"] = 2
+    geometry["width"] = 32
+    facts.write(source)
+    with pytest.raises(ValueError, match="bank capacity"):
+        lift(source, ["lines=store.a"])
+    profile = tmp_path / "chip.toml"
+    profile.write_text('[core]\nwidth = 16\nheight = "width * 2"\n')
+    assert "lanes: int = 16" in lift(profile, ["lanes=core.width"])
+    with pytest.raises(ValueError, match="literal"):
+        lift(profile, ["lanes=core.height"])
+    with pytest.raises(ValueError, match="pinned source"):
+        lift(profile, ["threads=core.width"], check=ROOT / "examples/designs/muon/spec")
+
+
 def test_editor_exports_fields_and_source_locations(tmp_path):
     import json
 
