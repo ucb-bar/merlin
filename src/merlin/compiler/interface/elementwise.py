@@ -60,6 +60,13 @@ class Pointwise:
     shape: tuple[int, ...]
     operands: tuple[int | None, ...]
     immediate_bits: int | None = None
+    # A named computation carries no explicit rounding. The chosen mapping supplies it.
+    rounding = None
+
+    @property
+    def immediate_index(self) -> int | None:
+        """Position of the scalar operand, as in the binary dispatch interface."""
+        return self.operands.index(None) if None in self.operands else None
 
 
 def _require(condition, message):

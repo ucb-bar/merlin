@@ -199,6 +199,8 @@ TWO = "%n = arith.negf %x : bf16\n%r = math.exp %n : bf16"
     ("mx_gemmini", lanes("%r = arith.subf %y, %x : bf16", "2x5x7", "5x1"), "subtract", (1, 0), None),
     ("atlas", lanes("%r = arith.addf %x, %y : bf16", "2x5x7", "7"), "bias", (0, 1), None),
     ("mx_gemmini", lanes(SCALED, "5x7"), "vpu_scalar", (0, None), 0x3f8d),
+    ("atlas", lanes("%c = arith.constant 0.5 : bf16\n%r = arith.subf %c, %x : bf16", "5x7"),
+     "subtract", (None, 0), 0x3f00),
     ("mx_gemmini", lanes("%r = arith.mulf %x, %y : bf16", "5x7", "5x7"), "multiply", (0, 1), None),
     ("mx_gemmini", lanes(CLAMP.format("0.0"), "5x7"), "maximum", (0, None), 0),
     ("atlas", lanes(CLAMP.format("0.0"), "5x7"), "relu", (0,), None),
@@ -210,6 +212,8 @@ def test_an_operation_on_each_element_is_found_by_its_name(name, program, mappin
     dispatch, = outlined.dispatches(placed)
     found = dispatch.elementwise(design)
     assert (dispatch.mapping, found.operands, found.immediate_bits) == (mapping, operands, number)
+    assert found.immediate_index == (operands.index(None) if number is not None else None)
+    assert found.rounding is None
 
 
 @pytest.mark.parametrize(("name", "program"), [
