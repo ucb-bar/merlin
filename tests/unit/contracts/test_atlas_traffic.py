@@ -1,12 +1,51 @@
-"""Vector transfers must start on a register boundary (LSU.scala, lines 204–215 at 0079c054)."""
+"""Physical operands and addresses at atlas-npu 0079c054."""
 
 import pytest
 
 from merlin.common.paths import repo_root
 from merlin.contracts import load_design
+from merlin.contracts.dialects.machine import operations
+from merlin.contracts.isa import encode
 from merlin.contracts.isa.command_binding import binding_document
 from merlin.contracts.isa.effect_expression import Expr
 from merlin.contracts.isa.effect_memory import constants
+from merlin.contracts.isa.stream import stream_rules
+
+
+def test_matrix_slots_and_pair_alignment():
+    design = load_design(repo_root() / "examples/designs/atlas/spec")
+    modes, rules = design.isa["instructions"], stream_rules(design.isa)
+    assert design.isa["state"]["mreg"]["wraps"]
+    for unit in (0, 1):
+        # Instructions.scala selects bit 25. ScalarCore.scala:189 reads vd(0) and vs2(0).
+        product = f"VMATMUL_MXU{unit}"
+        fields = dict(activation=63, accumulator=1, weight_slot=1)
+        assert encode(modes, product, fields) == 5 << 26 | unit << 25 | 1 << 19 | 63 << 13 | 1 << 7 | 0x77
+        for slot in ("weight_slot", "accumulator"):
+            with pytest.raises(ValueError, match=slot):
+                encode(modes, product, {**fields, slot: 2})
+        for op, field in (("VMATPOP_BF16", "destination"), ("VMATPUSH_ABF16", "source")):
+            name = f"{op}_MXU{unit}"
+            assert not rules[name]["align"]
+            encode(modes, name, {field: 63, "accumulator": 1})
+    relu = operations(design)["vrelu"]["attributes"]
+    for field in ("source", "destination"):
+        assert relu["word_" + field][2] == 2
+        with pytest.raises(ValueError, match=field):
+            encode(modes, "VRELU", {"source": 2, "destination": 4, field: 3})
+
+
+def test_scale_registers_are_written_by_commands_only():
+    spec = repo_root() / "examples/designs/atlas/spec"
+    traffic = binding_document(spec)
+    assert "scale_registers" not in traffic["register_storage"]["scalar_writable"]
+    design = load_design(spec)
+    writers = {op["id"] for op in design.isa["instructions"] for arg in op.get("register_operands", ())
+               if arg["register_file"] == "e8m0_scale_register" and arg["access"] == "write"}
+    assert writers == {"SELI", "SELD"}
+    for name in writers:
+        effect = traffic["command_effects"][name]["register_files"]["e8m0_scale_register"]
+        assert effect == {"memory": "scale_registers", "rows": "1"}
 
 
 @pytest.mark.parametrize("op, access", [("VLOAD", "reads"), ("VSTORE", "writes")])

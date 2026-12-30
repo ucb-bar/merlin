@@ -281,10 +281,9 @@ class AtlasISA(InstructionCatalog):
         transpose("VTRPOSE_XLU", "Transpose an FP8 tile.", body=lanewise("transpose", mreg, source=mreg))
 
 
-# Redirects take effect after one delay slot. Offsets count words, and MREG pairs stay aligned.
+# ScalarCore.scala at 0079c054 checks alignment on VPU pairs only (see AtlasEncoding.VPU).
 STREAM = {
     "delay_slots": 1, "redirect_offset_unit": "instruction_word",
-    "aligned_register_files": ["mreg"],
     "register_access": {
         "index_unit": "csr_index",
         "writable": [0xC00, 0xC01, 0xC10, 0xC11], "read_only": [0xC02, 0xC03],

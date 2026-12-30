@@ -120,8 +120,9 @@ def test_narrow_operand_domain_keeps_its_limit(tmp_path):
             evaluate(bytes([0x78]) + bytes(1023))
 
 
-def test_mxu0_operands_in_exponent_field_15_match_the_stored_rtl_chain():
-    """atlas-torchao's stored SystolicArrayTop run, extended to its K with the same contract."""
+def test_matrix_reduction_orders_match_their_stored_rtl_readbacks():
+    """The two RTL runs share operands and differ in the rounding of their resident partials."""
+    from hashlib import sha256
     import json
 
     from merlin.contracts.dialects.virtual import evaluate_virtual_tile, with_tile_reduction
@@ -139,10 +140,16 @@ def test_mxu0_operands_in_exponent_field_15_match_the_stored_rtl_chain():
     def panel(data, start):
         return b"".join(data[i:i + 32] for i in range(start, len(data), depth))
 
-    partial = evaluate_virtual_tile(design, "mxu0_matmul", panel(x, 0), panel(w, 0))
-    for start in range(32, depth, 32):
-        partial = evaluate_virtual_tile(design, "mxu0_matmul", panel(x, start), panel(w, start), partial)
-    assert partial == words
+    def reduction(mapping):
+        partial = evaluate_virtual_tile(design, mapping, panel(x, 0), panel(w, 0))
+        for start in range(32, depth, 32):
+            partial = evaluate_virtual_tile(design, mapping, panel(x, start), panel(w, start), partial)
+        return partial
+
+    assert reduction("mxu0_matmul") == words
+    tree = reduction("mxu1_matmul")
+    assert tree != words
+    assert sha256(tree).hexdigest() == chain["mxu1_result_sha256"]
 
     changed = bytearray(x)
     changed[changed.index(0x7e)] = 0x7d

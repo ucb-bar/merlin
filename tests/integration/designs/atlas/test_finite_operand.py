@@ -42,9 +42,9 @@ def test_structural_quantizer_bounds(capture):
     pair = match(recipe, source)
     assert [r["source_argument"] for r in pair] == [0, 1]
     assert all(r["assumption"] == "finite binary32 elements" for r in pair)
-    for old, new in (("0.0146484375", "0.015625"), ("-2.400000e+02", "-4.480000e+02"),
+    for old, new in (("0.0146484375", "0.015625"), ("-4.480000e+02", "-2.400000e+02"),
                      ("value = 0.000000e+00", "value = -0.000000e+00"),
-                     ("4.480000e+02", "2.000000e+02"),
+                     ("value = 4.480000e+02", "value = 2.000000e+02"),
                      ("prov.fp8_cast_domain =", "untrusted_fp8_cast_domain =")):
         changed = source.replace(old, new, 1)
         assert changed != source
