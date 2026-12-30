@@ -172,17 +172,21 @@ def command_available(design, trace, commands):
         return Check("command_available", "error", "fail",
                      f"{len(bad)} command(s) this design does not have, first {bad[0]}: {missing[bad[0].name, bad[0].form]}",
                      expected="commands the design has", got=where(bad), fix_hint="use only available commands")
-    if any("progress" in rule for rule in design.isa.get("controllers", {}).values()):
+    if any(rule["kind"] == "launch" for rule in design.isa.get("controllers", {}).values()):
         controller = Controllers(design.isa)
         for cmd in commands:
-            if cmd.name not in controller.progress or cmd.error:
+            if cmd.error:
+                continue
+            owner = controller.owner.get(cmd.name, cmd.name)
+            rule = controller.rules.get(owner)
+            if not rule or rule["kind"] != "launch":
                 continue
             try:
-                controller.check_progress(cmd.name, cmd.fields)
+                controller.issue(cmd.index, cmd.name, cmd.fields)
             except ValueError as error:
                 return Check("command_available", "error", "fail", f"{cmd} {error}",
-                             expected=controller.progress[cmd.name].text, got=where([cmd]),
-                             fix_hint="select a launch that can start or omit the command")
+                             expected="legal settings and a runnable launch", got=where([cmd]),
+                             fix_hint="check the current slot's setup and the launch operands")
     return Check("command_available", "error", "pass", "every command is one the design has")
 
 

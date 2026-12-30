@@ -32,6 +32,25 @@ def _facts(scale_depth=128):
     ])
 
 
+def test_named_commands_still_need_matching_rtl():
+    facts = _facts()
+    facts.top = "Other"
+    with pytest.raises(ValueError, match="matching design"):
+        load_target(MX / "spec", facts)
+    facts.top = "Gemmini"
+    catalog = facts.facts[0].value
+    catalog["field_width"] = 6
+    with pytest.raises(ValueError, match="selector pattern"):
+        load_target(MX / "spec", facts)
+    catalog["field_width"] = 7
+    catalog["entries"][0]["value"] ^= 1
+    with pytest.raises(ValueError, match="selector value"):
+        load_target(MX / "spec", facts)
+    facts.facts.append(facts.facts[0])
+    with pytest.raises(ValueError, match="one RTL command catalog"):
+        load_target(MX / "spec", facts)
+
+
 @pytest.fixture(scope="module")
 def target():
     return load_target(MX / "spec", _facts())

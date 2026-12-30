@@ -681,6 +681,11 @@ def test_format_resolution_requires_a_product_and_all_live_settings():
         assert loop["reduction"]["status"] == "unproved_sequence"
         loop["product_sequence"] = {"groups": 1}
         resolve_product(loop, target, env, set())
+        assert loop["reduction"]["status"] == "unknown_selector"
+        env.update(A_lut=0, B_lut=0, uselut=codes[2], fmt_a=codes[0], fmt_w=codes[1])
+        resolve_product(loop, target, env | {"A_lut": 16}, set())
+        assert loop["reduction"]["status"] == ("selected" if codes[2] else "unsupported_mode")
+        resolve_product(loop, target, env, set())
         assert loop["reduction"]["reduction"] == expected
         assert loop["reduction"]["scope"] == "product_only"
         resolve_product(loop, target, env, {fields[0]})

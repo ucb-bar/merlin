@@ -39,7 +39,7 @@ def remember(target: Settings, latest: dict, relative_keys: set, name: str, fiel
         if command != name or f"{form}.{selector}" not in fields:
             continue
         value, head = fields[f"{form}.{selector}"], f"{prefix}.{selector}"
-        if value is None:  # any bank may have changed
+        if value is None or f"{form}.{selector}" in relative:  # any bank may have changed
             for key in [k for k in latest if k.startswith(head) and k[len(head):len(head) + 1].isdigit()]:
                 latest[key] = None
             continue
@@ -79,10 +79,14 @@ def resolve_product(loop: dict, target: Target, env: dict, relative: set) -> Non
         return
     values = [None if name in relative else env.get(name) for name in modes["fields"]]
     product = loop["reduction"] = {"scope": modes["scope"], "values": values}
+    guard = target.hardware_loops[loop["command"]].product_when
+    enabled = guard({key: env.get(key) for key in guard.names if key not in relative}) if guard else 1
     if "product_sequence" not in loop:
         product["status"] = "unproved_sequence"
-    elif None in values:
+    elif None in values or enabled is None:
         product["status"] = "unknown_selector"
+    elif enabled != 1:
+        product["status"] = "unsupported_mode"
     else:
         case = next((case for case in modes["cases"] if case["values"] == values), None)
         if case is None:
@@ -182,6 +186,8 @@ class Execution:
                     continue  # already a resolved controller setting
                 index = fields[field]
                 fields[field] = 0 if not index and reg.get("hardwired_zero") else (scalar or {}).get(index)
+        if target.roles.get(name) == "config" and (error := target.layouts[name].setting_error(form, fields, set())):
+            raise ValueError(f"{name}: {error}")
         transition = self.controllers.issue(step, instruction, operands)
         row = {"form": key, "transition": transition, "step": step}
         if target.roles.get(name) == "unsupported":

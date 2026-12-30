@@ -3,9 +3,16 @@
 from itertools import product
 from math import prod
 
-from merlin.contracts.isa.encoding import ReservedBitsError, decode, decode_payload, encode, encode_payload, unnamed
+from merlin.contracts.isa.encoding import (
+    ReservedBitsError,
+    decode,
+    decode_payload,
+    encode,
+    encode_payload,
+    unnamed,
+)
 from merlin.contracts.isa.fields import OperandField
-from merlin.contracts.isa.transitions import Controllers, NoProgress
+from merlin.contracts.isa.transitions import Controllers, InvalidSettings, NoProgress
 
 
 def _bits(mask):
@@ -57,7 +64,9 @@ def padding(isa, words):
                 row["padding"] = {"word": _probe(mode, sample["word"], lambda w: decode(modes, w))}
                 for reg in form["registers"] if form else ():
                     name, args = reg["register"], sample["registers"]
-                    row["padding"][name] = _probe(reg, args[name], lambda v: decode_payload(mode, {**args, name: v}))
+                    row["padding"][name] = _probe(
+                        reg, args[name], lambda v, m=mode, payload=args, key=name: decode_payload(m, {**payload, key: v}),
+                    )
             except ValueError as error:
                 row.update(status="blocked", reason=str(error))
 
@@ -193,20 +202,69 @@ def _rotation(trace, name, rule):
     return {"scope": "two accepted launches from reset", "sampled_fields": sampled, "cases": bases}
 
 
+def _settings(trace, name, rule, high):
+    """Find compatible boundary samples. A presence bit can itself prohibit a setting."""
+    guard = trace.machine.requirements.get(name)
+    commands = rule["configured_by"]
+    if not guard:
+        return dict.fromkeys(commands, high)
+
+    # Only omit a command if writing it rules out the launch for *every* payload.
+    # Evaluate with all other inputs unknown and verify the refusal on encoded words.
+    selected = {}
+    for command in commands:
+        if command in guard.names and guard({command: 1}) == 0:
+            trial = _Trace(trace.isa, trace.words)
+            trial.launch_fields = trace.launch_fields
+            trial.send(command)
+            try:
+                trial.send(name)
+            except InvalidSettings:
+                if trial.machine.cursor[name]:
+                    raise ValueError("a refused setting rotated its slot") from None
+            else:
+                raise ValueError(f"{command}: invalid setting accepted")
+            continue
+        selected[command] = high
+
+    candidates = {}
+    for command in selected:
+        if any(key.startswith(command + ".") for key in guard.names):
+            choices = {}
+            for sample in (high, not high):
+                word, _, raw = trace.packet(command, high=sample)
+                _, fields, _, _ = trace.machine.resolve(word, registers=raw)
+                choices[sample] = {f"{command}.{key}": value for key, value in fields.items()}
+            candidates[command] = choices
+
+    if len(candidates) > 12:
+        raise TimeoutError("launch settings exceed the boundary probe budget")
+    word, _, raw = trace.packet(name, overrides=trace.launch_fields.get(name))
+    _, fields, _, _ = trace.machine.resolve(word, registers=raw)
+    for values in product(*candidates.values()):
+        inputs = rule["resets"] | dict.fromkeys(selected, 1) | fields
+        choice = dict(zip(candidates, values, strict=True))
+        for command, sample in choice.items():
+            inputs.update(candidates[command][sample])
+        if guard(inputs) == 1:
+            return selected | choice
+    raise ValueError("no compatible boundary samples for the launch settings")
+
+
 def _launch(trace, name, rule):
     seen = []
     for slot in range(rule["slots"]):
         writers = {}
-        for command in rule["configured_by"]:
+        for command, high in _settings(trace, name, rule, slot != 0).items():
             # An overwritten configuration must be attributed to its last writer.
-            trace.send(command, high=slot == 0)
+            trace.send(command, high=not high)
             writers[command] = len(trace.events)
-            trace.send(command, high=slot != 0)
+            trace.send(command, high=high)
         result = trace.send(name)
         if result["slot"] != slot or result["unset"]:
             raise ValueError("incomplete or incorrectly selected slot")
         for key, writer in result["writers"].items():
-            if writer != writers[key.partition(".")[0]]:
+            if writer != writers.get(key.partition(".")[0]):
                 raise ValueError(f"{key}: stale writer")
         seen.append(result)
     for slot, before in enumerate(seen):

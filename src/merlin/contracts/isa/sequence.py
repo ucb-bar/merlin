@@ -4,18 +4,18 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import ClassVar
 
-from ..formulas import Formula
+from ..formulas import Formula, all_of
 from ..views import Record
 from .equations import Equations, LoopInputs, Scalar
 from .launch_rows import RowUse
 from .projections import LoadPort
 from .rocc import Instruction, InstructionCatalog
 from .rocc_binding import Fields, settings
-from .traversal import Launch
+from .traversal import Launch, ProductStages
 
 
 class Setup:
@@ -46,19 +46,16 @@ class Registers:
     """Bind by command identity even when two settings have identical field names."""
 
     def __init__(self, isa: InstructionCatalog, launch: str, ports: Setup | None = None) -> None:
-        named = next(
-            (
-                group.ports
-                for rule, group in isa.sequencers
-                if rule.launch.name == launch
-            ),
-            {},
-        )
+        family = next((group for rule, group in isa.sequencers if rule.launch.name == launch), None)
+        named = family.ports if family else {}
+        self._guard = family.launch_guard if family else None
         if named and ports is not None:
             raise ValueError("declare setup ports once, on the ISA or on the sequence")
         ports = ports or Setup(**named)
         if not ports.roles:
             raise ValueError("expected at least one named setup port")
+        if any(hasattr(type(self), key) for key in ports.roles):
+            raise ValueError("setup port shadows a register method")
         fields = settings(isa, launch, *ports.roles.values())
         self._groups = dict(zip(ports.roles, fields, strict=True))
         self._slots = int(isa.controllers[launch]["slots"])
@@ -99,6 +96,7 @@ class Sequencer(ABC):
     """
 
     local_rows: ClassVar[tuple[RowUse, ...]] = ()
+    product_when: ClassVar[Formula | None] = None
     command: ClassVar[str]
     setup: ClassVar[Setup | None] = None
     source: ClassVar[str]
@@ -106,13 +104,23 @@ class Sequencer(ABC):
     overwrites: ClassVar[Mapping[str, Scalar]]
     constants: ClassVar[Equations]
 
-    def __init__(self, isa: InstructionCatalog) -> None:
+    def __init__(self, isa: InstructionCatalog, *, products: ProductStages | None = None) -> None:
         self._isa = isa
+        self._products = products
         self.registers = Registers(isa, self.command, self.setup)
+
+    @property
+    def products(self) -> ProductStages:
+        if self._products is None:
+            raise ValueError("sequence has no bound product stages")
+        return self._products
 
     def load_port(self, command: str) -> LoadPort:
         """Resolve an explicit load's pitch and retained fields inside a sequencer."""
         return LoadPort.resolve(self._isa, command)
+
+    def load_ports(self, *commands: str) -> tuple[LoadPort, ...]:
+        return tuple(self.load_port(command) for command in commands)
 
     @abstractmethod
     def inputs(self) -> LoopInputs: ...
@@ -131,16 +139,26 @@ class Sequencer(ABC):
             raise ValueError(
                 "declare exactly one read and one write footprint per launch"
             )
+        when, rows = self.when, self.local_rows
+        read, write = reads[0], writes[0]
+        guard = self.registers._guard
+        if guard is not None:
+            def checked(condition: Formula | None) -> Formula:
+                return guard if condition is None else all_of(guard, condition)
+
+            when = checked(when)
+            rows = tuple(replace(use, requires=checked(use.requires)) for use in rows)
+            read = {**read, "requires": checked(read.get("requires"))}
+            write = {**write, "requires": checked(write.get("requires"))}
         return Launch(
-            source=self.source, local_rows=self.local_rows,
+            source=self.source, local_rows=rows, product_when=self.product_when,
             inputs=self.inputs(),
             constants=dict(self.constants),
             equations=(Equations(*(s.equations for s in stages)),),
-            when=self.when,
+            when=when,
             counts=Equations(*(s.counts for s in stages)),
             overwrites=dict(self.overwrites),
-            reads=reads[0],
-            writes=writes[0],
+            reads=read, writes=write,
         )
 
 

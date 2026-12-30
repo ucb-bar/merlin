@@ -29,8 +29,8 @@ def _symbols(value: HardwareLoop | Footprint) -> set[str]:
     if isinstance(value, Footprint):
         return value.names
     expressions = [expr for _, expr in (*value.values, *value.unrolls_to, *value.overwrites)]
-    if value.unrolls_when is not None:
-        expressions.append(value.unrolls_when)
+    guards = value.progress, value.requires, value.unrolls_when, value.product_when
+    expressions.extend(x for x in guards if x is not None)
     return {name for expr in expressions for name in expr.names}
 
 
@@ -58,6 +58,39 @@ def _operands(instructions: list[Record]) -> Iterator[State]:
                 if len(path) == 2 and type(path[0]) is int:
                     path[0] = f"{bank}{path[0]}"
                 yield State(writer, prefix + ".".join(map(str, path)), op["id"])
+
+
+def _instruction_effects(instructions: list[Record], programming: Record, roles: dict[str, str],
+                         effects: dict[str, Record]) -> None:
+    """Show instruction-level effects without granting the scheduler an inferred footprint."""
+    from .vector_memory import TransferBinding
+
+    for route in programming.get("packet_pipeline", {}).get("routes", ()):
+        name = route["instruction"]
+        roles.setdefault(name, "packet")
+        effects.setdefault(name, {}).setdefault("routes", []).append(route)
+
+    for op in instructions:
+        name = op["id"]
+        effect = effects.setdefault(name, {})
+        for key in ("lane_operation", "lane_transfer", "mask_control", "warp_operation", "local_barrier",
+                    "lane_fence", "vector_operation", "vector_transfer", "scalar"):
+            if key in op:
+                roles.setdefault(name, key)
+                effect[key] = op[key]
+        if "vector_transfer" in op:
+            effect["direction"] = "store" if TransferBinding.read(op).store else "load"
+        forms = op.get("payloads") or [op]
+        restricted = {
+            form.get("name", name): form["availability"] for form in forms
+            if form.get("availability", "available") != "available"
+        }
+        if restricted:
+            effect["availability"] = restricted
+        roles.setdefault(name, "unavailable" if len(restricted) == len(forms) else "unresolved")
+        effect.setdefault("local", "unresolved")
+        effect.setdefault("read_footprint", False)
+        effect.setdefault("write_footprint", False)
 
 
 def describe_architecture(design: Design, binding: Record, aliases: dict[str, str]) -> Record:
@@ -116,7 +149,22 @@ def describe_architecture(design: Design, binding: Record, aliases: dict[str, st
             effect["writeback"] = kernel.record()["writeback"]
             if kernel.program:
                 effect["program"] = kernel.program.record()
+    effects = indexed | {
+        names[name]: {
+            "local": _scope(doc, name),
+            "read_footprint": name in reads,
+            "write_footprint": name in writes,
+        }
+        for group in doc["roles"].values()
+        for name in group
+    }
+    _instruction_effects(instructions, programming, roles, effects)
     limits = []
+    if any("mask_control" in op or "vector_operation" in op for op in instructions):
+        limits.append(
+            "Active lanes and synchronization rules describe observed instructions. "
+            "Issue timing and physical memory visibility require separate evidence."
+        )
     if doc.get("register_storage"):
         limits.append(
             "The row allocator does not allocate register groups or verify scalar, vector and DMA timing."
@@ -137,7 +185,10 @@ def describe_architecture(design: Design, binding: Record, aliases: dict[str, st
             for (src, dst, kind), ops in sorted(paths.items())
         ],
         "state_consumers": {key: sorted(consumers[key]) for key in sorted(consumers)},
-        **{k: programming[k] for k in ("store_updates", "issue_selectors") if k in programming},
+        **{k: programming[k] for k in (
+            "issue_order", "issue_selectors", "store_updates", "hazard_policy", "wait_instructions",
+            "retirement", "completion",
+        ) if k in programming},
         "banks": banks,
         "controllers": {
             name: {
@@ -145,19 +196,15 @@ def describe_architecture(design: Design, binding: Record, aliases: dict[str, st
                 "setup": list(loop.configured_by),
                 "order": list(loop.product_order),
                 "resets": dict(loop.resets),
+                **{key: expr.text for key, expr in (
+                    ("progress", loop.progress), ("requires", loop.requires),
+                    ("unrolls_when", loop.unrolls_when), ("product_when", loop.product_when),
+                ) if expr is not None},
                 "invalidates_when": {key: expr.text for key, expr in loop.overwrites},
             }
             for name, loop in loops.items()
         },
-        "effects": indexed | {
-            names[name]: {
-                "local": _scope(doc, name),
-                "read_footprint": name in reads,
-                "write_footprint": name in writes,
-            }
-            for group in doc["roles"].values()
-            for name in group
-        },
+        "effects": effects,
         "analysis_limits": limits,
     }
 

@@ -68,6 +68,9 @@ def test_banks_unknown_flags_and_relative_values():
     assert latest["SET.f.unit0.mode"] == 4
     issue(0, 0, 1, 7)
     assert latest["SET.f.unit0.mode"] == 1
+    uncertain = {"f.unit": 1, "f.patch": 0, "f.mode": 2, "f.pitch": 4}
+    remember(target, latest, relative, "SET", uncertain, {"f.unit"})
+    assert latest["SET.f.unit0.mode"] is latest["SET.f.unit1.mode"] is None
 
 
 def test_full_then_partial_config_preserves_previous_modes():

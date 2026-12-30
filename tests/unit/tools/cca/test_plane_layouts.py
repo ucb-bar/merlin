@@ -112,6 +112,7 @@ def test_unsupported_plane_geometry_cannot_establish_producer(payload):
 
 @pytest.mark.parametrize("settings,bounds,launch,expected", [
     (0x1C004, 0x1000080008, 0x80000000238, [[0, 2048], [14336, 16384], [2048, 4096]]),
+    (0x1C004, 0x800040004, 0x20000000238, [[0, 512], [15872, 16384], [512, 1024]]),
     (0x1E804, 0x800040004, 0x200000002B8, [[0, 512], [15872, 16384], None]),
     (0x1E804, 0x800040004, 0x20000000238, [[0, 512], [15872, 16384], [512, 2560]]),
 ])
@@ -128,3 +129,16 @@ def test_resident_rows_match_lifted_instructions(settings, bounds, launch, expec
     else:
         missing = from_instructions(target, commands[1:])
         assert missing["local_rows"][-1]["status"] == "unproved_conditions"
+
+
+@pytest.mark.parametrize("settings,bounds", [
+    (0x1C004, 0x800030004),  # Incomplete FP8 column group.
+    (0x1E004, 0x800040004),  # Different activation and weight widths.
+    (0x8001E804, 0x800040004),  # Invert only the weight format.
+])
+def test_unqualified_result_layout_keeps_input_ranges(settings, bounds):
+    target = load_target(MX / "spec", _facts())
+    commands = [(0, settings, 1 << 48), (9, 0, bounds), (24, 0, 16384), (8, 0, 0x20000000238)]
+    lhs, rhs, out = from_instructions(target, commands)["local_rows"]
+    assert lhs["status"] == rhs["status"] == "resolved"
+    assert out["status"] == "unproved_conditions" and "rows" not in out

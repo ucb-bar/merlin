@@ -11,7 +11,7 @@ from merlin.contracts.isa.effect_memory import constants
 from merlin.contracts.isa.execution import loop_env, remember
 from merlin.contracts.isa.launch_rows import reused_rows
 from merlin.contracts.isa.semantics import describe, partial_settings
-from merlin.contracts.isa.transitions import Controllers, NoProgress
+from merlin.contracts.isa.transitions import Controllers, InvalidSettings, NoProgress
 from merlin.contracts.model import Design
 from merlin.contracts.views import Record
 
@@ -44,12 +44,15 @@ def project(receiver: Design, decoded: Sequence[Record]) -> Iterator[tuple[int, 
         if not name or name in doc["roles"].get("unsupported", ()):
             return
         fields = {k: v for r in packet["fields"].values() for k, v in r.items()}
+        layout = layouts[name]
+        prefix = packet["form"] + "." if len(layout.forms) > 1 else ""
+        operands = {prefix + k: v for k, v in fields.items()}
+        if name in doc["roles"].get("config", ()) and layout.setting_error(packet["form"], operands, set()):
+            return
         try:
             transition = controllers.issue(index, instruction, fields)
-        except NoProgress:
+        except (InvalidSettings, NoProgress):
             return
-        prefix = packet["form"] + "." if len(layouts[name].forms) > 1 else ""
-        operands = {prefix + k: v for k, v in fields.items()}
         if transition and transition["action"] == "launch":
             if name not in loops:
                 return

@@ -581,8 +581,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
             if inst is None and pattern is None:
                 stop = {"reason": f"word 0x{word:08x} is neither a scalar instruction nor a decoded command", "pc": pc}
                 break
-            event, values, fields, relative = _record(state, target, program, pc, word, pattern, asm, inst is not None,
-                                                      sites, events, max_events)
+            event, values, fields, relative, form = _record(
+                state, target, program, pc, word, pattern, asm, inst is not None, sites, events, max_events,
+            )
             if event is not None and target.effects:
                 event["host_writes_since_previous"] = host_writes
                 host_writes = []
@@ -603,6 +604,11 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                 if hl is not None and lost_controller_state:
                     stop = {"pc": pc, "reason": "controller slot is unknown after an unsupported command"}
                     break
+                if hl is not None or name in configures or target.roles.get(name) == "config":
+                    error = target.layouts[name].setting_error(form, fields, relative)
+                    if error:
+                        stop = {"pc": pc, "reason": f"{name}: {error}"}
+                        break
                 if hl is not None and hl.progress is not None:
                     guard = hl.progress
                     live = guard({k: fields.get(k) for k in guard.names if k not in relative})
@@ -614,6 +620,11 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     in_slot = launches[name] % hl.slots
                     bank = banks[name][in_slot]
                     env, relative = _loop_env(hl, bank, env, relative)
+                    if hl.requires:
+                        sampled = {key: env.get(key) for key in hl.requires.names if key not in relative}
+                        if hl.requires(sampled) != 1:
+                            stop = {"pc": pc, "reason": f"{name}: slot {in_slot} does not establish {hl.requires.text}"}
+                            break
                 if target.local is not None:
                     local, bad = target.local.decode(fields)
                     for field_name, memory in bad:
@@ -917,7 +928,7 @@ def _record(state, target, program, pc, word, pattern, asm, native, sites, event
 
     Returns the event (``None`` past the limit), the register operand values, the field values, and
     the names of the operands and fields computed from the stack pointer the lift chose, which are
-    used for effects but recorded as unknown.
+    used for effects but recorded as unknown. Keep the selected form even past the event limit.
     """
     name = pattern.name if pattern else asm.split()[0]
     site = sites.get(pc)
@@ -936,7 +947,7 @@ def _record(state, target, program, pc, word, pattern, asm, native, sites, event
         if state.relative(state.reg_ids[index]):
             relative.add(r)
         site["operands"][r][1].add(None if r in relative else state.regs[index])
-    form = _form(layout, word, values)
+    form = _form(layout, word, {k: v for k, v in values.items() if k not in relative})
     if layout.forms:
         site["forms"][form or "unknown"] += 1
     field_values, shown = {}, {}
@@ -958,7 +969,8 @@ def _record(state, target, program, pc, word, pattern, asm, native, sites, event
                                   **({"relative": True} if r in relative else {})} for r, (v, w, n) in values.items()},
                  "fields": shown}
         events.append(event)
-    return event, values, field_values, relative | {f["name"] for f, _ in site["fields"] if f["from"] in relative}
+    relative.update(f["name"] for f, _ in site["fields"] if f["from"] in relative)
+    return event, values, field_values, relative, form
 
 
 def _reg_index(name: str) -> int:

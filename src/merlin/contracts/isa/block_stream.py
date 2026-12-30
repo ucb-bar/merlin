@@ -146,7 +146,7 @@ class ResidentProduct:
         models = (self.controller, *others)
         if len({model.command for model in models}) != len(models):
             raise ValueError("a launch has more than one sequencer model")
-        loops = {model.command: model(bus.isa).expand() for model in models}
+        loops = {model.command: model(bus.isa, products=bus.stages).expand() for model in models}
         name = self.controller.command
         addresses = (self.left_base, self.right_end, *self.unused_addresses)
         if len(set(addresses)) != len(addresses) or set(addresses) - loops[name].inputs.addresses.keys():
