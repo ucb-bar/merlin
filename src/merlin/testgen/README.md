@@ -17,6 +17,22 @@ Follow [fusion and dispatch discovery, numerical recipe selection, and OOT captu
 | Which equivalent tile or readout programs can we exhibit? | [eqsat.generate](eqsat/experiment.py), [row-packing experiment](eqsat/rows.py) | `merlin design eqsat` writes the e-graph, alternatives, and proof artifacts for the chosen rule. |
 | How do I publish the applicable tests together? | [capsules.write_capsules](capsules/generate.py), [proof writer](capsules/proofs.py) | `merlin design capsules` writes the suite under the OOT repository's `tests/capsules/`. |
 
+## Sweep a frozen compiler
+
+Keep the compiler fixed and use a separate seed after selection. For example, with reviewed RTL facts and a pinned image runner, run
+
+```sh
+MERLIN_EVAL_SEED=379 merlin design study-panel examples/designs/atlas/spec \
+  --facts "$MERLIN_RTL_FACTS" --image-runner "$MERLIN_IMAGE_RUNNER" \
+  --out out/scratch/study.json --emit-dense-sweep out/scratch/sweep
+merlin oot grade-images "$COMPILER" --design examples/designs/atlas/spec \
+  --panel out/scratch/sweep/image-panel.json --out out/scratch/sweep-result
+```
+
+Each curve changes one dimension about a single tile. The K curve crosses the capacity for both operand strips.
+`sweep.json` records useful and padded MACs, storage, and omitted points. Storage estimates describe residency.
+Measure traffic from execution. Some shapes recur in development, so report these curves separately from unseen grids.
+
 ## Run a small test
 
 From the repository root, generate inputs and an exact integer reference in `test.json`.

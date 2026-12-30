@@ -3,7 +3,7 @@ import pytest
 from merlin.testgen.workload.study_dataflow import attention_chains
 from merlin.testgen.workload.study_geometry import attention_candidates, landmarks, matmul_geometry, operand_obligation, shape_probes
 from merlin.testgen.workload.study_operators import attention_products, compact_geometry, convolution_options
-from merlin.testgen.workload.study_panel import _cover, _shapes
+from merlin.testgen.workload.study_panel import _cover, _shapes, dense_sweep
 from merlin.testgen.workload.study_precision import choose_schedules, dense_holdout
 from merlin.testgen.workload.study_timing import _shared_witness_shapes, _witness_weight_boundary
 
@@ -31,6 +31,37 @@ def test_dense_holdout_avoids_visible_geometry_on_every_axis():
         (axis, offset) for axis in "mkn" for offset in (-1, 1)
     }
     assert visible not in {tuple(c["shape_mkn"]) for c in cases.values()}
+
+
+@pytest.mark.parametrize(("target", "mapping", "width"), [("gemmini", "matmul", 4), ("atlas", "mxu1_matmul", 2)])
+def test_dense_sweep_keeps_two_axes_fixed_and_crosses_operand_capacity(target, mapping, width):
+    from dataclasses import replace
+    from pathlib import Path
+
+    from merlin.contracts import load_design
+
+    design = load_design(Path(__file__).parents[2] / "examples/designs" / target / "spec")
+    views = ("software", "numerics", "configuration", "isa", "application")
+    design = replace(design, **{name: dict(getattr(design, name), target="alternative") for name in views})
+    spec = design.software["mappings"][mapping]
+    m, n, k = spec["tile"]
+    tile = (m, k, n)
+    contract = {"mapping": mapping, "logical_tile_mkn": tile}
+    if width == 4:
+        contract["tile_mkn"] = tile
+    report = {"design_sha256": design.sha256, "functional_mapping_contracts": [contract]}
+    rows = dense_sweep(design, report)["performance_candidates"].values()
+    center, = [row for row in rows if row["shape_mkn"] == tile]
+    assert center["axes"] == ["m", "k", "n"]
+    assert center["useful_macs"] == center["padded_macs"] == m * k * n
+    assert center["padded_storage_bytes"]["accumulator"] == width * m * n
+    assert all(sum(a != b for a, b in zip(tile, row["shape_mkn"], strict=True)) <= 1 for row in rows)
+    capacity = design.memory(spec["operand_storage"])["bytes"]
+    boundary = capacity // ((m + n) * k) * k
+    depth = {row["shape_mkn"][1]: row["padded_storage_bytes"]["single_operands"] for row in rows if "k" in row["axes"]}
+    assert depth[boundary - 1] == depth[boundary] <= capacity < depth[boundary + 1]
+    with pytest.raises(ValueError, match="exact design"):
+        dense_sweep(design, report | {"design_sha256": "stale"})
 
 
 def test_boundary_candidates_use_padded_extents_and_buffer_occupancy():
