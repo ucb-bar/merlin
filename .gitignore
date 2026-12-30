@@ -1,6 +1,5 @@
 # Generated state stays local.
 /out/
-/merlin-review.code-workspace
 /.venv/
 # uv run and uv sync write a lock; this repository keeps none (merlin setup uses uv pip).
 /uv.lock
@@ -11,5 +10,24 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.hypothesis/
+.tox/
+.coverage
+htmlcov/
 *.egg-info/
+/build/
+/dist/
+/venv/
 /tmp/
+.tmp/
+.env.local
+.ipynb_checkpoints/
+# Lean build output of the proofs.
+.lake/
+*.olean
+# Editor and operating-system files.
+.idea/
+*.code-workspace
+*.swp
+.DS_Store
