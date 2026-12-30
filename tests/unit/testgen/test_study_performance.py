@@ -3,6 +3,8 @@ from copy import deepcopy
 from tests.assertions import raises
 
 from merlin.common.digest import canonical_sha256
+from merlin.common.paths import repo_root
+from merlin.contracts import load_design
 from merlin.testgen.workload.study_performance import performance_gate
 
 
@@ -111,3 +113,138 @@ def test_small_module_windows_are_derived_and_accumulate_in_i32():
     output = model(image)
     assert output.dtype == torch.int32
     assert output[0, :, 1, 1].tolist() == [27 * 127 * -128 + b for b in [42, -13]]
+
+
+def test_readout_pair_uses_declared_column_groups_and_preserves_tail():
+    from types import SimpleNamespace
+
+    import pytest
+
+    from merlin.testgen.workload.study_timing import _readout_pair, deployed
+
+    torch = pytest.importorskip("torch")
+    design = load_design(repo_root() / "examples/designs/gemmini/spec")
+    mapping = next(key for key, exits in design.software["readout_bindings"].items()
+                   if exits.get("raw", {}).get("bias_preload") and exits.get("scaled", {}).get("scale_columns"))
+    m, n, k = design.software["mappings"][mapping]["tile"]
+    width = design.software["readout_bindings"][mapping]["scaled"]["scale_columns"]
+    window = {"input": [1, k, m, m], "weight": [3 * width, k, 3, 3],
+              "stride": [1, 1], "dilation": [1, 1], "padding": [1, 1]}
+    compact, runs = _readout_pair(design, mapping, [window], (m, k, n), development=True)
+    assert runs == (width, 1) and compact["weight"][0] == width + 1
+    assert _readout_pair(design, mapping, [window], (m, k, n), development=False) == (window, (width,) * 3)
+    unsupported = SimpleNamespace(software={"readout_bindings": {mapping: {"raw": {}}}})
+    assert _readout_pair(unsupported, mapping, [window], (m, k, n), development=True) is None
+
+    acc = torch.tensor([[-1, 3, 5, 1024], [256, 257, 258, 259]], dtype=torch.int32)
+    model = deployed(lambda x: x, ((3, 0.5), (1, 0.25)))
+    assert model(acc).tolist() == [[0, 2, 2, 127], [127, 127, 127, 65]]
+
+
+def test_saturating_readouts_prefer_matched_padding_and_distinct_witnesses():
+    from merlin.testgen.workload.study_timing import _saturating_windows, _writeback_shape
+
+    design = load_design(repo_root() / "examples/designs/gemmini/spec")
+    mapping = next(k for k, r in design.software["readout_bindings"].items() if r["raw"].get("bias_preload"))
+    tile = (8, 16, 8)
+    first = dict(input=[1, 32, 20, 20], weight=[64, 32, 3, 3], padding=[1, 1], dilation=[1, 1], stride=[1, 1])
+    valid = first | {"padding": [0, 0]}
+    windows = [first, valid | {"stride": [2, 2]}, valid]
+    assert list(_saturating_windows(design, mapping, windows, tile, development=False)) == [first, valid]
+    a, b = _saturating_windows(design, mapping, windows, tile, development=True)
+    assert a != first and a | {"padding": b["padding"]} == b
+    assert a["weight"] == [16, 32, 3, 3]
+    report = {"performance_candidates": {
+        key: dict(mapping=mapping, shape_mkn=shape, application_occurrences=sites)
+        for key, shape, sites in (("long", (48, 256, 64), 1), ("short", (32, 16, 48), 3),
+                                  ("synthetic", (64, 1, 64), 0))}}
+    assert _writeback_shape(report, mapping, tile, development=False) == (32, 16, 48)
+
+
+def test_public_modules_reproduce_packed_goldens_from_the_same_parameters(tmp_path):
+    import runpy
+
+    import pytest
+
+    from merlin.testgen.workload.study_timing import _biased_capture, _linear_twin, _module_twin
+
+    torch = pytest.importorskip("torch")
+    options = dict(stride=(2, 1), padding=(1, 0), dilation=(1, 1), groups=1)
+    kernel = (3, 2, 3, 5)
+    packed = _biased_capture(tmp_path, "window", 41, (2, 7, 9, 3), kernel, options)
+    conv = _module_twin(packed, kernel, options)
+    weight = torch.arange(-24, 24, dtype=torch.int8).reshape(8, 6)
+    x = torch.arange(-8, 8, dtype=torch.int8).reshape(2, 8)
+    expected = ((x.int() @ weight.int()).float() * 0.5).round().clamp(-128, 127).to(torch.int8)
+    linear = _linear_twin(("projection", tmp_path / "projection", (weight, x), [expected.numpy()]), 0.5)
+    for (_, path, inputs, outputs), layer in [(conv, torch.nn.Conv2d), (linear, torch.nn.Linear)]:
+        graph = torch.export.load(path / "program.pt2")
+        golden = torch.from_numpy(outputs[0])
+        assert torch.equal(graph.module()(*inputs), golden)
+        case = runpy.run_path(str(path / "program.py"))["Case"]()
+        assert isinstance(case.layer, layer)
+        assert torch.equal(case(*graph.state_dict.values(), *inputs), golden)
+    with pytest.raises(ValueError, match="int32 PyTorch CPU"):
+        _module_twin(packed, kernel, options | {"dilation": (1, 2)})
+
+
+def test_border_representation_preserves_bias_weights_and_integer_outputs():
+    import pytest
+    from merlin.testgen.workload.study_timing import _window_pair
+
+    torch = pytest.importorskip("torch")
+    source = dict(input=[2, 3, 8, 11], weight=[7, 3, 2, 3], dilation=[1, 1], groups=1)
+    for padding, stride in (([0, 2], [2, 1]), ("same", [1, 1])):
+        window = dict(source, padding=padding, stride=stride)
+        (_, first, original), (_, second, extended) = _window_pair(window, "test")
+        assert original[0].shape != extended[0].shape
+        assert original[1] is extended[1] and original[2] is extended[2]
+        assert torch.equal(first(*original), second(*extended))
+        assert torch.equal(original[0], next(_window_pair(window, "test"))[2][0])
+
+
+def test_window_holdout_changes_one_spatial_axis_and_respects_bias_contract(monkeypatch):
+    from types import SimpleNamespace
+    from merlin.testgen.workload import study_timing as timing
+
+    window = dict(input=[1, 4, 13, 17], weight=[5, 4, 3, 5], padding=[1, 2], stride=[1, 1])
+    binding = {"bias_preload": True}
+    target = SimpleNamespace(software={"readout_bindings": {"dot": {"raw": binding}},
+                                      "mappings": {"dot": {"operand_storage": "data"}}},
+                             memory=lambda _: {"bytes": 2048})
+    proof = {"sum_abs_bound": 4096, "accumulator_signed_bits": 32}
+    monkeypatch.setattr(timing, "_captured_windows", lambda *_: [window])
+    monkeypatch.setattr(timing, "signed_dot_derivation", lambda *_: proof)
+
+    def inputs(holdout):
+        return [w["input"] for w in timing._streaming_pairs(target, {}, "dot", holdout=holdout)]
+
+    assert inputs(False) == [[2, 4, 13, 17]]
+    assert inputs(True) == [[2, 4, 14, 17], [2, 4, 13, 18]]
+    proof["accumulator_signed_bits"] = 12
+    assert inputs(True) == []
+    proof["accumulator_signed_bits"] = 32
+    binding.clear()
+    assert inputs(False) == []
+
+
+def test_holdout_rejects_renamed_and_reordered_operands(tmp_path):
+    import json
+    from merlin.testgen.workload.study_panel import verify_input_split
+
+    def panel(name, widths):
+        root = tmp_path / name
+        (root / "bundle").mkdir(parents=True)
+        args = [{"shape": [width, 3], "dtype": "i8"} for width in widths]
+        data = {"programs": [{"name": name, "arguments": args}]}
+        (root / "bundle/bundle.json").write_text(json.dumps(data))
+        return root
+
+    public = panel("layer", [2, 5, 2])
+    copy = panel("other_name", [5, 2, 2])
+    distinct = panel("two_inputs", [2, 5])
+    verify_input_split([public, None], [distinct])
+    with raises(ValueError, contains="repeats the input signature"):
+        verify_input_split([public], [copy])
+    with raises(ValueError, contains="repeats the input signature"):
+        verify_input_split([], [public, copy])

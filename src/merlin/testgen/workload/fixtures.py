@@ -80,10 +80,37 @@ class ScaledDotProductAttention(torch.nn.Module):
 
 
 class SignedAttention(torch.nn.Module):
+    """Exact signed integer logits with a floating softmax and value product."""
+
+    def __init__(self, scale=None):
+        super().__init__()
+        self.scale = scale
+        self.softmax = torch.nn.Softmax(dim=-1)
+
     def forward(self, query, key, value):
         product = torch.ops.aten._int_mm.default(query, key.transpose(-1, -2))
-        scores = product.float() * query.shape[-1] ** -0.5
-        return scores.softmax(dim=-1) @ value.float()
+        scale = query.shape[-1] ** -0.5 if self.scale is None else self.scale
+        return self.softmax(product.float() * scale) @ value.float()
+
+
+class GroupedSignedAttention(torch.nn.Module):
+    """Reuse each transposed key and value across the queries in its group."""
+
+    def __init__(self, scale, groups, fanout):
+        super().__init__()
+        self.scale, self.groups, self.fanout = scale, groups, fanout
+        self.softmax = torch.nn.Softmax(dim=-1)
+
+    def forward(self, *args):
+        keys = tuple(key.transpose(-1, -2) for key in args[:self.groups])
+        values = args[self.groups:2 * self.groups]
+        queries = args[2 * self.groups:]
+        dot = torch.ops.aten._int_mm.default
+        scores = tuple(dot(query, keys[i // self.fanout]) for i, query in enumerate(queries))
+        return tuple(
+            self.softmax(score.float() * self.scale) @ values[i // self.fanout].float()
+            for i, score in enumerate(scores)
+        )
 
 
 def attention_application(workload):

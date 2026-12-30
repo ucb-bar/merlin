@@ -75,6 +75,28 @@ def test_convolution_witness_keeps_application_reduction_and_crosses_rhs_capacit
     assert _witness_weight_boundary(case, (16, 16, 16), 65536) is None
 
 
+def test_disjoint_window_preserves_taps_and_forces_repeated_filter_panels():
+    from merlin.testgen.workload.study_geometry import convolution_output
+    from merlin.testgen.workload.study_timing import _disjoint_window_boundary
+
+    case = dict(input=[1, 5, 120, 128], weight=[96, 5, 3, 4], bias=[96], groups=1,
+                dilation=[1, 1], padding=[0, 0], stride=[3, 4])
+    tile = (9, 8, 12)
+    panel_rows = 3 * 4 * 8
+    for count in (1, 3):
+        rows = tile[0] + count * panel_rows
+        result = _disjoint_window_boundary(case, tile, rows)
+        filters = count * tile[2] + 1
+        assert result["weight"] == [filters, 5, 3, 4]
+        assert result["bias"] == [filters]
+        assert result["input"][:2] == [1, 5]
+        assert convolution_output(result["input"][2:], (3, 4), result["stride"],
+                                  result["padding"], result["dilation"]) == (3, 6)
+    for change in ({"stride": [2, 4]}, {"padding": [1, 0]}, {"input": [1, 5, 9, 12]}):
+        assert _disjoint_window_boundary(case | change, tile, rows) is None
+    assert _disjoint_window_boundary(case, tile, 10000) is None
+
+
 def test_panel_reports_uncovered_obligations_and_removes_redundant_choices():
     candidates = {
         "cheap": {"covers": {"tail"}, "cost": 1},
@@ -210,3 +232,55 @@ def test_dense_stripes_cross_activation_residency(tile, capacity, width):
     assert stripe_probes(tile, capacity // 2, width)[0][1] == depth[0] // 2
     assert not stripe_probes(tile, capacity, tile[2] - 1)
     assert not stripe_probes(tile, width * width, width)
+
+
+def test_padding_witness_separates_height_and_width_only_when_needed():
+    from merlin.testgen.workload.study_timing import _biased_witnesses
+
+    case = {"input": [2, 3, 13, 13], "weight": [17, 3, 7, 7], "padding": [3, 3],
+            "stride": [2, 2], "dilation": [1, 1], "groups": 1}
+    tile = (16, 16, 16)
+    square, rectangular = _biased_witnesses([case], tile)
+    assert rectangular == square | {"padding": [0, 3]}
+    assert list(_biased_witnesses([case, rectangular], tile)) == [square, rectangular]
+
+
+def test_narrow_products_preserve_real_weight_geometry_and_reject_impossible_tiles():
+    from merlin.testgen.workload.study_geometry import narrow_products
+
+    tile = (8, 16, 4)
+    anchors = {(50, 128, 128): 2, (2, 256, 64): 5, (7, 128, 71): 1}
+    panels = list(narrow_products(anchors, tile, 8192))
+    assert [anchor for _, anchor, _ in panels] == [(2, 256, 64), (7, 128, 71)]
+    for _, (_, k, n), shapes in panels:
+        assert shapes == [(m, k, n) for m in (7, 8, 9)]
+    assert not list(narrow_products(anchors, tile, 1024))
+    assert not list(narrow_products(anchors, tile, 32768))
+
+
+def test_linear_geometry_uses_declared_axes_and_reserves_held_out_shapes():
+    from merlin.testgen.workload.study_geometry import linear_probes
+
+    shapes = [(27, 32, 32), (1, 32, 128), (18, 32, 128), (8, 128, 32), (21, 16, 16)]
+    phase = {"invocations": 3, "aten_signatures": {"call": {"sites": ["layer"]}},
+             "operand_obligations": [{"signature": "call", "products": [
+                 {"kind": "linear", "mkn": shape} for shape in shapes]}]}
+    split = {"linear": {"development": [{"mkn": shape} for shape in shapes],
+                        "holdout_candidates": [{"mkn": (8, 32, 128)}]}}
+    rows = list(linear_probes([{"phases": [phase]}], split, (8, 16, 8), 512))
+    assert {key for key, *_ in rows} == {"square", "decode", "contract"}
+    assert {shape for _, _, group in rows for shape in group} == {
+        (1, 32, 128), *((m, k, 32) for k in (32, 128) for m in (7, 8, 9)),
+    }
+
+
+def test_batch_windows_distinguish_image_and_weight_pressure():
+    from merlin.testgen.workload.study_timing import _streaming_windows
+
+    def window(h, k, n, stride=1):
+        return dict(input=[3, k, h, h], weight=[n, k, 3, 3], stride=[stride, stride], padding=[1, 1])
+    images = window(64, 2, 8)
+    filters = window(8, 32, 64)
+    windows = list(_streaming_windows([window(32, 8, 16, 2), images, images, filters], 8192))
+    assert [w["input"] for w in windows] == [[4, 2, 64, 64], [4, 32, 8, 8]]
+    assert images["input"][0] == 3

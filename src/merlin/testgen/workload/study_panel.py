@@ -16,7 +16,9 @@ from merlin.contracts.isa.policy import instruction_uses
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, signed_bounds
 from merlin.oot.grading.qualify import sites
 from merlin.testgen.workload.applications import declared_capture
-from merlin.testgen.workload.study_geometry import AXES, dense_probes, operand_obligation, shape_probes
+from merlin.testgen.workload.study_geometry import (
+    AXES, dense_probes, linear_probes, narrow_products, operand_obligation, shape_probes,
+)
 from merlin.testgen.workload.study_precision import precision_matrix, shape_cohorts
 from merlin.testgen.workload.study_report import fx_modules
 
@@ -158,6 +160,7 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
                              group.describe() for group in groups if group.sections[0].outputs
                          ]})
 
+    cohorts = shape_cohorts(captures)
     functional = []
     virtual = virtual_tile_signatures(design)
     omitted_shapes = {}
@@ -233,6 +236,26 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
                     panels[f"{anchor_id}:{transition}"] = {
                         "cases": cases, "covers": {f"{name}:{transition}"}, "cost": sum(prod(x) for x in shapes.values()),
                     }
+        # An inexpensive tile-size probe alone cannot cover a streamed weight
+        # matrix. Keep all neighboring row counts together in the same panel.
+        admitted = {a: count for a, count in anchor_counts.items() if bounded_signed_dot(design, name, a[1])}
+        groups = [(f"streamed_rhs:{regime}", anchor, shapes)
+                  for regime, anchor, shapes in narrow_products(admitted, tile, scratch.nbytes)]
+        groups.extend((f"linear_geometry:{regime}", anchor, shapes)
+                      for regime, anchor, shapes in linear_probes(captures, cohorts, tile, scratch.nbytes)
+                      if bounded_signed_dot(design, name, anchor[1]))
+        for regime, anchor, shapes in groups:
+            label = f"{name}:{regime}"
+            keys = []
+            for shape in shapes:
+                key = f"{name}:{'x'.join(map(str, shape))}"
+                case = candidates.setdefault(key, {"shape_mkn": shape, "mapping": name, "covers": set(),
+                                                   "anchors": set(), "cost": prod(shape),
+                                                   "padded_storage_bytes": _storage(shape, tile)})
+                case["covers"].add(label + ":witness")
+                case["anchors"].add(anchor)
+                keys.append(key)
+            panels[label] = {"cases": keys, "covers": {label}, "cost": sum(map(prod, shapes))}
         if bounded_signed_dot(design, name, tile[1]):
             key = f"{name}:{'x'.join(map(str, tile))}"
             label = f"{name}:native_tile:aligned"
@@ -278,7 +301,7 @@ def plan(design, facts_path, bundles, *, commands=None, rtl_config=None, root=No
                              "reason": "no executable dense schedule roster for this arithmetic"}
             for row in functional if "logical_tile_mkn" in row and row["mapping"] not in dense_mappings
         },
-        "application_precision_candidates": precision, "candidate_shape_split": shape_cohorts(captures),
+        "application_precision_candidates": precision, "candidate_shape_split": cohorts,
         "excluded_arithmetic_shapes": {key: sorted(items) for key, items in sorted(omitted_shapes.items())},
         "performance_obligations": sorted(obligations),
         "performance_panels": {key: {**row, "covers": sorted(row["covers"])} for key, row in sorted(panels.items())},
@@ -301,6 +324,7 @@ def configure(parser):
     parser.add_argument("--emit-biased-windows", type=Path, help="fresh output for checked biased convolution probes")
     parser.add_argument("--biased-window-seed", type=int, default=1, help="input seed for biased convolution probes")
     parser.add_argument("--emit-dense-holdout", type=Path, help="fresh directory for dense shapes outside the development roster")
+    parser.add_argument("--emit-window-holdout", type=Path, help="fresh directory for paired convolution spatial tails")
     parser.add_argument("--emit-operators", type=Path, help="fresh output directory for captured operator option witnesses")
     parser.add_argument("--emit-attention", type=Path, help="fresh output directory for coupled attention shape witnesses")
     parser.add_argument("--emit-quantization", type=Path, help="fresh directory for checked numerical policy probes")
@@ -408,6 +432,24 @@ def emit_dense_cases(design, cases, destination, *, seed=None):
     return receipt
 
 
+def verify_input_split(development, holdouts):
+    """Reject full input signatures repeated across splits, even under renamed parameters."""
+    def signatures(paths):
+        for folder in paths:
+            if folder is None:
+                continue
+            programs = json.loads((folder / "bundle/bundle.json").read_text())["programs"]
+            for program in programs:
+                signature = tuple(sorted((arg["dtype"], tuple(arg["shape"])) for arg in program["arguments"]))
+                yield signature, program["name"]
+
+    seen = dict(signatures(development))
+    for signature, name in signatures(holdouts):
+        if signature in seen:
+            raise ValueError(f"holdout {name} repeats the input signature of {seen[signature]}")
+        seen[signature] = name
+
+
 def run(args):
     from merlin.contracts import load_design
 
@@ -434,7 +476,7 @@ def run(args):
     write_pretty_json(args.out, report, mkdir=True)
     print(f"{len(report['performance_cover']['selected_cases'])} selected cases in {args.out}")
     if (args.emit_kernels or args.emit_dense_holdout or args.emit_performance or args.emit_timing_witnesses
-            or args.emit_biased_windows):
+            or args.emit_biased_windows or args.emit_window_holdout):
         import torch
 
         torch.set_num_threads(1)
@@ -453,6 +495,11 @@ def run(args):
 
         windows = emit_biased_windows(design, report, args.emit_biased_windows, seed=args.biased_window_seed)
         print(f"{len(windows['selected'])} checked biased windows in {args.emit_biased_windows}")
+    if args.emit_window_holdout:
+        from merlin.testgen.workload.study_timing import emit_window_holdout
+
+        panel = emit_window_holdout(design, report, args.emit_window_holdout)
+        print(f"{len(panel['window_pairs'])} paired PyTorch window holdouts in {args.emit_window_holdout}")
     if args.emit_dense_holdout:
         from merlin.testgen.workload.study_precision import dense_holdout
 
@@ -460,6 +507,11 @@ def run(args):
         receipt = emit_kernels(design, holdout, args.emit_dense_holdout)
         write_pretty_json(args.emit_dense_holdout / "holdout.json", holdout)
         print(f"{len(receipt['programs'])} checked PyTorch dense holdout probes in {args.emit_dense_holdout}")
+    if args.emit_window_holdout or args.emit_dense_holdout:
+        verify_input_split(
+            (args.emit_kernels, args.emit_performance, args.emit_timing_witnesses, args.emit_biased_windows),
+            (args.emit_dense_holdout, args.emit_window_holdout),
+        )
     if args.emit_operators:
         from merlin.testgen.workload.study_operators import emit_operators
 

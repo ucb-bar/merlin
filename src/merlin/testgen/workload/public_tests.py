@@ -13,6 +13,18 @@ SCHEMA = "merlin.public_tests.v1"
 CAPTURE_FILES = ("program.py", "program.pt2", "inputs.npz")
 
 
+def _publish_export(source: Path, destination: Path) -> None:
+    """Remove build-machine paths from a trusted capture before sharing it."""
+    import torch
+
+    program = torch.export.load(source)
+    for module in program.graph_module.modules():
+        if isinstance(module, torch.fx.GraphModule):
+            for node in module.graph.nodes:
+                node.meta.pop("stack_trace", None)
+    torch.export.save(program, destination)
+
+
 def _write_bundle(bundle: Path, destination: Path) -> None:
     loaded = load_bundle(bundle)
     records = {row["name"]: row for row in json.loads((bundle / "bundle.json").read_text())["programs"]}
@@ -27,7 +39,11 @@ def _write_bundle(bundle: Path, destination: Path) -> None:
         row = records[program.name]
         source = bundle / row["dir"]
         for name in CAPTURE_FILES:
-            if name in row["files"]:
+            if name not in row["files"]:
+                continue
+            if name == "program.pt2":
+                _publish_export(source / name, directory / name)
+            else:
                 shutil.copyfile(source / name, directory / name)
 
 

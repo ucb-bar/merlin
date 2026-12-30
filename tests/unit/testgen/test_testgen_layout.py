@@ -56,3 +56,29 @@ def test_public_bundles_share_one_index_but_never_overwrite_a_program(tmp_path, 
     assert set(public_tests.validate(tmp_path / "both")) == {"first/input.mlir", "second/input.mlir"}
     with pytest.raises(ValueError, match="duplicate public test"):
         public_tests.publish(first, tmp_path / "duplicate", extra_bundles=[first])
+
+
+def test_public_export_preserves_execution_without_local_capture_paths(tmp_path):
+    torch = pytest.importorskip("torch")
+    from merlin.testgen.workload.public_tests import _publish_export
+
+    model = torch.nn.Linear(2, 3).eval()
+    inputs = torch.tensor([[0.5, -1.0]])
+    exported = torch.export.export(model, (inputs,))
+    public = []
+    for version in ("first", "second"):
+        source = tmp_path / version / "program.pt2"
+        source.parent.mkdir()
+        for node in exported.graph.nodes:
+            if node.op == "call_function":
+                node.meta["stack_trace"] = f'File "{source.parent}/capture.py", line 4'
+        torch.export.save(exported, source)
+        dest = source.with_name("public.pt2")
+        _publish_export(source, dest)
+        private = torch.export.load(source)
+        assert any(str(source.parent) in n.meta.get("stack_trace", "") for n in private.graph.nodes)
+        shared = torch.export.load(dest)
+        assert not any(n.meta.get("stack_trace") for n in shared.graph.nodes)
+        torch.testing.assert_close(shared.module()(inputs), model(inputs), rtol=0, atol=0)
+        public.append(dest.read_bytes())
+    assert public[0] == public[1]
