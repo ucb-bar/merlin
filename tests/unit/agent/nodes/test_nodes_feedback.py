@@ -310,10 +310,85 @@ def test_service_diagnosis_needs_a_correct_scored_window_but_no_reservation_coun
     state = _state(_verdict(by_tier={"perf": timed, "check": other}))
     design = Path(__file__).resolve().parents[4] / "examples/designs/gemmini/spec"
     text = diagnosis_brief(state, design, tmp_path, objective=Objective("perf"))
-    assert "`large` — dram.read 76 of 100 cycles (76%)" in text
+    assert "`small` — dram.read 8 of 20 cycles (40%), gap 12 cycles" in text
     assert "3 MAC/DRAM byte" in text and "dma 80, device 96, dram 128" in text
     assert "Check 1 timing window" in text
-    assert all(f"`{case}`" not in text for case in ("small", "wrong", "unscored", "inconsistent"))
+    assert all(f"`{case}`" not in text for case in ("large", "wrong", "unscored", "inconsistent"))
+
+
+def test_selected_region_does_not_imply_low_host_traffic():
+    from merlin.agent.nodes.steps.brief import Measure, _priorities
+
+    activity = {
+        "cycles": 400,
+        "service": {"limit": "compute", "service_cycles": {"compute": 100}},
+        "reservations": {"host_exceeds_service": True, "host_resource": "cpu.issue",
+                         "host_reservation_cycles": 300},
+        "traffic_bytes": {"host_data": {"read": 7000, "write": 50},
+                          "device": {"read": 123, "write": 0}},
+        "placement": {"fusion": [
+            {"unit": "core", "mode": "unused", "selected": 0},
+            {"unit": "core", "mode": "window", "selected": 1},
+        ]},
+    }
+    profile = {"activity": activity}
+    measure = Measure("perf", {"cycles_by_program": {"op": 400},
+                               "profile_by_program": {"op": profile}})
+    text = _priorities("roofline", [measure])
+    assert "Static selection includes `core.window`" in text and "unused" not in text
+    assert "host data 7,000 B read / 50 B written" in text
+    assert "device 123 B read / 0 B written" in text
+    for mode in ("cycles-only", "nominal-utilization"):
+        assert "core.window" not in _priorities(mode, [measure])
+    profile["timing_complete"] = False
+    assert "core.window" not in _priorities("roofline", [measure])
+    profile["timing_complete"] = True
+    activity["cycles"] = 401
+    assert "core.window" not in _priorities("roofline", [measure])
+
+
+def test_low_attainment_and_costly_gaps_share_the_brief_and_assignments():
+    from merlin.agent.nodes.steps.brief import Measure, _service_lines
+    from merlin.agent.stages import Objective, assign_performance_cases
+
+    def profile(compute, transfer):
+        return {"activity": {"service": {
+            "limit": "compute" if compute > transfer else "link",
+            "service_cycles": {"compute": compute, "link": transfer},
+        }}}
+
+    metrics = {
+        "cycles": 100,
+        "cycles_by_program": {"busy": 2000, "costly": 1000, "idle": 100, "tiny": 10},
+        "profile_by_program": {"busy": profile(1950, 40), "costly": profile(50, 400),
+                               "idle": profile(5, 2), "tiny": profile(1, 8)},
+        "peak_percent_by_program": {"tiny": 0.01, "idle": 5, "costly": 5, "busy": 97.5},
+    }
+    verdict = Verdict(True, measured={"perf": {"metrics": metrics}})
+    assignments, = assign_performance_cases(verdict, Objective("perf"), 1)
+    assert [row["case"] for row in assignments] == ["idle", "costly", "tiny", "busy"]
+    text = build(_state(verdict.to_dict()), "performance")
+    assert text.index("`idle`") < text.index("`costly`") < text.index("`busy`")
+    evidence = "\n".join(_service_lines([Measure("perf", metrics)]))
+    assert evidence.index("`idle`") < evidence.index("`costly`")
+    assert "gap 600 cycles" in evidence
+    assert "`busy`" not in evidence and "`tiny`" not in evidence
+
+
+def test_peak_only_priority_preserves_missing_timings_and_regressions():
+    from merlin.agent.priorities import ranked_programs, service_window
+
+    metrics = {"cycles_by_program": {"low": 100, "high": 200, "slower": 50},
+               "peak_percent_by_program": {"low": 1, "high": 70, "slower": 85},
+               "speedup_by_program": {"slower": 0.9}}
+    assert ranked_programs(metrics, missing=["lost"]) == ["lost", "slower", "low", "high"]
+    for demand in (float("nan"), True, 120):
+        service = {"limit": "unit", "service_cycles": {"unit": demand}}
+        assert service_window(100, {"service": service}) is None
+    service = {"limit": "unit", "service_cycles": {"unit": 11, "link": 22}}
+    assert service_window(100, {"service": service}) is None
+    service["limit"] = "link"
+    assert service_window(100, {"service": service, "cycles": 101}) is None
 
 
 def test_measured_routes_use_the_selected_cover_and_only_timed_programs():
@@ -434,3 +509,208 @@ def test_unavailable_checks_do_not_hide_compiler_errors_or_count_as_regressions(
     assert "no declared passes" in text and "/private" not in text
     assert "Regressions" not in text and "Regressions" not in build(state, "verdict")
     assert not state.rounds[-1].verdict_obj.passed
+
+
+def test_only_matched_distinct_trials_reduce_priority_temporarily():
+    from merlin.agent.nodes.steps.brief import Measure
+    from merlin.agent.priorities import recent_stalls
+    from merlin.oot.grading.measurement import FIRST_PROTOCOL, WARM_PROTOCOL
+
+    def trial(binary, cycles=100, *, protocol=FIRST_PROTOCOL, scope="window", model="v1"):
+        activity = {"elf_sha256": binary, "scope_sha256": scope, "cycles": cycles,
+                    "service": {"limit": "read", "service_cycles": {"read": 25}}}
+        return Measure("perf", {**PROBE, "invocation_protocol": protocol, "cycles_by_program": {"op": cycles},
+                                "engine_build": {"sha256": {"model": model}},
+                                "profile_by_program": {"op": {"activity": activity}}})
+
+    first, second, third = trial("a"), trial("b"), trial("c", 120)
+    assert recent_stalls(third, [second, second, first]) == {"op": 2}
+    assert not recent_stalls(third, [third, third, third, second, first])
+    assert not recent_stalls(trial("d", 80), [third, second, first])
+    for difference in ({"protocol": WARM_PROTOCOL}, {"scope": "elsewhere"}, {"model": "v2"}):
+        assert not recent_stalls(trial("b", **difference), [first])
+
+
+def test_frequency_uses_only_matching_anchors_and_keeps_boundary_probes():
+    from merlin.agent.nodes.steps.brief import Measure, _service_lines
+    from merlin.agent.priorities import ranked_programs
+    from merlin.oot.grading.panel import application_counts
+
+    data = {"idle": (50, 1), "costly": (500, 100), "frequent": (40, 25), "edge": (100, 70)}
+    panel = {"cases": {"frequent": {"application_occurrences": 35, "application_sites": ["private"]},
+                       "edge": {"application_occurrences": 0}, "held": {"application_occurrences": 99}}}
+    counts = application_counts(panel, data)
+    assert counts == {"frequent": 35}
+    metrics = {
+        "cycles_by_program": {name: c for name, (c, _) in data.items()},
+        "application_occurrences_by_program": counts,
+        "profile_by_program": {name: {"activity": {"service": {"limit": name, "service_cycles": {name: d}}}}
+                               for name, (_, d) in data.items()},
+    }
+    assert ranked_programs(metrics) == ["idle", "costly", "frequent", "edge"]
+    assert ranked_programs(metrics, stalls={"idle": 2})[0] == "costly"
+    text = "\n".join(_service_lines([Measure("perf", metrics)]))
+    assert "35 captured occurrences" in text and "private" not in text and "held" not in text
+    with pytest.raises(ValueError, match="nonnegative"):
+        application_counts({"cases": {"edge": {"application_occurrences": True}}}, ["edge"])
+
+
+def test_feedback_separates_running_near_a_bound_from_changing_it():
+    from merlin.agent.config import Objective
+    from merlin.agent.nodes.steps.brief import priority_brief
+    from merlin.agent.priorities import service_window
+
+    def activity(read, compute):
+        return {
+            "service": {"limit": "compute" if compute > read else "read",
+                        "service_cycles": {"compute": compute, "read": read}},
+            "useful_macs": 400, "roofline": {"peak_macs_per_cycle": 4},
+            "streams": {"read": {"unit": "B", "amount": read * 2, "capacity_per_cycle": 2},
+                        "compute": {"unit": "MAC", "amount": compute * 4, "capacity_per_cycle": 4}},
+        }
+
+    fast = activity(950, 100)
+    idle = activity(110, 100)
+    idle["issue"] = {"other_per_custom": 8, "other_per_mac": 0.04, "comment": "private-path"}
+    idle["output_cost"] = {"write_ratio": 4, "interior_positions": 9, "positions_per_image": 25}
+    padded = activity(20, 200)
+    assert service_window(1000, fast).sensitivity == 850
+    assert service_window(250, padded).sensitivity == 100
+    assert service_window(250, activity(20, 100)).sensitivity == 0
+    assert service_window(250, activity(150, 150)).sensitivity == 0
+    assert service_window(250, {**padded, "streams": {}}).sensitivity == 0
+    metrics = {"cycles": 300, "cycles_by_program": {"busy": 1000, "idle": 2000},
+               "peak_percent_by_program": {"busy": 10, "idle": 5},
+               "profile_by_program": {"busy": {"activity": fast}, "idle": {"activity": idle}}}
+    state = _state(_verdict(by_tier={"perf": metrics, "unscored": metrics}))
+    objective = Objective("perf")
+    common = build(state, "performance", cycle_report=True)
+    assert "of peak" not in common and "attainment" not in common
+    cycles, nominal, roof = [priority_brief(state, mode, objective)
+                             for mode in ("cycles-only", "nominal-utilization", "roofline")]
+    assert "2,000 cycles" in cycles and "peak" not in cycles
+    assert "5% of peak" in nominal and "attainment" not in nominal
+    assert "8 other instructions/custom" in roof and "4 × output bytes" in roof
+    assert "9/25 interior" in roof and "private-path" not in roof
+    assert "instructions/custom" not in cycles + nominal
+    assert "95% attainment" in roof and "950 → 100 cycles" in roof
+    assert "1,900 bytes" in roof and "unscored" not in cycles + nominal + roof
+
+
+def test_live_feedback_respects_treatment_and_snapshot_without_waiting_for_every_case(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from merlin.agent.config import Experiment, GradeSchedule, Objective, RunConfig
+    from merlin.agent.nodes.steps.brief import live_brief, pending_brief, provisional
+    from merlin.agent.telemetry import _first_cases
+    from merlin.oot.engines import Outcome
+    from merlin.oot.grading import measurement, panel
+
+    config = RunConfig("train", "", "", tmp_path, tmp_path, objective=Objective("speed"),
+                       grading=GradeSchedule(background=True), experiment=Experiment(1, feedback_level="performance"))
+    assert not config.early_tuning and config.live_feedback
+    assert not replace(config, objective=None).live_feedback
+    assert not replace(config, experiment=Experiment(1, feedback_level="checks")).live_feedback
+    directory = tmp_path / "rounds/000"
+    monkeypatch.setenv("MERLIN_PROGRESS_TIER", "speed")
+    monkeypatch.setenv("MERLIN_ROUND_DIR", str(directory))
+    monkeypatch.setenv("MERLIN_SNAPSHOT_DIGEST", "tree")
+    engine = SimpleNamespace(engine=SimpleNamespace(fidelity="cycle-approx", name="pinned"),
+                             engine_build={"pinned": True})
+    profile = dict(estimated_cycles=80, timing_complete=True, report="private",
+                   activity=dict(cycles=80, useful_macs=20, secret="private",
+                                 resources={"cpu.issue": dict(busy_unit_cycles=120, capacity=2, trace="private")},
+                                 groups={"accelerator": dict(active_lower=12, active_upper=35, trace="private")},
+                                 service=dict(limit="read", service_cycles={"read": 40, "compute": 10})))
+    profile["activity"].update(issue=dict(other_per_custom=19, trace="private"),
+                               output_cost=dict(write_ratio="private", instructions_per_output=14,
+                                                full_window_bytes=96, source_bytes=24),
+                               static_device=dict(division_sites=5, stack_bytes=float("inf"), largest_asm_buffer_bytes=96))
+    result = Outcome("projection", "op", {}, True, cycles=80, peak_cycles=10, profile=profile)
+    monkeypatch.setenv("MERLIN_PROGRESS_TIER", "functional")
+    panel._publish_timing(engine, 0, result, measurement.FIRST_PROTOCOL)
+    early = pending_brief(directory, "tree", config.objective, "roofline")
+    record = replace(_state(_verdict()).rounds[0], digest="tree")
+    assert early in live_brief(tmp_path, [record], config.objective, "roofline")
+    assert "grade pending" in live_brief(tmp_path, [replace(record, pending=True)], config.objective, "roofline")
+    for verdict in (_verdict(error="grader failure"), _verdict(by_tier={"speed": PROBE})):
+        settled = replace(record, verdict=verdict)
+        assert not live_brief(tmp_path, [settled], config.objective, "roofline")
+    assert "Unscored checks" in early and "first call" in early
+    assert "19 other instructions/custom" in early and "14 instructions/output" in early
+    assert "matches full window expansion (4× input)" in early
+    assert "window expansion" not in pending_brief(directory, "tree", config.objective, "cycles-only")
+    assert "5 static division" in early and "private" not in early
+    assert "instructions" not in pending_brief(directory, "tree", config.objective, "cycles-only")
+    assert "instructions" not in pending_brief(directory, "tree", config.objective, "nominal-utilization")
+    assert all("private" not in file.read_text() for file in (directory / "progress").glob("*.json"))
+    monkeypatch.setenv("MERLIN_PROGRESS_TIER", "speed")
+    panel._publish_timing(engine, 0, result, measurement.WARM_PROTOCOL, 3)
+    assert "functional" not in pending_brief(directory, "tree", config.objective, "roofline")
+    assert "private" not in next((directory / "progress").glob("*.json")).read_text()
+    assert not provisional(directory, "other")
+    assert _first_cases(tmp_path, {"digest": "tree", "index": 0})["speed"]["program"] == "projection"
+    assert not _first_cases(tmp_path, {"digest": "other", "index": 0})
+    def brief(mode):
+        return pending_brief(directory, "tree", config.objective, mode)
+
+    assert "80 cycles" in brief("cycles-only") and "peak" not in brief("cycles-only")
+    assert "after one warmup" in brief("nominal-utilization") and "12.5% of peak" in brief("nominal-utilization")
+    assert "gap" not in brief("nominal-utilization")
+    assert "gap 40 cycles" in brief("roofline") and "3 captured occurrences" in brief("roofline")
+    assert "cpu.issue reserved 60 of 80" in brief("roofline")
+    assert "accelerator active 12–35" in brief("roofline")
+    assert "cpu.issue" not in brief("cycles-only") + brief("nominal-utilization")
+    assert not pending_brief(directory, "other", config.objective, "roofline")
+
+
+def test_readout_counts_only_the_selected_variant_and_same_timing_window():
+    from merlin.agent.nodes.steps.brief import Measure, _readout_lines
+    from merlin.compiler.semantic.work import selected_readouts
+
+    grouped = {"columns": 4, "values": [0.25, 0.125]}
+    routes = [dict(unit="unit", variant=i, parameters=dict(scale=value)) for i, value in enumerate([1, grouped])]
+    site = dict(placed="unit", variant=1, alternatives=routes)
+    selected = selected_readouts([site, dict(site, placed="host"), dict(site, variant=3)])
+    assert selected == {"grouped": 1}
+    activity = dict(placement={"selected_readouts": selected}, cycles=20)
+    classes = {"cpu.int_to_fp": 8, "cpu.fp_multiply": 8, "cpu.fp_to_int": 8, "cpu.fp_to_int.f32": 8}
+    profile = dict(activity=activity, instruction_classes=classes)
+    measure = Measure("timing", dict(cycles_by_program={"ok": 20, "stale": 40},
+                                     profile_by_program={"ok": profile, "wrong": profile, "stale": profile}))
+    note = " ".join(_readout_lines(measure))
+    assert "`ok`" in note and "1 grouped" in note and "float to integer 8" in note
+    assert "stale" not in note and "wrong" not in note and "0.125" not in note
+    del classes["cpu.fp_to_int"]
+    assert not _readout_lines(measure)
+
+
+def test_round_deltas_bind_inputs_engine_and_window_without_leaking_counters_to_controls():
+    from merlin.oot.grading.measurement import WARM_PROTOCOL
+
+    def metrics(costs, dispatches, digest="a"):
+        profiles = {}
+        for name, cycles in costs.items():
+            profiles[name] = dict(
+                activity=dict(cycles=cycles, placement=dict(dispatches=dispatches),
+                              traffic_bytes={"device": {"read": 2048 * dispatches}}),
+                timing_complete=True, target_commands={"load": dispatches, "fence": dispatches * 2},
+            )
+        return dict(PROBE, cycles_by_program=costs, profile_by_program=profiles,
+                    workload_sha256=digest * 64, invocation_protocol=WARM_PROTOCOL,
+                    engine_build={"pinned": True, "sha256": {"model": "x"}})
+
+    def compare(then, now, **kwargs):
+        state = _state(*[_verdict(by_tier={"panel": entry}) for entry in (then, now)])
+        return build(state, "performance", **kwargs)
+
+    then = metrics({"gain": 400, "loss": 100}, 4)
+    now = metrics({"gain": 200, "loss": 200}, 1)
+    text = compare(then, now)
+    assert "`gain` -200 cycles" in text and "`loss` +100 cycles" in text
+    assert "device read B 8,192 → 2,048" in text and "fence 8 → 2" in text
+    assert "static dispatches" not in compare(then, now, cycle_report=True)
+    assert "Workload identity changed" in compare(then, dict(now, workload_sha256="b" * 64))
+    now["profile_by_program"]["gain"]["activity"]["cycles"] = 1
+    assert "`gain` -200 cycles" not in compare(then, now)

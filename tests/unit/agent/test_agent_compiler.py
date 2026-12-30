@@ -102,6 +102,9 @@ def test_an_author_with_the_library_reads_the_offered_entries_and_not_the_planne
     assert offered and all(readable(path, True) for path in (*offered, lowering / "device_commands.py"))
     assert not any(readable(path, True) for path in withheld)
     assert all(readable(path, False) for path in withheld)  # a run that starts from the generated compiler reads it
+    config = replace(config, compiler_profile="planner")
+    assert readable(lowering / "device_commands.py", True)
+    assert not any(readable(path, True) for path in (*offered, *withheld))
 
 
 def test_an_author_reads_its_design_and_its_run_and_nothing_else_around_them(tmp_path, monkeypatch):
@@ -169,10 +172,26 @@ def test_final_tiers_grade_the_last_round_commit_before_the_version_is_tagged(tm
 def test_a_seeded_run_starts_from_the_last_version_and_is_told_so(tmp_path):
     first = _config(tmp_path, "first")
     Architect(first, runners={"author": Author(first.workspace)}).run()
-    second = _config(tmp_path, "second", seed=first.run_dir)
+    from dataclasses import replace
+
+    from merlin.common.digest import sha256_file
+    from merlin.testgen.workload.public_tests import INDEX, SCHEMA
+
+    public = tmp_path / "visible"
+    (public / "example").mkdir(parents=True)
+    model = public / "example/input.mlir"
+    model.write_text("module {}")
+    (public / INDEX).write_text(json.dumps({"schema": SCHEMA, "files": {"example/input.mlir": sha256_file(model)}}))
+    (public / "unlisted.txt").write_text("private")
+    second = replace(_config(tmp_path, "second", seed=first.run_dir), public_tests=public)
     author = Author(second.workspace)
     author.turn = 2  # the seed already compiles; this author only takes notes
     result = Architect(second, runners={"author": author}).run()
+    examples = second.run_dir / "prompts/public-tests"
+    assert str(examples) in (second.run_dir / "prompts/author.md").read_text()
+    assert (examples / "example/input.mlir").read_bytes() == model.read_bytes()
+    assert not (examples / "unlisted.txt").exists()
+    assert not (second.workspace / "public-tests").exists()
     seed = result.state.seed
     assert seed["ref"] == "version-1" and seed["verdict"]["passed"] is True
     assert (second.workspace / "NOTES.md").is_file()  # the seed's files, including the notes

@@ -193,7 +193,6 @@ def test_team_peak_preserves_matched_gates_and_separates_experts(tmp_path, monke
 
 @pytest.mark.parametrize("name,addition", [
     ("scheduling-single-shape", "schedule"), ("scheduling-multi-shape", "schedule"),
-    ("cca-on-vs-off", "cca"),
 ])
 def test_focused_pairs_keep_the_same_seed_grader_and_budget(name, addition, monkeypatch):
     from merlin.agent.experiments.recipes import treatments
@@ -206,7 +205,29 @@ def test_focused_pairs_keep_the_same_seed_grader_and_budget(name, addition, monk
     for key in ("seed", "grader", "budget", "codex", "stages", "oot"):
         assert control.get(key) == treatment.get(key)
     assert control == treatment and first.feedback == second.feedback
-    assert ("MERLIN_EXPERT_CATALOG" in raw["preparation"]["files"]) == (addition == "cca")
+    assert "MERLIN_EXPERT_CATALOG" not in raw["preparation"]["files"]
+
+
+@pytest.mark.parametrize("recipe,seconds", [("pilots/cca-on-vs-off", 1800), ("full/expert-refinement", 14400)])
+def test_expert_access_and_lifting_are_separate_controls(monkeypatch, recipe, seconds):
+    from merlin.agent.experiments.recipes import treatments
+
+    monkeypatch.setenv("MERLIN_EXPERIMENT_DESIGN", "gemmini")
+    raw = read_settings(ROOT / f"{recipe}.yaml")
+    (base, first), (source, second), (lift, third) = treatments(raw)
+    assert base == source == lift
+    assert first.feedback == second.feedback == third.feedback
+    assert not {"expert_sources", "cca"}.intersection(first.names)
+    assert set(second.names) == set(first.names) | {"expert_sources"}
+    assert set(third.names) == set(second.names) | {"cca"}
+    assert {"MERLIN_EXPERT_CATALOG", "MERLIN_EXPERT_SOURCES"} <= raw["preparation"]["files"].keys()
+    assert raw["authoring_seconds"] == seconds
+    assert raw["start"] == "frozen" and raw["qualify_seed_before_authoring"]
+    if recipe.startswith("full/"):
+        construction = read_settings(ROOT / "full/el3-optimizer.yaml")["run"]
+        assert base["grader"] == construction["grader"]
+        assert base["stages"][0]["timing_families"] == "prepared"
+        assert base["stages"][0]["tiers"] == construction["stages"][0]["tiers"]
 
 
 def test_schedule_library_cross_has_four_isolated_configurations(monkeypatch):

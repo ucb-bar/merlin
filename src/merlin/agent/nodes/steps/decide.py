@@ -328,7 +328,7 @@ class Decide:
         if limit and reason is None and ctx.index + 1 >= ctx.config.budget.min_rounds:
             rows = [r for r in ctx.state.rounds if r.index <= ctx.index]
             blocked, identical = stagnation(rows)
-            repeated = repeated_failures(rows) if getattr(ctx.config, "early_tuning", False) and objective is None else 0
+            repeated = repeated_failures(rows)
             if identical >= limit or (max(blocked, repeated) >= limit and ctx.state.stalled_rounds >= limit - 1):
                 reason = StopReason.STAGNATED
                 log.warning("checkpoint after %d blocked decisions, %d identical snapshots, %d repeated failures",

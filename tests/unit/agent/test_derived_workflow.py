@@ -29,21 +29,33 @@ def test_inventory_lists_each_design_mapping_and_application(name):
         assert "relu" in r["elementwise"]
 
 
-@pytest.fixture
-def timing(tmp_path):
-    design = load_design(DESIGNS / "atlas/spec")
-    (tmp_path / "bundle").mkdir()
-    manifest = tmp_path / "bundle/bundle.json"
+def _bundle(directory, names, *, contents=None):
+    manifest = directory / "bundle/bundle.json"
     programs = [
         dict(
             name=k,
+            dir=k,
             aten_ops=["aten.relu.default"],
             census={"families": ["elementwise"]},
             results=[{}],
         )
-        for k in ("a", "b")
+        for k in names
     ]
+    for row in programs:
+        folder = manifest.parent / row["name"]
+        folder.mkdir(parents=True, exist_ok=True)
+        row["files"] = {}
+        for file in ("model.mlir", "inputs.npz"):
+            path = folder / file
+            path.write_text((contents or {}).get(row["name"], row["name"]))
+            row["files"][file] = {"sha256": sha256_file(path)}
     manifest.write_text(json.dumps({"programs": programs}))
+    return sha256_file(manifest)
+
+
+@pytest.fixture
+def timing(tmp_path):
+    design = load_design(DESIGNS / "atlas/spec")
     path = tmp_path / "panel.json"
     path.write_text(
         json.dumps(
@@ -52,7 +64,7 @@ def timing(tmp_path):
                 design_sha256=design.sha256,
                 schema=SCHEMA,
                 development=True,
-                bundle_sha256=sha256_file(manifest),
+                bundle_sha256=_bundle(tmp_path, ["a", "b"]),
                 families={"vpu-activation": ["a"], "vpu-tail": ["b"]},
             )
         )
@@ -92,7 +104,8 @@ def test_fresh_levels_score_the_same_prepared_families(timing, monkeypatch):
     scored = path.parent / "scored"
     scored.mkdir()
     catalog = scored / "panel.json"
-    private = dict(public, development=False, families={"projection": ["hidden"], "new-family": ["held"]})
+    private = dict(public, development=False, bundle_sha256=_bundle(scored, ["hidden", "held"]),
+                   families={"projection": ["hidden"], "new-family": ["held"]})
     catalog.write_text(json.dumps(private))
     environment = {"MERLIN_DEVELOPMENT_TIMING_WITNESSES": str(path), "MERLIN_STUDY_TIMING_PANEL": str(scored)}
     for key, value in environment.items():
@@ -108,10 +121,38 @@ def test_fresh_levels_score_the_same_prepared_families(timing, monkeypatch):
         assert plan.base.tool_inputs == cfg.tool_inputs
         assert "hidden" not in json.dumps(plan.workflow)
         assert {t.name for t in plan.base.tiers if t.measure} == set(stage.objective.tiers)
+        replay = {t.name.removeprefix("replay-"): t for t in plan.base.tiers if t.name.startswith("replay-")}
+        assert set(replay) == set(stage.objective.tiers)
+        for original, tier in replay.items():
+            assert tier.final and not tier.measure and tier.name not in stage.tiers
+            assert tier.argv == plan.tier(original).argv
         if name == "el1-native":
             assert not cfg.bound("development")
     config, = load_study(root / "el1-native.yaml").run_configs
-    assert workflow.pin(config, environment)["workflow"]["families"].keys() == public["families"].keys()
+    receipt = workflow.pin(config, environment)
+    assert receipt["workflow"]["families"].keys() == public["families"].keys()
+    assert receipt["scored_cases"] == {"projection": 1, "new-family": 1}
+    exposure = receipt["exposure"]
+    assert exposure["development_witnesses"] == exposure["timing_feedback"] == receipt["scored_cases"]
+    assert set(exposure["frozen_objective_replays"]) == {"replay-" + n for n in exposure["selection_objectives"]}
+    assert not set(exposure["final_only_tiers"]).intersection(exposure["frozen_objective_replays"])
+    assert "hidden" not in json.dumps(receipt) and "held" not in exposure["timing_feedback"]
+    private["bundle_sha256"] = _bundle(scored, ["hidden", "held"], contents={"held": "b"})
+    # Same public program, new name and operand bytes.
+    manifest = scored / "bundle/bundle.json"
+    bundle = json.loads(manifest.read_text())
+    operands = scored / "bundle/held/inputs.npz"
+    operands.write_bytes(b"independent operands")
+    bundle["programs"][1]["files"]["inputs.npz"]["sha256"] = sha256_file(operands)
+    manifest.write_text(json.dumps(bundle))
+    private["bundle_sha256"] = sha256_file(manifest)
+    catalog.write_text(json.dumps(private))
+    with pytest.raises(ConfigError, match="cases overlap"):
+        workflow.pin(config, environment)
+    private["families"]["projection"] = ["held"]
+    catalog.write_text(json.dumps(private))
+    with pytest.raises(ConfigError, match="exactly one family"):
+        workflow.pin(config, environment)
     private["families"]["projection"] = []
     catalog.write_text(json.dumps(private))
     with pytest.raises(ConfigError, match="public and scored"):
@@ -122,7 +163,17 @@ def test_fresh_levels_score_the_same_prepared_families(timing, monkeypatch):
         workflow.pin(config, environment)
 
 
-def test_timing_only_derivation(timing):
+def test_additional_functional_names_do_not_prove_novelty():
+    gate = {"selected": ["visible"], "full_cases": {
+        name: {"artifacts": {"interface": {"sha256": digest}} if digest else {}}
+        for name, digest in (("visible", "a"), ("alias", "a"), ("another", "b"), ("unknown", None))
+    }}
+    assert workflow._gate_overlap(gate) == {
+        "selected_count": 1, "additional_count": 3, "additional_same_interface": 1, "missing_interface_digests": 1,
+    }
+
+
+def test_timing_only_derivation(timing, monkeypatch):
     path, design = timing
 
     @dataclass
@@ -133,7 +184,7 @@ def test_timing_only_derivation(timing):
             return {"timing": path} if key == "development" else {}
 
         def validate(self):
-            assert len(self.tiers) == 6
+            assert len(self.tiers) == len({tier.name for tier in self.tiers})
 
         oot = SimpleNamespace(design_input="design")
         inputs = {"design": DESIGNS / "atlas/spec"}
@@ -169,6 +220,18 @@ def test_timing_only_derivation(timing):
         assert r["families"][name]["witnesses"] == 1
     assert sum("--catalog-baseline" in t.argv for t in extended.tiers) == 2
     assert sum("--development-family" in t.argv for t in extended.tiers) == 2
+
+    # A functional witness alone cannot cover the public performance layouts.
+    extra = path.parent / "tiny.json"
+    extra.write_text(json.dumps({"full_cases": {"tiny": {"family": "vpu-tail"}}}))
+    monkeypatch.setenv("MERLIN_TEST_PANEL", str(extra))
+    probe = GradeTier("tiny", ("check", "--kind", "functional", "--panel-env", "MERLIN_TEST_PANEL"),
+                      path.parent, gate_group="correctness")
+    existing = next(t for t in extended.tiers if t.name == "vpu-tail-ready")
+    both, derived, report = workflow.derive(Base((*base.tiers, probe, existing)), items)
+    assert derived[0]["early_specialists"]["vpu-tail"] == ["common", "tiny", "vpu-tail-ready"]
+    assert {"tiny", "vpu-tail-ready"} <= set(report["release_gates"])
+    assert len(both.tiers) == 7
 
     from merlin.agent.config import Objective
     for stage in items[1:]:
@@ -302,6 +365,7 @@ def test_slot_reassignment_uses_latest_public_probes():
         incumbent=SimpleNamespace(commit="start"),
         arms=[{"specialty": k} for k in families],
         directories=list(families),
+        owner_paths=[],
     )
     waiting = [SimpleNamespace(run_dir=n) for n in ("hot", "cold")]
     assert Team.select_author(team, waiting).run_dir == "cold"
@@ -317,7 +381,9 @@ def test_specialists_leave_moves_and_cross_owner_edits_to_lead():
     assert roles["foo-bar"][0] == "dialect/transforms/passes/foo_bar/"
     wiring = ["pipeline.py", "tests/foo_bar/example.py", "tests/barrier.py"]
     assert not conflicts(roles, "foo-bar", wiring, ["notes/foo_bar.md"])
-    for path in ("tests/bar/other.py", "notes/bar.md", "dialect/transforms/passes/bar/x.py"):
+    assert not conflicts(roles, "foo-bar", ["conversion/input_to_tile/rules/foo_bar.py"], [])
+    for path in ("tests/bar/other.py", "notes/bar.md", "dialect/transforms/passes/bar/x.py",
+                 "conversion/input_to_tile/rules/bar.py"):
         assert "belongs to bar" in conflicts(roles, "foo-bar", [path], [])
     assert "shared path" in conflicts(roles, "foo-bar", wiring, ["pipeline.py"])
 
@@ -330,3 +396,22 @@ def test_integration_waste_includes_regraded_work_only_once():
         dict(status="discarded", grade_seconds=5),
         dict(status="overlap"),
     ]) == dict(retained_grade_seconds=8, unretained_grade_seconds=9, superseded_grade_seconds=4)
+
+
+def test_adaptive_queue_keeps_high_attainment_with_expensive_padding_visible():
+    from merlin.agent.workflow import order, priority
+
+    workflow = {"families": {k: {"evidence_tiers": [k]} for k in ("waiting", "padded")}}
+
+    def probe(compute):
+        activity = {
+            "cycles": 1000, "useful_macs": 400, "roofline": {"peak_macs_per_cycle": 4},
+            "service": {"limit": "compute", "service_cycles": {"compute": compute, "load": 50}},
+            "streams": {"compute": {"unit": "MAC", "amount": 4 * compute, "capacity_per_cycle": 4}},
+        }
+        return {"profile_by_program": {"example": {"activity": activity}}}
+
+    scores = priority(workflow, {"waiting": probe(300), "padded": probe(950)})
+    assert scores["padded"]["weighted_slack_cycles"] == 50
+    assert scores["padded"]["weighted_sensitivity_cycles"] == 850
+    assert order(workflow["families"], scores) == ["padded", "waiting"]

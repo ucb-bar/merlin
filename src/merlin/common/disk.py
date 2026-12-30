@@ -1,4 +1,4 @@
-"""Disk use of runs: compress what a finished run only keeps as evidence, and refuse to start on a full disk.
+"""Compress run evidence, manage cache size and check optional free-space reserves.
 
 ``compress`` turns a file into ``<name>.zst`` (zstd, when Python has it: ``compression.zstd`` from
 3.14 or the ``zstandard`` package) or else ``<name>.gz``; :func:`open_text` reads any of the three
@@ -9,13 +9,13 @@ the same log again loses nothing.
 :func:`finish_run` compresses a finished run's transcripts and logs (``*.jsonl``, ``*.log`` of at
 least 64 KiB). Review tools can still read them through :func:`open_text`.
 
-:func:`guard` runs before an experiment starts: below ``$MERLIN_MIN_FREE`` free bytes on the
-filesystem that will hold its output (default 200G) it raises :class:`DiskFull`, and when the shared
-cache holds more than ``$MERLIN_CACHE_BUDGET`` (default 500G) it removes least recently used cache
-entries until it fits (``merlin cache gc --max-size``; pinned and leased entries stay). When free space
-is low (below twice ``$MERLIN_MIN_FREE``, or below it) it also logs the experiments under ``out/`` that
-have not been used for ``$MERLIN_IDLE_DAYS`` (default 30) days, largest first, as archive candidates
-(``merlin out archive``). It only reports them; nothing is archived automatically.
+:func:`guard` reports available space before launch. There is no minimum by default.
+Set ``$MERLIN_MIN_FREE`` to refuse launches below a chosen reserve. Below twice that
+reserve, the guard lists experiments idle for ``$MERLIN_IDLE_DAYS`` (default 30)
+as archive candidates. It never archives them automatically.
+
+The shared cache has a separate ``$MERLIN_CACHE_BUDGET`` (default 500G). The guard
+evicts least recently used entries above budget, preserving pinned and leased entries.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 
 MIN_FREE_ENV = "MERLIN_MIN_FREE"
 BUDGET_ENV = "MERLIN_CACHE_BUDGET"
-DEFAULT_MIN_FREE = "200G"
+DEFAULT_MIN_FREE = "0"
 DEFAULT_BUDGET = "500G"
 IDLE_DAYS_ENV = "MERLIN_IDLE_DAYS"
 #: Free space below this many times ``$MERLIN_MIN_FREE`` is "low": the guard reports archive candidates.
@@ -275,7 +275,7 @@ def report_archive_candidates(*, limit: int = 10) -> list:
 
 
 def guard(path: Path, *, what: str = "this run", suggest_archives: bool = True) -> int:
-    """Before an experiment starts: keep the cache in budget, then refuse a full disk. Returns the free bytes.
+    """Keep the cache in budget, check any configured reserve and return free bytes.
 
     Agents disable optional archive scans. A hard refusal still reports candidates.
     """

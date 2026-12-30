@@ -404,3 +404,22 @@ def test_development_summary_counts_only_host_sites_without_a_device_route(tmp_p
     result = json.loads(capsys.readouterr().out)["entry"]
     assert result["host_gaps"] == [dict(unit="unit", mapping="lane", form="dispatch_elementwise",
                                        operation="add", sites=2, example="first")]
+
+
+def test_program_index_scales_without_loading_every_search(tmp_path, capsys):
+    from types import SimpleNamespace
+    from merlin.agent.nodes.tools.broker import OUTPUT_CAP
+    from merlin.agent.nodes.tools.development import _choices
+
+    catalog = tmp_path / "catalog.json"
+    names = [f"layer_{i}" for i in range(53)]
+    catalog.write_text(json.dumps({"programs": {name: {"source_sites": i} for i, name in enumerate(names)}}))
+    found = []
+    for page in range(3):
+        assert _choices(SimpleNamespace(program=None, site=None, catalog=catalog, page=page)) == 0
+        payload = capsys.readouterr().out
+        assert len(payload) < OUTPUT_CAP
+        rows = json.loads(payload)
+        assert all(row["has_next_page"] == (page < 2) for row in rows.values())
+        found.extend(rows)
+    assert found == names

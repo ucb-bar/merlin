@@ -63,9 +63,13 @@ class Broker:
         *,
         job_limit: int = background.DEFAULT_LIMIT,
         scratch: Path | None = None,
+        team_slot: Path | None = None,
     ):
         self.workspace = workspace.resolve()
+        self.deadline = float(os.environ.get("MERLIN_TURN_DEADLINE", "0"))
         self.job_limit, self.scratch = job_limit, scratch
+        self.team_slot = team_slot
+        self._team_seen = None
         self._jobs: background.Jobs | None = None
         self.deny = [p.resolve() for p in deny]
         self.log = log
@@ -79,7 +83,9 @@ class Broker:
             if tool in served and params
         }
         self.actions: dict[str, tuple[ToolSpec, Action]] = {
-            a.name: (t, a) for t in tools for a in t.served(self.bindings.get(t.name, {}))
+            a.name: (t, a) for t in tools for a in t.served(
+                set(self.bindings.get(t.name, {})) | ({"_team"} if self.team_slot else set())
+            )
         }
         self.experts = []
         if catalog := self.bindings.get("cca", {}).get("expert_catalog"):
@@ -116,8 +122,29 @@ class Broker:
         """End the session: kill running jobs and remove everything it wrote."""
         if self._jobs is not None:
             self._jobs.close()
+            if self.log is not None:
+                self._record_replays()
+            self._jobs = None
         if self.scratch is not None:
             shutil.rmtree(self.scratch, ignore_errors=True)
+
+    def _record_replays(self):
+        """Record background work once per session, independently of author polling."""
+        end = time.time()
+        rows = []
+        for job in self._jobs.jobs.values():
+            if job.tool != "development":
+                continue
+            start = job.started
+            rows.append({
+                "job": job.id, "submitted": job.submitted, "started": start, "finished": job.finished,
+                "queued_s": max(0., (start or end) - job.submitted),
+                "running_s": max(0., (job.finished or end) - start) if start is not None else 0.,
+                "exit_code": job.exit_code, "collected": job.collected, "speculative": job.speculative,
+            })
+        if rows:
+            with self.log.with_suffix(".development.jsonl").open("a") as stream:
+                stream.write(json.dumps({"end": end, "jobs": rows}) + "\n")
 
     # ---- policy ---------------------------------------------------------------------------
 
@@ -183,6 +210,9 @@ class Broker:
         try:
             checked = self._checked(action, arguments, bound)
             argv = action.argv(checked)
+            # Only the granted library can supply transformation-specific advice.
+            if name == "development_witness" and "transformations_list" in self.actions:
+                argv.append("--library")
         except (Refused, ValueError) as exc:
             return self._log(record, start, f"refused: {exc}", True, refused=True)
         record["argv"] = argv
@@ -207,6 +237,21 @@ class Broker:
                              refused=True)  # fmt: skip
         repo = Path(checked.get("repo") or self.workspace)
         what = " ".join(f"{k}={v}" for k, v in sorted(checked.items()) if k != "repo" and k not in bound)
+        if (action.name == "development_replay" and self.team_slot and self.job_limit > 1
+                and repo == self.workspace and not checked.get("out") and not checked.get("inspect_transfers")):
+            from merlin.agent.nodes.tools import checkpoint
+
+            try:
+                batch = checkpoint.submit(self, tool, {}, requested=checked["case"])
+            except (ValueError, KeyError, OSError, RuntimeError) as exc:
+                return self._log(record, start, self._redacted(f"could not replay: {exc}", bound), True)
+            primary, *followers = batch["jobs"]
+            record.update(job=primary["job"], checkpoint=batch)
+            reply = {**self.jobs.status(primary["job"]), "snapshot": batch["snapshot"],
+                     "also_submitted": followers, "note": batch["note"]}
+            if "knob" in primary:
+                reply["control"] = primary
+            return self._log(record, start, json.dumps(reply, indent=1), False)
         try:
             job = self.jobs.submit(tool.name, repo, lambda snap: action.argv({**checked, "repo": str(snap)}),
                                    f"{action.name} {what}".strip())  # fmt: skip
@@ -225,6 +270,22 @@ class Broker:
             return self._log(record, start, f"refused: unknown arguments: {', '.join(sorted(unknown))}", True,
                              refused=True)  # fmt: skip
         job = arguments.get("job")
+        if action.job == "team":
+            from merlin.agent.coordination import exchange
+
+            try:
+                update = exchange(self.team_slot, **arguments)
+            except ValueError as exc:
+                return self._log(record, start, f"refused: {exc}", True, refused=True)
+            except OSError:
+                return self._log(record, start, "Team status temporarily unavailable", True)
+            self._team_seen = update
+            return self._log(record, start, json.dumps(update), False)
+        if self.deadline and action.job in {"results", "result"}:
+            wait = arguments.get("wait_s", 60)
+            if type(wait) is int and 0 <= wait <= background.MAX_WAIT_S:
+                remaining = max(0, int(self.deadline - time.time()) - 30)
+                arguments = {**arguments, "wait_s": min(wait, remaining)}
         if action.job == "checkpoint":
             from merlin.agent.nodes.tools import checkpoint
 
@@ -237,7 +298,12 @@ class Broker:
             record["checkpoint"] = batch
             return self._log(record, start, json.dumps(batch), False)
         try:
-            if action.job == "result":
+            if action.job == "results":
+                from merlin.agent.nodes.tools.checkpoint import collect
+
+                text = json.dumps(collect(self.jobs, arguments))
+                error = False
+            elif action.job == "result":
                 if not job:
                     return self._log(record, start, "refused: missing required argument 'job'", True, refused=True)
                 text, error = self.jobs.result(str(job), float(arguments.get("wait_s", 60)))
@@ -309,6 +375,23 @@ class Broker:
         elif method == "tools/call":
             text, error = self.call(str(params.get("name")), dict(params.get("arguments") or {}))
             result = {"content": [{"type": "text", "text": text}], "isError": error}
+            if "development_team" in self.actions and params.get("name") != "development_team":
+                from merlin.agent.coordination import exchange
+
+                with contextlib.suppress(OSError, ValueError):
+                    update = exchange(self.team_slot)
+                    if update != self._team_seen:
+                        self._team_seen = update
+                        if update["peers"] or update.get("integration", {}).get("changes"):
+                            result["content"].append({"type": "text", "text": "Team update " + json.dumps(update)})
+            if self.deadline:
+                remaining = max(0, int(self.deadline - time.time()))
+                if remaining <= 60:
+                    result["content"].append({
+                        "type": "text",
+                        "text": f"At most {remaining} s left in this turn. Finish and report now. "
+                                "Pending tool jobs end with the turn.",
+                    })
         else:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unknown method {method}"}}
         return {"jsonrpc": "2.0", "id": mid, "result": result}
@@ -359,6 +442,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m merlin.agent.nodes.tools.broker")
     parser.add_argument("--tools", required=True, help="comma-separated tool names to serve")
     parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument("--team-slot", type=Path)
     parser.add_argument("--deny", type=Path, action="append", default=[])
     parser.add_argument("--log", type=Path)
     parser.add_argument("--jobs", type=int, default=background.DEFAULT_LIMIT, help="background jobs run at once")
@@ -383,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
     scratch = background.session_scratch()
     os.environ[background.SCRATCH_ENV] = str(scratch)
     broker = Broker([TOOLS[n] for n in names], args.workspace, args.deny, args.log, bindings,
-                    job_limit=args.jobs, scratch=scratch)  # fmt: skip
+                    job_limit=args.jobs, scratch=scratch, team_slot=args.team_slot)  # fmt: skip
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # Codex ending the session: clean up first
     try:
         broker.serve()

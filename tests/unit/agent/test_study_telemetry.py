@@ -4,6 +4,7 @@ import pytest
 
 from merlin.agent import specialists, telemetry
 from merlin.agent.config import ConfigError
+from merlin.oot.grading.measurement import FIRST_PROTOCOL, WARM_PROTOCOL
 
 
 def test_named_modules_are_distinct():
@@ -92,6 +93,7 @@ def _continuation(run, cycles, *, engine="same"):
                 "bundle_sha256s": {},
                 "phase_input_sha256s": {},
                 "prompt_sha256s": {},
+                "run_config_sha256": "config",
             }
         )
     )
@@ -99,7 +101,7 @@ def _continuation(run, cycles, *, engine="same"):
         "name": "tuning",
         "seed": {"commit": "seed"},
         "commit": "result",
-        "plan": {"case_tiers": [["dense"]], "objective": {}, "arms": 1},
+        "plan": {"case_tiers": [["dense"]], "objective": {"tier": "dense"}, "arms": 1},
         "select_seed": 1,
         "gates": ["check"],
         "seed_qualification_started_at": 2,
@@ -110,6 +112,7 @@ def _continuation(run, cycles, *, engine="same"):
             {
                 "status": "done",
                 "continuation": True,
+                "config_sha256": "config",
                 "stages": [stage],
                 "authoring_deadline": 185,
                 "grading_deadline": 485,
@@ -156,6 +159,8 @@ def _continuation(run, cycles, *, engine="same"):
             "engine": "runner",
             "fidelity": "cycle-approx",
             "cycles_by_program": {"a": count},
+            "invocation_protocol": FIRST_PROTOCOL,
+            "workload_sha256": "b" * 64,
             "paired_timing_count": 1,
             "qualified_baseline_sha256": "baseline",
             "baseline_cycles_by_program": {"a": 500},
@@ -196,6 +201,20 @@ def test_compare_continuations_uses_seed_and_independent_grades(tmp_path):
         telemetry.compare_continuations([a, _continuation(tmp_path / "d", None)])
 
 
+def test_compare_continuations_binds_source_and_evaluation(tmp_path):
+    a, b = [_continuation(tmp_path / key / "out/study", 20) for key in ("a", "b")]
+    for key in ("a", "b"):
+        (tmp_path / key / "files.sha256").write_text(key)
+    with pytest.raises(ValueError, match="mismatched study controls: sources"):
+        telemetry.compare_continuations([a, b])
+    (tmp_path / "b/files.sha256").write_text("a")
+    assert telemetry.compare_continuations([a, b])["protocol"]["sources"]
+    path = b / "stages.json"
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"evaluation": {"tiers": ["new"]}}))
+    with pytest.raises(ValueError, match="mismatched study controls: evaluation"):
+        telemetry.compare_continuations([a, b])
+
+
 def test_coordination_pilots_share_evaluator_and_aggregate_budget():
     from pathlib import Path
 
@@ -216,8 +235,8 @@ def test_coordination_pilots_share_evaluator_and_aggregate_budget():
         assert {tier["name"] for tier in run["grader"]["tiers"]} == set(stage["tiers"])
         assert all("--qualified-baseline-env" not in tier["argv"] for tier in run["grader"]["tiers"])
         assert stage.get("arms", 1) == authors and run["codex"]["helpers"] == helpers
-        assert run["budget"]["max_total_tokens"] * authors == 2_000_000
-        assert config["authoring_seconds"] == 180 and config["cpu_budget"] == 15
+        assert run["budget"].get("max_total_tokens") is None
+        assert config["authoring_seconds"] == 900 and config["cpu_budget"] == 15
         assert [name for group in stage["case_tiers"] for name in group] == [
             "dense-speed",
             "int8-readout-speed",
@@ -243,6 +262,9 @@ def test_fresh_el3_controls_share_the_qualified_block_roster_and_budget():
     panels = []
     controls = [read_settings(directory / f"full/el3-{mode}.yaml")
                 for mode in ("no-cca", "team-no-cca", "fixed-allocation", "adaptive-allocation")]
+    teams = [next(s for s in c["run"]["stages"] if s.get("team")) for c in controls[1:]]
+    assert [s.get("max_concurrent_authors") for s in teams] == [None, 3, 3]
+    assert [s["specialists"] for s in teams] == ["auto", "auto-fixed", "auto"]
     for study in controls:
         assert (study["cpu_budget"], study["authoring_seconds"]) == (15, 14400)
         run = study["run"]
@@ -323,3 +345,81 @@ def test_response_meter_reconciles_abort_and_zero_delta_without_double_counting(
     assert first.reconciled and not first.completed and first.usage == usage and len(first.responses) == 1
     assert second.reconciled and second.usage == Usage() and not second.responses
     assert not missing.reconciled and missing.usage is None
+
+
+def test_milestones_use_gate_and_grade_clocks_and_complete_objective(tmp_path):
+    stage = dict(name="train", status="running", started_at=10, gates=["correct"],
+                 plan={"objective": dict(tier="a", also=["b"])})
+    (tmp_path / "stages.json").write_text(json.dumps(dict(status="running", stages=[stage])))
+    worker = tmp_path / "stages/train/gen-0/arm-0/checkpoint"
+    worker.mkdir(parents=True)
+    measures = {k: dict(passed=True, metrics=dict(speedup=value)) for k, value in [("a", 2), ("b", 8)]}
+    rows = []
+    for index in range(3):
+        verdict = dict(passed=True, checks=[dict(name="correct/program", passed=True)],
+                       measured=measures if index else {"a": measures["a"]}, gates_finished_at=11 + index)
+        rows.append(dict(index=index, commit=str(index), audit=dict(clean=True), verdict=verdict,
+                         grader_finished_at=20 + index, graded_at=24, pending=index == 1))
+    (worker / "state.json").write_text(json.dumps(dict(rounds=rows)))
+    result = telemetry.summarize(tmp_path)["stage_milestones"]["train"]
+    assert result["first_gate_pass"]["round"] == 0
+    assert result["first_gate_pass"]["elapsed_s"] == 1 and not result["first_gate_pass"]["upper_bound"]
+    assert result["first_score"]["round"] == 2 and result["first_score"]["score"] == pytest.approx(4)
+    assert result["first_score"]["elapsed_s"] == 12 and result["first_score"]["feedback_delay_s"] == 2
+    assert result["promoted_s"] is None
+
+
+def test_direct_measurements_in_a_multi_configuration_recipe(tmp_path):
+    roots = [_continuation(tmp_path / name, 90) for name in ("one", "two")]
+    for root in roots:
+        prep = root.parents[1] / "prep.json"
+        data = json.loads(prep.read_text())
+        del data["prompt_sha256s"], data["run_config_sha256"]
+        data["run_configs"] = {"test.yaml#variant": dict(sha256="config", prompts={"compiler": "same"})}
+        prep.write_text(json.dumps(data))
+        manifest = root / "stages.json"
+        record = json.loads(manifest.read_text())
+        record.update(config="test.yaml", config_variant="variant")
+        del record["stages"][0]["plan"]["case_tiers"]
+        manifest.write_text(json.dumps(record))
+        for path in (root / "stages/tuning/grades").glob("*.json"):
+            grade = json.loads(path.read_text())
+            m = grade["measured"]["dense"]["metrics"]
+            del m["baseline_cycles_by_program"], m["paired_timing_count"], m["qualified_baseline_sha256"]
+            path.write_text(json.dumps(grade))
+    result = telemetry.compare_continuations(roots)
+    assert result["protocol"]["prompts"] == {"compiler": "same"}
+    path = roots[0] / "stages/tuning/grades/result.json"
+    grade = json.loads(path.read_text())
+    m = grade["measured"]["dense"]["metrics"]
+    for change in (dict(workload_sha256="f" * 64), dict(invocation_protocol=WARM_PROTOCOL)):
+        grade["measured"]["dense"]["metrics"] = m | change
+        path.write_text(json.dumps(grade))
+        with pytest.raises(ValueError, match="changed the cases or measurement domain"):
+            telemetry.compare_continuations(roots)
+    with pytest.raises(ValueError, match="incomplete timing"):
+        grade["measured"]["dense"]["metrics"] = m | dict(paired_timing_count=1)
+        path.write_text(json.dumps(grade))
+        telemetry.compare_continuations(roots)
+
+
+def test_resumed_overruns_explain_token_spend_without_affecting_scores(tmp_path):
+    root = _continuation(tmp_path / "a", 40)
+    worker = root / "stages/tuning/gen-0/arm-0"
+    path = worker / "checkpoint/state.json"
+    state = json.loads(path.read_text())
+    state["usage"] = {"output_tokens": 30}
+    state["overrun"] = []
+    for suffix, count in ((".overrun", 10), (".overrun-2", 20)):
+        directory = worker / "rounds" / ("000" + suffix) / "author/attempt-0"
+        directory.mkdir(parents=True)
+        usage = dict(output_tokens=count, input_tokens=0, cached_input_tokens=0, reasoning_output_tokens=0)
+        state["overrun"].append(dict(index=0, thread_id="lead", usage=usage, usage_complete=True))
+        (directory / "meter.json").write_text(json.dumps(dict(
+            thread="lead", reconciled=True, usage=usage, started_at=0, ended_at=2, completed=True,
+            responses=[dict(timestamp=1, **usage)])))
+    path.write_text(json.dumps(state))
+    result = telemetry.summarize(root)
+    assert len(result["attempts"]) == 1
+    assert [r["responses"][0]["output_tokens"] for r in result["overruns"]] == [10, 20]
+    assert result["usage"]["output_tokens"] == 30

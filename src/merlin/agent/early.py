@@ -6,7 +6,7 @@ import dataclasses
 import json
 import time
 
-from merlin.agent import stages
+from merlin.agent import coordination, stages
 from merlin.agent.nodes.steps.snapshot import digest
 from merlin.agent.recovery import _worker
 from merlin.agent.state import RunState, STATE_FILE
@@ -79,13 +79,15 @@ def launch(driver, stage, gen, jobs, lead):
     root = lead.parent / "recovery"
     root.mkdir(parents=True, exist_ok=True)
     paths = [lead, *(root / name for name in stage.early_specialists)]
+    slots = dict(zip(("repair", *stage.early_specialists),
+                     coordination.assign(root, ("repair", *stage.early_specialists)), strict=True))
     log = gen.setdefault("concurrent", {"workers": {}, "author_lanes": width})
     workers = log["workers"]
     submitted = set()
     initial = []
     for job in jobs:
         config, resume, deny, architect = job.args
-        config = dataclasses.replace(config, concurrent_tuning=True)
+        config = dataclasses.replace(config, concurrent_tuning=True, team_slot=slots["repair"])
         initial.append(dataclasses.replace(job, args=(config, resume, [*deny, root], architect)))
 
     def discover():
@@ -122,6 +124,7 @@ def launch(driver, stage, gen, jobs, lead):
             source = root / ".bases" / entry["digest"]
             seed = stages.Candidate(name, str(source), entry["base"])
             config = _worker(driver, stage, team, seed, path, name, trigger=entry.get("trigger"))
+            config = dataclasses.replace(config, team_slot=slots[name])
             args = (config, status == "resume", driver._others(path, planned=paths), driver.architect)
             new.append(Job(name, path, status, stages._run_arm, args))
             submitted.add(name)

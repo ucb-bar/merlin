@@ -41,7 +41,7 @@ class CodexExecRunner:
 
     # ---- argv -----------------------------------------------------------------------------
 
-    def _config_args(self) -> list[str]:
+    def _config_args(self, timeout_s: float) -> list[str]:
         s = self.settings
         args: list[str] = []
         if s.model:
@@ -52,7 +52,13 @@ class CodexExecRunner:
             args += ["-c", f"model_reasoning_effort={toml_value(s.effort)}"]
         # A permission profile (in config_entries), not --sandbox: that flag overrides profiles.
         args += cli_flags([("approval_policy", "never"), ("developer_instructions", self.instructions)])
-        args += cli_flags(config_entries(s))
+        entries = config_entries(s)
+        # The CLI starts a fresh broker for each turn, even on resume. Keep
+        # volatile deadlines out of the fingerprint of a continuing thread.
+        for key, table in entries:
+            if key == "mcp_servers.merlin":
+                table.setdefault("env", {})["MERLIN_TURN_DEADLINE"] = str(time.time() + timeout_s)
+        args += cli_flags(entries)
         for override in s.config_overrides:
             args += ["-c", override]
         return args
@@ -67,7 +73,7 @@ class CodexExecRunner:
         else:
             head = ["exec", "resume", *common]
             tail = [request.thread_id, "-"]
-        return [*self.settings.command, *head, *self._config_args(), *tail]
+        return [*self.settings.command, *head, *self._config_args(request.timeout_s), *tail]
 
     # ---- run ------------------------------------------------------------------------------
 

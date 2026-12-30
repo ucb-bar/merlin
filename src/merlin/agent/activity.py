@@ -5,6 +5,7 @@ import json
 import math
 from collections import defaultdict
 
+from merlin.agent.priorities import measured_window
 from merlin.common.digest import sha256_file, write_pretty_json
 from merlin.oot.engines.drivers.counter_trace import observe
 from merlin.oot.engines.drivers.service import envelope, host_pressure
@@ -131,13 +132,16 @@ def export(verdict_path, directory, *, calibration=None, traces=()):
         if reference and row.get("streams"):
             fitted = envelope(row, reference["p95_per_cycle"]) or {}
         service = row.get("service") or {}
+        window = measured_window(metrics, name) if row else None
         for name_, item in row.get("streams", {}).items():
+            demand = service.get("service_cycles", {}).get(name_)
             streams.append(
                 key
                 | {"stream": name_}
                 | item
                 | {
-                    "service_cycles": service.get("service_cycles", {}).get(name_),
+                    "service_cycles": demand,
+                    "useful_macs_per_cycle_ceiling": row["useful_macs"] / demand if demand else None,
                     "p95_per_cycle": (reference or {})
                     .get("p95_per_cycle", {})
                     .get(name_),
@@ -147,6 +151,12 @@ def export(verdict_path, directory, *, calibration=None, traces=()):
         programs.append(
             key
             | {
+                "service_gap_cycles": window.gap if window else None,
+                "crossover_limit": window.next_limit if window else None,
+                "crossover_cycles": window.crossover if window else None,
+                "single_service_bound_change_cycles": (
+                    window.sensitivity if window and window.crossover is not None else None
+                ),
                 **{
                     f"{prefix}_{k}": data.get(k)
                     for prefix, data in (("service", service), ("p95", fitted))
@@ -158,6 +168,7 @@ def export(verdict_path, directory, *, calibration=None, traces=()):
                         "outside_envelope",
                     )
                 },
+                "application_occurrences": (metrics.get("application_occurrences_by_program") or {}).get(name),
                 "model_sha256": profile.get("model_sha256"),
                 "elf_sha256": row.get("elf_sha256"),
                 "scope_sha256": row.get("scope_sha256"),
@@ -176,6 +187,9 @@ def export(verdict_path, directory, *, calibration=None, traces=()):
                 "missing": ",".join(row.get("missing", ["activity"])),
                 "unresolved": " | ".join(profile.get("unresolved", ())),
                 "host_instructions": row.get("host_instructions"),
+                **{f"{group}_{key}": value
+                   for group in ("issue", "movement", "output_cost", "static_device")
+                   for key, value in (row.get(group) or {}).items() if type(value) in (int, float)},
                 "host_issue_fraction": cpu.get("active_fraction"),
                 **host_pressure(row, service),
                 "host_exceeds_p95": host_pressure(row, fitted).get("host_exceeds_service"),
@@ -195,6 +209,7 @@ def export(verdict_path, directory, *, calibration=None, traces=()):
                     for k in (
                         "useful_macs",
                         "padded_macs",
+                        "unused_mac_slots",
                         "shape_efficiency",
                         "macs_per_cycle",
                     )

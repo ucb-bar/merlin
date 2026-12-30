@@ -119,11 +119,12 @@ def test_stalled_turns_checkpoint_on_blocked_or_identical_snapshots(tmp_path, bl
         assert Decide().run(ctx) == (StopReason.STAGNATED if i == 2 else None)
 
 
-def test_failed_obligations_trigger_checkpoint_even_when_edits_keep_changing(tmp_path):
+@pytest.mark.parametrize("early", [True, False])
+def test_failed_obligations_trigger_checkpoint_even_when_edits_keep_changing(tmp_path, early):
     from merlin.agent.nodes.steps.decide import StopReason, repeated_failures
 
     budget = Budget(max_rounds=None, max_wall_s=3600, plateau_rounds=0, stagnation_rounds=3)
-    config = SimpleNamespace(budget=budget, objective=None, early_gates=(), early_tuning=True)
+    config = SimpleNamespace(budget=budget, objective=None, early_gates=(), early_tuning=early)
     state = RunState("x")
     for i in range(4):
         row = _record(i)
@@ -154,3 +155,17 @@ def test_first_family_checkpoint_requires_positive_evidence(tmp_path):
         state.rounds.append(row)
         ctx = SimpleNamespace(state=state, index=i, config=config, run_dir=tmp_path)
         assert Decide().run(ctx) == StopReason.FAMILY_READY
+
+
+def test_correctness_author_sees_turn_clock_and_concurrent_handoff(tmp_path):
+    config = SimpleNamespace(
+        early_tuning=True, concurrent_tuning=True, authoring_deadline=None,
+        budget=Budget(round_timeout_s=420), stage_brief="Functional stage",
+        experiment=SimpleNamespace(feedback=(), feedback_level="profile"),
+        grading=SimpleNamespace(group_failures=False), objective=None, live_feedback=False,
+        prioritize_checks=False,
+    )
+    ctx = SimpleNamespace(config=config, grades=None, state=RunState("x"), run_dir=tmp_path,
+                          round_dir=tmp_path / "rounds/000", index=0)
+    brief.Brief().run(ctx)
+    assert "at most 420 s" in ctx.brief and "first verified public device case" in ctx.brief

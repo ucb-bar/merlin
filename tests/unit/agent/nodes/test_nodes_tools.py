@@ -171,6 +171,32 @@ def test_broker_refuses_hidden_inputs_outside_outputs_and_ungranted_actions(tmp_
     assert [e["refused"] for e in log] == [True, True, True]
 
 
+def test_development_witness_library_access_comes_from_the_grant(tmp_path):
+    workspace = tmp_path / "compiler"
+    workspace.mkdir()
+    timing = tmp_path / "timing.json"
+    timing.write_text("{}")
+    assignment = tmp_path / "assignment.json"
+    assignment.write_text("{}")
+    for with_library in (False, True):
+        log = tmp_path / f"access-{with_library}.jsonl"
+        tools = [TOOLS["development"]]
+        if with_library:
+            tools.append(TOOLS["transformations"])
+        broker = Broker(tools, workspace, [], log, bindings={
+            "development": {"assignment": assignment, "timing": timing},
+        })
+        try:
+            # An unassigned case is refused in either configuration.
+            assert broker.call("development_witness", {"case": "unassigned"})[1]
+            assert broker.call("development_witness", {"case": "unassigned", "library": True})[1]
+            normal, override = map(json.loads, log.read_text().splitlines())
+            assert ("--library" in normal["argv"]) == with_library
+            assert override["refused"]
+        finally:
+            broker.close()
+
+
 def test_development_replay_defaults_to_workspace_and_reports_manifest_refusal(tmp_path):
     import hashlib
 

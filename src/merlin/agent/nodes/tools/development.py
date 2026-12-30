@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from merlin.agent.coordination import PHASES, TOPICS
 from merlin.agent.nodes.tools.base import Action, Param, ToolSpec, Transport
 from merlin.agent.nodes.tools.jobs import MAX_WAIT_S, SCRATCH_ENV
 from merlin.agent.public_cases import selected as functional_case
@@ -23,19 +24,23 @@ TOOLS = (
         transport=Transport.BROKER,
         module=__name__,
         actions=(
+            Action("development_team", "Read peer activity and integrations. Provide topic and phase together to update your status.",
+                   (), (Param("topic", "str", ", ".join(TOPICS)), Param("phase", "str", ", ".join(PHASES))),
+                   job="team", requires_bound=("assignment", "_team")),
             Action("development_guides", "List applicable optimization guides, or read one by its ID.",
                    ("guides",), (Param("id", "str", "guide ID, omitted to list the available guides"),)),
             Action("development_choices", "List legal dispatch choices for a visible full-model capture.",
                    ("choices",), (Param("catalog", "path", "bound development dispatch catalog", required=True),
                                   Param("witness_catalog", "path", "bound public dispatch examples"),
                                   Param("site", "str", "placement site ID, omitted for the summary"),
-                                  Param("page", "int", "zero-based page of site choices or program residency edges"),
+                                  Param("page", "int", "zero-based page of programs, site choices or residency edges"),
                                   Param("program", "str", "program name from the model or public examples")),
                    requires_bound=("catalog",)),
             Action("development_replay", "Compile one assigned development case, check its output and estimate cycles.",
                    ("replay",), (Param("repo", "path", "compiler checkout (defaults to the workspace)", positional=True),
                                  Param("case", "str", "assigned case ID", required=True),
                                  Param("timing", "path", "bound public timing panel"),
+                                 Param("inspect_transfers", "bool", "verify direct window transfers and profile input reuse"),
                                  Param("out", "out", "new workspace directory for the verified command-SCF receipt"),
                                  Param("panel", "path", "bound dense panel"),
                                  Param("bundle", "path", "bound dense bundle"),
@@ -61,6 +66,10 @@ TOOLS = (
                    (Param("job", "str", "job ID", required=True),
                     Param("wait_s", "int", f"wait up to {MAX_WAIT_S} seconds")), job="result",
                    requires_bound=REPLAY_INPUTS),
+            Action("development_results", "Collect a batch of replay summaries with a shared wait deadline.", (),
+                   (Param("jobs", "list", "1 to 12 development job IDs", required=True),
+                    Param("wait_s", "int", "total wait in seconds, zero to poll")), job="results",
+                   requires_bound=REPLAY_INPUTS),
         ),
     ),
 )
@@ -82,6 +91,7 @@ def register(commands):
     replay.add_argument("--case", required=True)
     replay.add_argument("--timing", type=Path)
     replay.add_argument("--out", type=Path)
+    replay.add_argument("--inspect-transfers", action="store_true")
     replay.add_argument("--panel", type=Path)
     replay.add_argument("--bundle", type=Path)
     replay.add_argument("--assignment", required=True, type=Path)
@@ -91,6 +101,7 @@ def register(commands):
     witness.add_argument("--case", required=True)
     witness.add_argument("--timing", type=Path, required=True)
     witness.add_argument("--assignment", type=Path, required=True)
+    witness.add_argument("--library", action="store_true")
     witness.set_defaults(func=_witness)
 
 
@@ -137,8 +148,8 @@ def _choices(args):
     from merlin.oot.repository.forms import DIRECT_CONVOLUTION, host_gaps, required_form
 
     page = getattr(args, "page", 0)
-    if page < 0 or (page and not (args.site or args.program)):
-        print("Use a nonnegative page and specify the program or site.")
+    if page < 0:
+        print("Use a nonnegative page.")
         return 2
     routes_page = slice(12 * page, 12 * (page + 1))
     covers_page = slice(4 * page, 4 * (page + 1))
@@ -146,9 +157,31 @@ def _choices(args):
         witness_catalog = getattr(args, "witness_catalog", None)
         catalogs = [args.catalog, *([witness_catalog] if witness_catalog else [])]
         records = [(path.parent, json.loads(path.read_text())) for path in catalogs]
-        programs = {name: (directory, record) for directory, record in records for name in record["programs"]}
+        programs = {}
+        for directory, record in records:
+            for name in record["programs"]:
+                if name in programs:
+                    raise ValueError("ambiguous public program name")
+                programs[name] = (directory, record)
+        if not args.program and not args.site and len(programs) > 1:
+            # The catalog already contains the counts. Avoid loading every
+            # search graph or truncating a multi-model JSON response.
+            result = {}
+            names = list(programs)
+            start, stop = 24 * page, 24 * (page + 1)
+            for name in names[start:stop]:
+                _, record = programs[name]
+                entry = record["programs"][name]
+                counts = {k: entry[k] for k in ("source_sites", "device_sites", "host_sites",
+                                                "candidate_regions", "queued_trials") if k in entry}
+                result[name] = {**counts, "page": page, "has_next_page": stop < len(names)}
+            print(json.dumps(result))
+            return 0
+        if page and not (args.program or args.site):
+            print("{}")
+            return 0
         if args.site and args.program is None and len(programs) > 1:
-            print(json.dumps({"programs": list(programs), "detail": "Pass a program name to inspect its site."}))
+            print(json.dumps({"detail": "Pass a program name from development_choices() to inspect its site."}))
             return 2
         names = (args.program,) if args.program else tuple(programs)
         prepared = {}
@@ -220,6 +253,7 @@ def _choices(args):
                 {"id": row["id"], "sites": row["sites"], "unit": row["unit"],
                  **({"choice": region_choices[row["id"]]} if row["id"] in region_choices else {}),
                  "mapping": row["signature"].get("mapping"),
+                 **({"work": row["work"]} if "work" in row else {}),
                  **{k: row["signature"][k] for k in ("concat_bytes", "insert_before_first")
                     if k in row["signature"]},
                  "parameters": row["signature"].get("parameters", {})}
@@ -269,6 +303,7 @@ def _timing_case(args, assignment):
 def _witness(args):
     from merlin.compiler.frontend.prepare import FrontendProgram
     from merlin.compiler.pipeline import lower_prepared
+    from merlin.compiler.placement.geometry import window_panels
     from merlin.contracts import load_design
     from merlin.oot.grading.input import design_path
     from merlin.oot.grading.panel import load_cases
@@ -294,11 +329,43 @@ def _witness(args):
             raise ValueError("the compiler hooks could not be read")
         lowered = lower_prepared(prepared, [design], controls.plan, bundle=program.bundle,
                                  outlined=True, supports_region=lambda region: forms.supports_region(manifest, region))
-        dispatches = PlacedProgram(lowered.text, design, dialects=prepared.dialects).contracts()
+        placed = PlacedProgram(lowered.text, design, dialects=prepared.dialects)
+        dispatches = placed.contracts()
+        partitions, adapters, panels = {}, {}, {}
+        for index, dispatch in enumerate(placed.dispatches):
+            if dispatch.schedule == "direct_convolution":
+                _, _, tile_k = design.software["mappings"][dispatch.mapping]["tile"]
+                conv = dispatch.window()
+                partitions[index] = conv.window.channel_partition(tile_k)
+                panels[index] = window_panels(design, dispatch.mapping, conv)
+                if args.library:
+                    from merlin.compiler.target.common.movement.window_groups import window_panels as groups
+
+                    try:
+                        choices = groups(design, dispatch.mapping, conv.window, conv.filters)
+                    except ValueError as exc:
+                        panels[index]["window_group_refusal"] = str(exc)
+                    else:
+                        panels[index]["groups_after_row_limits"] = [
+                            {"m_tiles": p.rows, "n_tiles": p.columns} for p in choices
+                        ]
+                ports = {}
+                for name, value, order in zip(("image", "weight"), dispatch.call.operands[:2],
+                                              (conv.image_permutation, conv.weight_permutation), strict=True):
+                    shape = value.type.get_shape()
+                    ports[name] = {"placed": shape, "adapter_permutation": order,
+                                   "device": tuple(shape[i] for i in order) if order else shape}
+                adapters[index] = ports
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         print(f"Could not inspect the public witness. {exc}")
         return 2
-    print(json.dumps({"case": args.case, "dispatches": dispatches, "mlir": lowered.text}))
+    witness = {"case": args.case, "dispatches": dispatches, "mlir": lowered.text}
+    if partitions:
+        witness["channel_partitions"] = partitions
+        witness["window_inputs"] = adapters
+        witness["output_panels_per_image"] = panels
+        witness["entry_weight_layouts"] = lowered.record["normalized"]["weight_layouts"]
+    print(json.dumps(witness))
     return 0
 
 
@@ -313,6 +380,10 @@ def _replay(args):
         assignment = json.loads(args.assignment.read_text())
         timing = _timing_case(args, assignment)
         functional = functional_case(assignment, args.case)
+        if getattr(args, "inspect_transfers", False):
+            if not timing or timing["family"] != "convolution":
+                raise ValueError("choose an assigned public convolution witness")
+            timing = {**timing, "require_dispatch": timing.get("require_dispatch") or "direct_convolution"}
         if not functional and timing is None and args.case not in assignment["cases"]:
             print("Choose a case from this worker's assignment.")
             return 2

@@ -1,6 +1,11 @@
 extends: team.yaml
+grading_drain_seconds: 3600
 run:
+  grader:
+    replay_objective: true
+    parallel_gates: 4
   oot:
+    levels: [isa]
     split_pipeline: true
     outlined_dispatches: true
     accepts: [dispatch, dispatch_bias, dispatch_scales, dispatch_relu_scales, dispatch_bias_scales,

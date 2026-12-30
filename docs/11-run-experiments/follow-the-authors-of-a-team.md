@@ -26,6 +26,10 @@ A grade of part of the gates, or a replay an author ran through a tool, never pr
 
 ## What an author can check itself
 
+Team authors share a status board scoped to their generation. An author calls `development_team()` to read it, or passes a topic and a phase to publish an intent. The next tool call includes what peers changed and what the controller decided. Each author keeps an isolated checkout, and only the controller announces promotions.
+
+On a team, `development_replay(case=..., wait=false)` can use spare slots for other assigned cases on the same snapshot. Collect the requested job and the ids in `also_submitted` with `development_results(jobs=[...])`. An explicit request moves a queued check ahead of speculative work. When the pool has waiters or the turn has at most a minute left, only the requested case is added.
+
 During a turn, `development_checkpoint()` queues public cases of the author's families on a frozen copy of its tree. A second call on unchanged sources moves on to cases it has not run yet. `development_result(job=...)` collects a result.
 
 The call can also compare values of one parameter the compiler declares in `global-opt/heuristics/knobs.json`:

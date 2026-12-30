@@ -156,3 +156,18 @@ def test_observe_reads_the_tool_list_and_flags_switched_off_tools(tmp_path):
     # web search is off but exposed; sleep is on, so clock.sleep is expected.
     assert seen["unexpected"] == ["functions.exec/web__run"]
     assert find_session_file(tmp_path, "other") is None
+
+
+def test_turn_deadline_follows_each_launch_without_changing_session(tmp_path, monkeypatch):
+    from merlin.agent.codex.runners import exec as runner
+
+    monkeypatch.setattr(runner.time, "time", lambda: 1000)
+    server = McpServer("merlin", ("python3", "broker.py"), env={"A": "1"})
+    settings = CodexSettings(tools=Toolset(mcp=(server,)))
+    previous = config_entries(settings.tools)
+    cli = CodexExecRunner(settings, tmp_path, "")
+    for thread, seconds in [(None, 420), ("continued", 45)]:
+        argv = cli.build_argv(TurnRequest("p", thread, tmp_path, seconds), tmp_path / "f")
+        line = next(s for s in argv if s.startswith("mcp_servers.merlin="))
+        assert "MERLIN_TURN_DEADLINE" in line and str(1000 + seconds) in line
+    assert config_entries(settings.tools) == previous

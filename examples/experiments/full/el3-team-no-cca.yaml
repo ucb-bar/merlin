@@ -3,6 +3,7 @@ experiment: team
 start: fresh
 compiler:
   hardware_control: forbidden
+allocation: adaptive
 configurations:
   - {level: 3, run: optimized, feedback: [library], feedback_level: profile}
 cpu_budget: 15

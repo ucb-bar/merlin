@@ -41,7 +41,7 @@ A run the stage driver started (:mod:`merlin.agent.stages`) adds its stage secti
 (``config.stage_brief``: the stage goal, the regression gates, the incumbent, the budget, the
 arm's focus) to every brief.
 
-Three additions do not come from the rounds:
+Optional additions to the brief include
 
 - an operator notice: ``<run_dir>/notice.md``, if present, is appended once and
   then moved into the round directory, which records that it was delivered;
@@ -50,7 +50,7 @@ Three additions do not come from the rounds:
 - the ``diagnosis`` treatment: what the timed programs spend their cycles on (:func:`diagnosis_brief`);
 - the ``library`` treatment: the same, with the library passes that relieve it on this design.
 
-Treatments are independent of the level, except that these two need a level that shows cycles.
+The priority pilot varies only the advice accompanying a common cycle report.
 """
 
 from __future__ import annotations
@@ -62,9 +62,9 @@ from pathlib import Path
 from time import time
 from typing import TYPE_CHECKING, Any
 
-from merlin.agent import prompts
+from merlin.agent import priorities, prompts
 from merlin.agent.codex.transcript import clip
-from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, FEEDBACK_LEVELS, Objective, RunConfig
+from merlin.agent.config import DEFAULT_FEEDBACK_LEVEL, FEEDBACK_LEVELS, PRIORITY_FEEDBACK, Objective, RunConfig
 from merlin.agent.nodes.steps.decide import repeated_failures, score, stagnation, turn_seconds
 from merlin.agent.nodes.steps.grade import Check, Verdict
 from merlin.agent.state import RunState
@@ -89,7 +89,8 @@ def _at_least(level: str, floor: str) -> bool:
     return order.index(level) >= order.index(floor)
 
 
-def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL, *, group_failures: bool = False) -> str | None:
+def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL, *, group_failures: bool = False,
+          cycle_report: bool = False) -> str | None:
     """The feedback brief from the recorded rounds (or the seed's grade before round 0)."""
     if not state.rounds:
         return seed_brief(state.seed, level, group_failures=group_failures) if (state.seed or {}).get("verdict") else None
@@ -119,7 +120,7 @@ def build(state: RunState, level: str = DEFAULT_FEEDBACK_LEVEL, *, group_failure
         lines += _column_legend(columns)
     lines += _pending_lines(state.rounds, graded)
     if graded:
-        lines += _verdict_lines(graded, level, group_failures=group_failures)
+        lines += _verdict_lines(graded, level, group_failures=group_failures, cycle_report=cycle_report)
     lines += _round_lines(state.rounds[-1])
     return "\n".join(lines) + "\n"
 
@@ -135,7 +136,7 @@ def _pending_lines(rounds, graded) -> list[str]:
     return ["", f"The grade of {which} still running; it will appear in a later brief. {latest}"]
 
 
-def _verdict_lines(graded, level: str, *, group_failures: bool = False) -> list[str]:
+def _verdict_lines(graded, level: str, *, group_failures: bool = False, cycle_report: bool = False) -> list[str]:
     """What the latest graded round's verdict says, at the feedback level."""
     names = _at_least(level, "checks")
     lines: list[str] = []
@@ -158,7 +159,7 @@ def _verdict_lines(graded, level: str, *, group_failures: bool = False) -> list[
         counted = "1 check that passed in an earlier round fails" if n == 1 else f"{n} checks that passed earlier fail"
         lines += ["", "## Regressions", "", f"{counted} now."]
     if _at_least(level, "performance"):
-        lines += _performance_lines(graded)
+        lines += _performance_lines(graded, cycle_report=cycle_report)
     if _at_least(level, "profile"):
         lines += _profile_lines(last.index, v)
     return lines
@@ -379,48 +380,179 @@ def _host_gap_lines(timed: list[Measure]) -> list[str]:
     return lines
 
 
-def _service_lines(timed: list[Measure]) -> list[str]:
-    """Show the highest service demands, including runs without reservation counters."""
-    from merlin.oot.grading.measurement import genuine_cycles
+def _recent_stalls(measure, verdicts):
+    earlier = (m for v in verdicts if not v.error for m in _measures(v)
+               if (m.tier, m.advisory) == (measure.tier, measure.advisory))
+    return priorities.recent_stalls(measure, earlier)
 
+
+def _selected_traffic(activity):
+    """Contrast the static choice with data traffic in this execution."""
+    placement = activity.get("placement") or {}
+    selected = [group for group in placement.get("fusion", ())
+                if type(group.get("selected")) is int and group["selected"] > 0]
+    if not selected:
+        return ""
+    traffic = activity.get("traffic_bytes") or {}
+    streams = []
+    for role, label in (("host_data", "host data"), ("device", "device")):
+        counts = traffic.get(role) or {}
+        if all(type(counts.get(k)) is int and counts[k] >= 0 for k in ("read", "write")):
+            streams.append(f"{label} {counts['read']:,} B read / {counts['write']:,} B written")
+    if not streams:
+        return ""
+    group = max(selected, key=lambda row: row["selected"])
+    return (f". Static selection includes `{group['unit']}.{group['mode']}`"
+            f". Whole window — {', '.join(streams)}")
+
+
+def _host_reservations(windows, examples):
+    """Show the most expensive host reservations exceeding rated device demand."""
+    from merlin.oot.engines.drivers.service import reservation_summary
+
+    ranked = []
+    for key, window in windows.items():
+        activity, measure = examples[key]
+        if activity.get("cycles") != window.cycles:
+            continue
+        counters = activity.get("reservations") or reservation_summary(activity)
+        if not counters.get("host_exceeds_service"):
+            continue
+        cycles = counters["host_reservation_cycles"]
+        if not window.demand < cycles <= window.cycles:
+            continue
+        tier, name = key
+        line = (f"- {tier} `{name}` ({measure.label}) — {counters['host_resource']} reserved "
+                f"{cycles:,.0f} of {window.cycles:,.0f} cycles at full capacity equivalent")
+        if "device_active_lower" in counters:
+            line += (f", accelerator active {counters['device_active_lower']:,}–"
+                     f"{counters['device_active_upper']:,} cycles")
+        ranked.append((cycles - window.demand, tier, line + _selected_traffic(activity)))
+    if not ranked:
+        return []
+    lines = ["", "### Host reservations above rated device demand", "",
+             "Host and device activity can overlap. Inspect address calculations and copies "
+             "inside selected dispatches as well as the host loops around them."]
+    shown = set()
+    for _, tier, line in sorted(ranked, reverse=True):
+        if tier not in shown:
+            shown.add(tier)
+            lines.append(line)
+        if len(shown) == 2:
+            break
+    return lines
+
+
+def _issue_details(activity):
+    """Keep instruction counts, traffic and static site counts distinct."""
+    details = []
+    for group, key, label in (
+        ("issue", "other_per_custom", "other instructions/custom instruction"),
+        ("issue", "instructions_per_mac", "retired instructions/useful MAC"),
+        ("issue", "other_per_mac", "other instructions/MAC"),
+        ("movement", "loads", "load commands"),
+        ("movement", "bytes_per_load", "requested read B/load incl. zero fills"),
+        ("movement", "device_read_per_requested_byte", "device read B/target requested B"),
+        ("movement", "read_admission_wait_cycles", "modeled device read admission wait cycles"),
+        ("movement", "zero_rows", "zero rows"),
+        ("movement", "stores", "store commands"),
+        ("movement", "bytes_per_store", "requested write B/store"),
+        ("movement", "fences", "fences"),
+        ("movement", "fence_wait_cycles", "modeled fence wait cycles"),
+        ("output_cost", "instructions_per_output", "instructions/output"),
+        ("output_cost", "write_ratio", "× output bytes written by device"),
+        ("static_device", "clipped_store_sites", "static scalar clamp/store sites"),
+        ("static_device", "division_sites", "static division/remainder sites"),
+        ("static_device", "mutable_global_bytes", "static writable global bytes"),
+        ("static_device", "stack_bytes", "static stack allocation bytes"),
+    ):
+        value = (activity.get(group) or {}).get(key)
+        if type(value) in (int, float) and 0 < value < float("inf"):
+            details.append(f"{value:.3g} {label}")
+    ratio = priorities.locality(activity).get("dram_read_per_dma_read")
+    if ratio is not None:
+        details.append(f"{ratio:.3g} DRAM read B/DMA read B (includes system traffic)")
+    unused, padded = activity.get("unused_mac_slots"), activity.get("padded_macs")
+    if type(unused) is int and type(padded) is int and 0 < unused <= padded:
+        details.append(f"{unused}/{padded} unused MAC slots ({unused / padded:.1%})")
+    output = activity.get("output_cost") or {}
+    allocation = (activity.get("static_device") or {}).get("largest_asm_buffer_bytes")
+    source, expanded = output.get("source_bytes"), output.get("full_window_bytes")
+    if type(allocation) is int and allocation > 0:
+        details.append(f"{allocation} B largest stored stack buffer passed to inline assembly")
+        if type(source) is int and type(expanded) is int and 0 < source < expanded == allocation:
+            details.append(f"matches full window expansion ({expanded / source:.3g}× input), verify packing in IR")
+    inside, total = output.get("interior_positions"), output.get("positions_per_image")
+    if type(inside) is int and type(total) is int and 0 <= inside <= total:
+        details.append(f"{inside}/{total} interior positions/image")
+    return details
+
+
+def _service_lines(timed: list[Measure], earlier=()) -> list[str]:
+    """Give priority to low attainment and costly gaps across measured families."""
     examples = {}
-    totals = {}
+    windows, occurrences, stalls = {}, {}, {}
     inconsistent = 0
     for measure in timed:
         profiles = measure.metrics.get("profile_by_program") or {}
+        recent = _recent_stalls(measure, earlier)
+        counts = measure.metrics.get("application_occurrences_by_program") or {}
         for program in sorted(measure.timed):
             activity = (profiles.get(program) or {}).get("activity") or {}
-            service = activity.get("service") or {}
-            limit = service.get("limit")
-            demand = (service.get("service_cycles") or {}).get(limit)
-            elapsed = measure.metrics["cycles_by_program"][program]
-            if not limit or not genuine_cycles(demand):
+            if not (activity.get("service") or activity.get("roofline")):
                 continue
-            if (service.get("outside_envelope") or demand > elapsed
-                    or activity.get("cycles", elapsed) != elapsed):
+            window = priorities.measured_window(measure.metrics, program)
+            if window is None:
                 inconsistent += 1
                 continue
-            key = (measure.name, limit)
-            totals[key] = totals.get(key, 0) + demand
-            if key not in examples or demand > examples[key][0]:
-                examples[key] = demand, elapsed, program, activity
-    if not examples and not inconsistent:
+            key = (measure.name, program)
+            examples[key] = activity, measure
+            windows[key] = window
+            if program in counts:
+                occurrences[key] = counts[program]
+            if program in recent:
+                stalls[key] = recent[program]
+    if not windows and not inconsistent:
         return []
     lines = ["### Modeled service demand", ""]
     if inconsistent:
         lines.append(f"Check {inconsistent} timing window(s) with inconsistent cycle counts before tuning.")
-    if examples:
-        lines.append("Demands overlap. The largest rated demand is a lower bound on time, "
-                     "and the traffic counters span different memory boundaries.")
-    # Rank each family and limit by demand across its programs, then show the largest witness.
-    for key in sorted(totals, key=totals.get, reverse=True)[:MAX_PROFILE_PROGRAMS]:
-        tier, limit = key
-        demand, elapsed, program, activity = examples[key]
-        details = [f"{limit} {demand:,.0f} of {elapsed:,.0f} cycles ({demand / elapsed:.0%})"]
+    if windows:
+        lines.append("Start with low attainment and large cycle gaps. The bound uses the largest overlapping "
+                     "service demand for the observed work and traffic. Gaps can include required host work.")
+    if stalls:
+        lines.append("Recent distinct binaries without a cycle improvement temporarily reduce priority.")
+    # Show a distinct example for each family and limiting service.
+    seen = set()
+    for key in priorities.interleave(windows, occurrences, stalls):
+        tier, program = key
+        window = windows[key]
+        limit = window.limit
+        if (tier, limit) in seen:
+            continue
+        seen.add((tier, limit))
+        activity, measure = examples[key]
+        details = [f"{limit} {window.demand:,.0f} of {window.cycles:,.0f} cycles ({100 * window.attainment:.3g}%)",
+                   f"gap {window.gap:,.0f} cycles"]
+        if measure.invocation:
+            details.append(measure.invocation)
+        if key in occurrences:
+            details.append(f"{occurrences[key]} captured occurrences")
+        if key in stalls:
+            details.append(f"{stalls[key]} stalled trials")
+        if work := activity.get("useful_macs"):
+            details.append(f"{work / window.cycles:.3g} of {work / window.demand:.3g} modeled MAC/cycle")
+        details.extend(_issue_details(activity))
+        compute = (activity.get("roofline") or {}).get("compute_utilization")
+        if type(compute) in (int, float) and 0 <= compute <= 1:
+            details.append(f"{100 * compute:.3g}% of compute peak")
         intensity = (activity.get("intensity_macs_per_byte") or {}).get("dram")
         if intensity is not None:
             details.append(f"{intensity:.3g} MAC/DRAM byte")
         streams = activity.get("streams") or {}
+        limiting = streams.get(limit) or {}
+        if limiting.get("unit") == "B" and limiting.get("macs_per_byte") is not None:
+            details.append(f"{limiting['macs_per_byte']:.3g} MAC/{limit} byte")
         for side in ("read", "write"):
             volumes = []
             for boundary in ("dma", "device", "dram"):
@@ -430,10 +562,59 @@ def _service_lines(timed: list[Measure]) -> list[str]:
             if volumes and (limit.endswith(side) or limit == "compute"):
                 details.append(f"{side} bytes ({', '.join(volumes)})")
         lines.append(f"- {tier} `{program}` — " + ", ".join(details))
-    if any(limit.endswith(("read", "write")) for _, limit in examples):
-        lines.append("Check transfer widths, alignment and reloads against the declared limits. "
-                     "Compare the emitted commands and cycles on the same input.")
+        if len(seen) == MAX_PROFILE_PROGRAMS:
+            break
+    lines += _host_reservations(windows, examples)
+    candidates = priorities.ceiling_order(windows, stalls)
+    if candidates:
+        lines += ["", "### Could less traffic or padding change the bottleneck?", "",
+                  "Hold the other rated demands fixed. Check whether the indicated reduction is legal and "
+                  "possible. The change in the bound is not a prediction of cycles saved. "
+                  "Compare exact outputs and elapsed cycles on the same inputs even if attainment falls."]
+    for key in candidates[:2]:
+        tier, program = key
+        w = windows[key]
+        stream = examples[key][0]["streams"][w.limit]
+        unit = "padded MACs" if w.limit == "compute" else "bytes"
+        lines.append(f"- {tier} `{program}` ({examples[key][1].label}) — {100 * w.attainment:.3g}% attainment. "
+                     f"Reducing {w.limit} by {100 * w.sensitivity / w.demand:.2f}% "
+                     f"from {stream['amount']:,} {unit} reaches {w.next_limit}. "
+                     f"Modeled bound {w.demand:,.0f} → {w.crossover:,.0f} cycles.")
     return lines
+
+
+def priority_brief(state: RunState, mode: str, objective: Objective | None) -> str:
+    """Compare advice drawn from the same latest graded public programs."""
+    verdicts = [r.verdict_obj for r in reversed(state.rounds) if not r.pending]
+    if (state.seed or {}).get("verdict"):
+        verdicts.append(Verdict.from_dict(state.seed["verdict"]))
+    for i, verdict in enumerate(verdicts):
+        if verdict.error:
+            continue
+        timed = [m for m in _measures(verdict) if not m.advisory and m.timed
+                 and (objective is None or m.tier in objective.tiers)]
+        if not timed:
+            continue
+        return _priorities(mode, timed, verdicts[i + 1:])
+    return ""
+
+
+def _priorities(mode, timed, earlier=()):
+    if mode == "roofline":
+        return "\n".join(_service_lines(timed, earlier))
+    nominal = mode == "nominal-utilization"
+    rows = []
+    for m in timed:
+        for name in m.timed:
+            cycles = m.metrics["cycles_by_program"][name]
+            share = (m.metrics.get("peak_percent_by_program") or {}).get(name)
+            if nominal and (type(share) not in (float, int) or not 0 <= share <= 100):
+                continue
+            note = f", {share:.3g}% of peak" if nominal else ""
+            line = f"- {m.name} `{name}` ({m.label}) — {cycles:,} cycles{note}"
+            rows.append((share if nominal else 0, -cycles, line))
+    title = "Lowest share of compute peak" if nominal else "Most elapsed cycles"
+    return "\n".join([f"### {title}", "", *(r[2] for r in sorted(rows)[:MAX_PROFILE_PROGRAMS])]) if rows else ""
 
 
 def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Objective | None = None,
@@ -452,8 +633,14 @@ def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Obj
     if (state.seed or {}).get("verdict"):
         verdicts.append(Verdict.from_dict(state.seed["verdict"]))
     scored = None if objective is None else set(objective.tiers)
-    timed = next((found for v in verdicts
-                  if (found := [m for m in _measures(v) if scored is None or m.tier in scored])), [])
+    timed, earlier = [], []
+    for index, v in enumerate(verdicts):
+        if v.error:
+            continue
+        timed = [m for m in _measures(v) if scored is None or m.tier in scored]
+        if timed:
+            earlier = verdicts[index + 1:]
+            break
     spec = load_design(design)
     groups: dict[str, dict] = {}
     engines = []
@@ -473,7 +660,7 @@ def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Obj
                 group["cycles"] += count
                 group["programs"].setdefault(program, (count, unit, share))
                 engines.append(m.label)
-    evidence = _host_gap_lines(timed) + _service_lines(timed)
+    evidence = _service_lines(timed, earlier) + _host_gap_lines(timed)
     if not groups:
         if evidence:
             return "\n".join(evidence) + "\n"
@@ -481,6 +668,8 @@ def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Obj
     used = used_entries(repo)
     lines = ["## What the slowest programs spend their time on", "", f"From {', '.join(dict.fromkeys(engines))}."
              + (" The passes are candidates to test, not known gains." if passes else "")]
+    if evidence:
+        lines += ["", *evidence]
     for work, group in sorted(groups.items(), key=lambda item: -item[1]["cycles"])[:2]:
         name, (count, unit, share) = max(group["programs"].items(), key=lambda item: item[1][0])
         more = f" and {len(group['programs']) - 1} more" if len(group["programs"]) > 1 else ""
@@ -500,8 +689,6 @@ def diagnosis_brief(state: RunState, design: Path, repo: Path, *, objective: Obj
         lines += [f"- Not available: `{row['id']}` {row['refusal']}." for row in found["unknown"]]
         if not found["applicable"]:
             lines.append("- The library has no other pass for this on this design; write your own.")
-    if evidence:
-        lines += ["", *evidence]
     if passes:
         lines += ["", "Add one pass at a time and " + (
             "test it with `oot_compare(without=\"<pass name>\")`, which times your compiler with and without it. "
@@ -652,16 +839,18 @@ class Measure:
         return (self.metrics.get("fidelity"), self.metrics.get("engine"), binary)
 
     @property
-    def label(self) -> str:
+    def invocation(self) -> str | None:
         from merlin.oot.grading.measurement import FIRST_PROTOCOL, WARM_PROTOCOL
 
+        protocol = self.metrics.get("invocation_protocol")
+        return {FIRST_PROTOCOL: "first call", WARM_PROTOCOL: "after one warmup"}.get(protocol)
+
+    @property
+    def label(self) -> str:
         fidelity, engine = self.metrics.get("fidelity"), self.metrics.get("engine")
         parts = [str(fidelity or "fidelity not reported"), str(engine or "engine not reported")]
-        protocol = self.metrics.get("invocation_protocol")
-        if protocol == FIRST_PROTOCOL:
-            parts.append("first call")
-        elif protocol == WARM_PROTOCOL:
-            parts.append("after one warmup")
+        if self.invocation:
+            parts.append(self.invocation)
         build = self.metrics.get("engine_build")
         if isinstance(build, dict) and build.get("pinned") is False:
             parts.append("unpinned build")
@@ -725,6 +914,32 @@ def _column_legend(columns: list[_Column]) -> list[str]:
     return lines
 
 
+def _readout_lines(measure: Measure) -> list[str]:
+    """Correlate a placement choice with host work in the same measured window."""
+    profiles = measure.metrics.get("profile_by_program") or {}
+    rows = []
+    for name in sorted(measure.timed):
+        profile = profiles.get(name) or {}
+        activity = profile.get("activity") or {}
+        if activity.get("cycles") != measure.metrics["cycles_by_program"][name]:
+            continue
+        selected = (activity.get("placement") or {}).get("selected_readouts", {})
+        kinds = [f"{selected[key]} {key.replace('_', ' ')}" for key in ("grouped", "per_column", "uniform")
+                 if type(selected.get(key)) is int and selected[key] > 0]
+        classes = profile.get("instruction_classes") or {}
+        inst = (classes.get("cpu.int_to_fp", 0), classes.get("cpu.fp_multiply", 0), classes.get("cpu.fp_to_int", 0))
+        if kinds and all(type(value) is int and value > 0 for value in inst):
+            rows.append((activity["cycles"], name, ", ".join(kinds), inst))
+    if not rows:
+        return []
+    lines = ["- Selected readouts and executed host instructions share a window. "
+             "Check the emitted code to locate the conversions. Other operations may contribute."]
+    for _, name, kinds, (convert, multiply, narrow) in sorted(rows, reverse=True)[:2]:
+        lines.append(f"  - `{name}` — {kinds} readouts. Host integer to float {convert:,}, "
+                     f"float multiply {multiply:,}, float to integer {narrow:,}.")
+    return lines
+
+
 def _fusion_lines(measure: Measure) -> list[str]:
     """Compare actual placement with available, potentially overlapping regions."""
     profiles = measure.metrics.get("profile_by_program") or {}
@@ -765,7 +980,7 @@ def _transfer_lines(metrics, programs) -> list[str]:
     return lines
 
 
-def _performance_lines(graded) -> list[str]:
+def _performance_lines(graded, *, cycle_report=False) -> list[str]:
     last = graded[-1]
     measures = _measures(last.verdict_obj)
     lines = ["", f"## Performance after round {last.index}", ""]
@@ -786,7 +1001,7 @@ def _performance_lines(graded) -> list[str]:
             n = len(m.timed)
             over = f"{n} correct program{'' if n == 1 else 's'}"
             lines.append(f"- geomean: {m.cycles:,.0f} cycles ({m.label}) over {over}")
-        lines += _previous(graded, m)
+        lines += _previous(graded, m, counters=not cycle_report)
         speedup, baseline = m.metrics.get("speedup"), m.metrics.get("baseline_cycles")
         if isinstance(speedup, (int, float)) and speedup:
             base = f"; baseline geomean {baseline:,.0f} cycles" if isinstance(baseline, (int, float)) else ""
@@ -794,17 +1009,34 @@ def _performance_lines(graded) -> list[str]:
         if by_program:
             speedups, shares = (m.metrics.get(f"{name}_by_program") or {} for name in ("speedup", "peak_percent"))
             timed = m.timed
-            ordered = [(p, c) for p, c in by_program.items() if p in timed]
-            if len(ordered) > MAX_PROGRAMS:
-                ordered.sort(key=lambda item: (speedups.get(item[0], float("inf")), -(item[1] or 0)))
+            programs = by_program
+            if cycle_report:
+                shares = {}
+                programs = sorted(timed, key=lambda p: (-by_program[p], p))
+            elif len(timed) > MAX_PROGRAMS or shares or speedups or any(
+                (profile.get("activity") or {}).get("service")
+                for profile in (m.metrics.get("profile_by_program") or {}).values() if profile
+            ):
+                recent = _recent_stalls(m, (r.verdict_obj for r in reversed(graded[:-1])))
+                programs = priorities.ranked_programs(m.metrics, stalls=recent)
+            ordered = [(p, by_program[p]) for p in programs if p in timed]
             notes = {p: ", ".join([*([f"{speedups[p]:.3g}x"] if isinstance(speedups.get(p), (int, float)) else []),
                                    *([f"{shares[p]:.3g}% of peak"] if p in shares else [])]) for p, _ in ordered}
             shown = [f"`{p}` {c:,.0f}" + (f" ({notes[p]})" if notes[p] else "")
                      for p, c in ordered[:MAX_PROGRAMS] if isinstance(c, (int, float))]
             more = f"; ... and {len(ordered) - MAX_PROGRAMS} more" if len(ordered) > MAX_PROGRAMS else ""
             lines.append(f"- per program (cycles): {'; '.join(shown)}{more}")
+            if cycle_report:
+                lines += timing_gaps(m.metrics)
+                continue
             lines += _transfer_lines(m.metrics, (name for name, _ in ordered[:MAX_PROGRAMS]))
             lines += _fusion_lines(m)
+            lines += _readout_lines(m)
+            counts = m.metrics.get("application_occurrences_by_program") or {}
+            if counts:
+                seen = [f"`{p}` ×{counts[p]}" for p, _ in ordered[:MAX_PROGRAMS] if p in counts]
+                if seen:
+                    lines.append("- Captured shape occurrences — " + ", ".join(seen))
             if shares:
                 lines.append("- share of peak: the cycles the program's multiplications take on a matrix unit that "
                              "never waits, over the cycles measured")
@@ -847,7 +1079,52 @@ def timing_gaps(metrics: dict[str, Any], tier: str = "") -> list[str]:
     return lines
 
 
-def _previous(graded, m: Measure) -> list[str]:
+def _counter_changes(previous: Measure, current: Measure) -> list[str]:
+    """Summarize changes on identical timed inputs, without attributing causality."""
+    from merlin.common.digest import is_sha256
+
+    if (not is_sha256(current.metrics.get("workload_sha256")) or not current.invocation
+            or not current.basis[-1] or not all((m.metrics.get("engine_build") or {}).get("pinned") is True
+                                                for m in (previous, current))):
+        return []
+    changed = []
+    for name in sorted(current.timed):
+        cycles = [m.metrics["cycles_by_program"][name] for m in (previous, current)]
+        if cycles[0] == cycles[1]:
+            continue
+        profiles = [(m.metrics.get("profile_by_program") or {}).get(name) or {} for m in (previous, current)]
+        activity = [p.get("activity") or {} for p in profiles]
+        if any(p.get("timing_complete") is not True or a.get("cycles") != c
+               for p, a, c in zip(profiles, activity, cycles, strict=True)):
+            continue
+        changes = []
+
+        def record(label, values):
+            first, last = values
+            if all(type(v) is int and v >= 0 for v in values) and first != last:
+                changes.append(f"{label} {first:,} → {last:,}")
+
+        record("static dispatches", [(a.get("placement") or {}).get("dispatches") for a in activity])
+        record("padded MACs", [a.get("padded_macs") for a in activity])
+        for direction in ("read", "write"):
+            record(f"device {direction} B", [((a.get("traffic_bytes") or {}).get("device") or {}).get(direction)
+                                            for a in activity])
+        for command in ("load", "store", "fence"):
+            record(command, [(p.get("target_commands") or {}).get(command) for p in profiles])
+        record("host instructions", [a.get("host_instructions") for a in activity])
+        if changes:
+            change = cycles[1] - cycles[0]
+            changed.append((change, name, ", ".join(changes)))
+    if not changed:
+        return []
+    # Show the largest regression and improvement, even when the geometric mean is flat.
+    rows = [max(side, key=lambda item: abs(item[0])) for side in (
+        [row for row in changed if row[0] > 0], [row for row in changed if row[0] < 0]
+    ) if side]
+    return [f"  - `{name}` {change:+,} cycles. {details}." for change, name, details in rows]
+
+
+def _previous(graded, m: Measure, *, counters=False) -> list[str]:
     """The same tier's last earlier measurement, or a warning that it was taken on another basis."""
     for r in reversed(graded[:-1]):
         for earlier in _measures(r.verdict_obj):
@@ -860,9 +1137,14 @@ def _previous(graded, m: Measure) -> list[str]:
                 ]
             if earlier.metrics.get("invocation_protocol") != m.metrics.get("invocation_protocol"):
                 return [f"- Invocation protocol changed since round {r.index}. Remeasure on the same protocol."]
+            if earlier.metrics.get("workload_sha256") != m.metrics.get("workload_sha256"):
+                return [f"- Workload identity changed since round {r.index}. Remeasure on the same inputs."]
             if earlier.timed != m.timed:
                 return [f"- The timed programs changed since round {r.index}. Compare matched programs individually."]
-            return [f"- round {r.index}: {earlier.cycles:,.0f} cycles (same fidelity and engine)"]
+            lines = [f"- round {r.index}: {earlier.cycles:,.0f} cycles (same fidelity and engine)"]
+            if counters:
+                lines += _counter_changes(earlier, m)
+            return lines
     return []
 
 
@@ -899,6 +1181,7 @@ def _profile_lines(index: int, v: Verdict) -> list[str]:
                     "cycles": activity.get("cycles"),
                     "missing": activity.get("missing"),
                     "target MAC/cycle": activity.get("macs_per_cycle"),
+                    "command issue": _issue_details(activity),
                     "DRAM MAC/B": activity.get("intensity_macs_per_byte", {}).get("dram"),
                     "roof": {"fraction": service.get("fraction", roof.get("attainment")), "limit": service.get("limit", roof.get("limiting_service")), "memory/compute": service.get("memory_to_compute")},
                     "host": {**({"static fp contractions": activity["static_host_fp_contractions"]}
@@ -944,19 +1227,74 @@ def _value(value: Any) -> str:
     return str(value)
 
 
-def provisional(round_dir: Path, digest: str) -> list[dict]:
-    """Read only completed, timed case rows from this snapshot, expensive cases first."""
-    rows = []
+def _progress_rows(round_dir: Path, digest: str):
+    """Only evaluator-written rows for the exact snapshot. The caller chooses what to disclose."""
     for path in (round_dir / "progress").glob("*.json"):
         try:
             row = json.loads(path.read_text())
             if (isinstance(row, dict) and row.get("digest") == digest
                     and type(row.get("cycles")) is int and row["cycles"] > 0
                     and all(isinstance(row.get(k), str) for k in ("tier", "engine", "program"))):
-                rows.append({k: row[k] for k in ("tier", "engine", "program", "cycles")})
+                yield row
         except (OSError, ValueError):
             continue
+
+
+def provisional(round_dir: Path, digest: str) -> list[dict]:
+    """The broker exposes the same small cycle-only view to every performance treatment."""
+    rows = ({k: row[k] for k in ("tier", "engine", "program", "cycles")}
+            for row in _progress_rows(round_dir, digest))
     return sorted(rows, key=lambda r: (-r["cycles"], r["tier"], r["program"]))[:MAX_PROGRAMS]
+
+
+def pending_brief(round_dir, digest, objective, mode):
+    """Prefer objective timings. Earlier checks can diagnose costs but never earn a score."""
+    rows = list(_progress_rows(round_dir, digest))
+    scored = [row for row in rows if objective and row["tier"] in objective.tiers]
+    groups = {}
+    for row in scored or rows:
+        tier = row["tier"]
+        name = row["program"]
+        key = tier, row["engine"], row.get("protocol")
+        metrics = groups.setdefault(key, dict(
+            cycles_by_program={}, profile_by_program={}, peak_percent_by_program={},
+            application_occurrences_by_program={}, invocation_protocol=key[2], engine=key[1], fidelity="cycle-approx",
+        ))
+        metrics["cycles_by_program"][name] = row["cycles"]
+        if "peak_percent" in row:
+            metrics["peak_percent_by_program"][name] = row["peak_percent"]
+        if "activity" in row:
+            metrics["profile_by_program"][name] = {"activity": row["activity"]}
+        if "occurrences" in row:
+            metrics["application_occurrences_by_program"][name] = row["occurrences"]
+    if not groups:
+        return ""
+    timed = [Measure(key[0], metrics) for key, metrics in groups.items()]
+    hint = _priorities(mode, timed) or _priorities("cycles-only", timed)
+    if scored:
+        return hint
+    return "Unscored checks only. Recheck the optimization on the objective workloads.\n\n" + hint
+
+
+def live_brief(run_dir, rounds, objective, mode):
+    """Keep hints visible if a grade finishes between turns. Ignore failed graders."""
+    for record in reversed(rounds):
+        if not record.pending:
+            verdict = record.verdict_obj
+            if verdict.error:
+                return ""
+            if any(m.timed and not m.advisory and objective and m.tier in objective.tiers
+                   for m in _measures(verdict)):
+                return ""  # The completed objective already has its own feedback.
+        if record.digest:
+            directory = run_dir / "rounds" / f"{record.index:03d}"
+            hint = pending_brief(directory, record.digest, objective, mode)
+            if hint:
+                status = "provisional passing cases, grade pending" if record.pending else "passing checks"
+                return f"## Round {record.index} · {status}\n\n{hint}"
+        if not record.pending:
+            break
+    return ""
 
 
 @dataclass(frozen=True)
@@ -970,14 +1308,21 @@ class Brief:
             from merlin.agent.nodes.steps.background import collect
 
             collect(ctx.state, ctx.grades, ctx.run_dir)
+        mode = next((f for f in ctx.config.experiment.feedback if f in PRIORITY_FEEDBACK), None)
         parts = [build(ctx.state, ctx.config.experiment.feedback_level,
-                       group_failures=ctx.config.grading.group_failures)]
-        parts.append(objective_brief(ctx.state, ctx.config, ctx.index))
+                       group_failures=ctx.config.grading.group_failures, cycle_report=bool(mode))]
+        if mode:
+            parts.append(priority_brief(ctx.state, mode, ctx.config.objective))
         parts.append(ctx.config.stage_brief)
-        if ctx.config.budget.stagnation_rounds:
+        if ctx.config.objective is None:
+            lines = _budget_lines(ctx.state, ctx.config, ctx.index)
+            parts.append("\n".join(["## Current turn", *lines]))
+        else:
+            parts.append(objective_brief(ctx.state, ctx.config, ctx.index))
+        if ctx.config.budget.stagnation_rounds or ctx.state.decided >= 2:
             settled = ctx.state.rounds[:ctx.state.decided]
             blocked, identical = stagnation(settled)
-            repeated = repeated_failures(settled) if ctx.config.early_tuning else 0
+            repeated = repeated_failures(settled)
             if max(blocked, identical, repeated) >= 2:
                 parts.append(
                     f"## Change strategy\n{blocked} consecutive blocked decisions, {identical} identical "
@@ -989,15 +1334,11 @@ class Brief:
                 if "oot" in ctx.merlin_tools:
                     parts.append("Use oot_offload for observable counts, MLIR, host dataflow and executed commands. "
                                  "Use oot_run for numerical failures on public inputs.")
-        if ctx.config.early_tuning and _at_least(ctx.config.experiment.feedback_level, "performance"):
-            for record in reversed(ctx.state.rounds):
-                if record.pending and record.digest:
-                    rows = provisional(ctx.run_dir / "rounds" / f"{record.index:03d}", record.digest)
-                    if rows:
-                        parts.append(f"## Round {record.index} · provisional passing cases, other gates pending")
-                        parts.extend(f"- {r['tier']}/{r['program']} · {r['cycles']} estimated cycles on {r['engine']}"
-                                     for r in rows)
-                        break
+        if ctx.config.live_feedback:
+            feedback = ctx.config.experiment.feedback
+            pending_mode = mode or ("roofline" if {"diagnosis", "library"}.intersection(feedback) else "cycles-only")
+            if hint := live_brief(ctx.run_dir, ctx.state.rounds, ctx.config.objective, pending_mode):
+                parts.append(hint)
         if "cca-brief" in ctx.config.experiment.feedback and ctx.config.objective:
             from merlin.agent.nodes.steps.cca import automatic
 

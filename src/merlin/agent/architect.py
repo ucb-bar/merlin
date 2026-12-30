@@ -238,18 +238,22 @@ def hidden_paths(config: RunConfig, extra: Sequence[Path] = ()) -> tuple[Path, .
         if spec.parent.is_dir():
             references.extend(path for path in spec.parent.iterdir() if path != spec)
         library = root / "lib/transformations"
-        if config.compiler_profile == "planner":
+        if config.compiler_profile in ("planner", "optimized") and config.oot and config.oot.author_lowering:
+            # Both authors may inspect the same generic compiler. Neither gets a planner implementation.
+            from merlin.library import offered_sources
+
+            lowering = source / "compiler" / "lower"
+            references.extend((lowering / "machine_level.py", *lowering.glob("__pycache__/machine_level.*")))
+            if config.compiler_profile == "optimized":
+                references.extend(library_hidden(library, offered_sources()))
+            else:
+                references.append(library)
+        elif config.compiler_profile == "planner":
             from merlin.oot.repository.scaffold import PLANNER_SOURCES
 
             references.extend(library_hidden(library, {library / name for name in PLANNER_SOURCES}))
         elif config.compiler_profile != "optimized":
             references.append(library)
-        elif config.oot and config.oot.author_lowering:
-            from merlin.library import offered_sources
-
-            lowering = source / "compiler" / "lower"
-            references.extend(library_hidden(library, offered_sources()))
-            references.extend((lowering / "machine_level.py", *lowering.glob("__pycache__/machine_level.*")))
         references.extend(_git_metadata(root))
         references.append(root / ".env")
         # Readable .pth files can supply third-party dependencies. Hide the package paths themselves.
@@ -315,6 +319,14 @@ def tool_input_problems(config: RunConfig, grant: Grant) -> list[str]:
         problem = unbindable(bound.tool, bound.param) or bound.problem
         if problem is None and bound.tool in granted and not bound.path.exists():
             problem = f"task.tool_inputs {bound.name}: {bound.path} does not exist"
+        if problem is None and bound.tool in granted and bound.name == "expert_sources.collection":
+            from merlin.tools.cca.experts import read_sources
+
+            catalog = config.bound("cca").get("expert_catalog") if "cca" in granted else None
+            try:
+                read_sources(bound.path, catalog=catalog)
+            except (ValueError, OSError) as exc:
+                problem = f"task.tool_inputs {bound.name}: {exc}"
         if problem is None and bound.tool in granted and bound.name == "cca.expert_catalog":
             from merlin.tools.cca.api import expert_ids
 
@@ -365,6 +377,8 @@ class Architect:
         problems = [p for p in map(unavailable, self.grant.tools) if p] + tool_input_problems(config, self.grant)
         if problems:
             raise RunError("; ".join(problems))
+        if config.team_slot:
+            extra_deny = (*extra_deny, config.team_slot.parent)
         self.deny = hidden_paths(config, extra_deny)
         # Inputs the broker supplies to granted tools (task.tool_inputs); hidden from the agent in every arm.
         self.bindings = bindings(config, self.grant)
@@ -400,7 +414,7 @@ class Architect:
             tier.env.setdefault("MERLIN_LOOP_DENY", grading_deny)
             if config.execution_receipts is not None:
                 tier.env["MERLIN_EXECUTION_RECEIPTS"] = str(config.execution_receipts)
-            if config.early_tuning and not (tier.tier.measure or tier.tier.advisory):
+            if not tier.tier.advisory and (config.live_feedback or (config.early_tuning and not tier.tier.measure)):
                 tier.env["MERLIN_PROGRESS_TIER"] = tier.tier.name
             if config.grading_deadline is not None:
                 tier.deadline = config.grading_deadline
@@ -522,6 +536,7 @@ class Architect:
                 cfg.workspace, target=o.target, flavor=o.flavor, levels=list(o.levels),
                 base=base, base_commit=pin, unit=o.unit, design=self.oot_design, input=o.input, accepts=o.accepts,
                 dispatch_schedules=o.dispatch_schedules,
+                exclude_hw_ctrl=cfg.exclude_hw_ctrl,
                 author_lowering=o.author_lowering, host_compilation=o.host_compilation,
                 outlined_dispatches=o.outlined_dispatches, split_pipeline=o.split_pipeline, output=o.output,
                 library_passes=cfg.compiler_profile == "optimized" and not o.author_lowering,
@@ -607,16 +622,26 @@ class Architect:
         author_lowering = bool(cfg.oot and cfg.oot.author_lowering)
         guide_instructions, guide_records = self._optimization_guides()
         prompt_dir.mkdir(exist_ok=True)
+        if cfg.seed and cfg.public_tests:
+            # Preserve the promoted tree byte for byte. A continuation may have a different public cohort.
+            from merlin.testgen.workload.public_tests import install, validate
+
+            examples = prompt_dir / "public-tests"
+            if not examples.exists():
+                install(cfg.public_tests, examples)
+            elif validate(examples) != validate(cfg.public_tests):
+                raise RunError("the public inputs changed while resuming the seeded run")
         if guide_records:
             write_json(prompt_dir / "optimization-guides.json", guide_records)
         sessions = {}
         for role in self.loop.roles:
             subagent = ROLES[role]
             broker = BrokerLaunch(cfg.workspace, self.deny, self.run_dir / "broker" / f"{role}.jsonl",
+                                  team_slot=cfg.team_slot if role == "author" else None,
                                   design=self.oot_design, bindings=self.bindings, jobs=cfg.codex.jobs,
                                   author_lowering=author_lowering, compiler_profile=cfg.compiler_profile,
                                   exclude_hw_ctrl=cfg.exclude_hw_ctrl, prioritize_checks=cfg.prioritize_checks,
-                                  progress=self.run_dir / "rounds" if cfg.early_tuning else None)
+                                  progress=self.run_dir / "rounds" if cfg.live_feedback else None)
             settings = subagent.settings(base, toolset(self.grant.tools, broker))
             record = state.sessions.setdefault(role, {})
             fingerprint = settings.fingerprint()
@@ -633,6 +658,9 @@ class Architect:
 
                 instructions += "\n" + text("developer/controller-policy")
 
+            if cfg.seed and cfg.public_tests:
+                instructions += (f"\nUse the published examples for this study under '{prompt_dir / 'public-tests'}'. "
+                                 "Any examples inside the starting compiler belong to its earlier study.\n")
             if role == "author":
                 instructions += guide_instructions
             (prompt_dir / f"{role}.md").write_text(instructions)

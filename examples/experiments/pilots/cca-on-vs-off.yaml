@@ -5,8 +5,9 @@ compiler:
   hardware_control: forbidden
 configurations:
   - {level: 3, run: optimized, feedback: [library], feedback_level: profile}
-  - {level: 4, run: optimized, feedback: [library], feedback_level: profile}
+  - {level: 3, run: optimized, feedback: [library], feedback_level: profile, with: [expert_sources]}
+  - {level: 4, run: optimized, feedback: [library], feedback_level: profile, with: [expert_sources]}
 cpu_budget: 15
-authoring_seconds: 600
+authoring_seconds: 1800
 repeats: 1
 output: {version: 3}

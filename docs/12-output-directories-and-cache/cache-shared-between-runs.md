@@ -32,7 +32,7 @@ The [disk guard](../../src/merlin/common/disk.py) checks the filesystem that wil
 
 | Setting | Default | Effect |
 |---|---:|---|
-| `MERLIN_MIN_FREE` | `200G` | Minimum free space for a study or a capture. Below it the run is refused. Standalone grading caps this floor at `10G`. |
+| `MERLIN_MIN_FREE` | `0` | No minimum by default. Set a reserve to refuse a study or a capture below it. Standalone grading caps a configured reserve at `10G`. |
 | `MERLIN_CACHE_BUDGET` | `500G` | Above this size, the least recently used unprotected entries are collected. |
 | `MERLIN_IDLE_DAYS` | 30 | Age at which the guard lists an experiment as a candidate for archiving. |
 

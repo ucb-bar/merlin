@@ -4,6 +4,7 @@ start: fresh
 compiler:
   hardware_control: forbidden
 allocation: adaptive
+max_concurrent_authors: 3
 configurations:
   - {level: 3, run: optimized, feedback: [library], feedback_level: profile}
 cpu_budget: 15

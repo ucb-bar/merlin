@@ -1,6 +1,6 @@
 # Reuse simulations within a run
 
-Authors of one run often build the same binary twice. After this page you can let a run reuse the simulation of an identical binary, and say what is never reused.
+A development run can share verified work across authors while each proposed compiler still runs on its inputs.
 
 ## The setting
 
@@ -24,13 +24,18 @@ A receipt is reused when the executable, its inputs, the case, the measured scop
 
 | Step | Reused? |
 |---|---|
-| Compilation and admission of each candidate | Never |
+| Shared lowering | Same prepared program, capture, numerical recipe, hardware rules, plan, compiler manifest and Merlin implementation |
+| Candidate compiler and admission | Always run |
+| Default LLVM object emission | Same LLVM input, flags and tool. The grader still checks the ABI and stack frames |
+| Static harness link | Same object, startup, preprocessed harness, captured data, libraries, script and tools |
 | The checks after an execution | Never |
 | A proof | Only for the same program, executable, linked data, design and checker |
 | A final evaluation | Never. Identical binaries are executed again, each in its own lane |
 
 A second request for a job that is already running waits for it without taking a CPU slot. A job that timed out is not started again for one hour and supplies no cycles. A changed binary runs at once.
 
-A measurement asked for as fresh bypasses the receipts.
+A fresh measurement bypasses receipts. Custom toolchains and link dependencies outside the built-in harness use the ordinary build path. The evaluator keeps build artifacts private and verifies their hashes on read.
+
+In the telemetry summary, `subprocesses.reuse` counts hits and misses for lowering, object emission, linking and proof lookup. Inspect the execution record separately for simulator reuse.
 
 Next: [Check transfer sizes before scoring](check-transfer-sizes-before-scoring.md)

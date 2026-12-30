@@ -141,8 +141,10 @@ class TeamAuthor:
         return Architect(config, runners={"author": runner}, extra_deny=self.extra_deny).run(resume=resume)
 
 
-@pytest.mark.parametrize("lanes, conflict", [(1, False), (2, False), (2, True)])
-def test_team_integrates_complementary_graded_snapshots(tmp_path, monkeypatch, lanes, conflict):
+@pytest.mark.parametrize("lanes, conflict, adaptive", [
+    (1, False, False), (2, False, False), (2, True, False), (2, True, True), (2, False, True),
+])
+def test_team_integrates_complementary_graded_snapshots(tmp_path, monkeypatch, lanes, conflict, adaptive):
     if conflict:
         monkeypatch.setenv("MERLIN_TEST_CONFLICT", "1")
     team_stage = PERFORMANCE | {
@@ -160,10 +162,15 @@ def test_team_integrates_complementary_graded_snapshots(tmp_path, monkeypatch, l
         'if name == "estimate" else {}',
     ))
     p = stages.load(path, load_config(path, run_dir=tmp_path / "run"))
+    if adaptive:
+        p = replace(p, workflow={"allocation": "adaptive", "families": {None: {"evidence_tiers": []}}})
+        monkeypatch.setattr(cpu_pool, "capacity", lambda: 15)
     d = stages.StageDriver(p, architect=TeamAuthor)
     assert d.run() == "done"
     team = record(p)["stages"][1]["generations"][0]["team"]
     assert team["integration_lanes"] == lanes
+    feedback = p.run_dir / "stages/performance/gen-0/arm-1/team-feedback.md"
+    assert team["incumbent"]["commit"][:12] in feedback.read_text()
     if conflict:
         assert team["reconciliation"]["outcome"] == "accepted"
         assert tree(p, "performance", "common.py") == "# combined\n"
@@ -174,6 +181,38 @@ def test_team_integrates_complementary_graded_snapshots(tmp_path, monkeypatch, l
     specialist = RunState.load(p.run_dir / "stages/performance/gen-0/arm-1")
     assert not specialist.rounds[1].verdict_obj.passed
     assert all(p["round"] == 0 for p in team["proposals"].values() if p["status"] == "accepted")
+
+
+@pytest.mark.parametrize("allocation", ["adaptive", "fixed"])
+def test_missing_measurement_gets_one_early_recheck_per_incumbent(allocation):
+    from collections import deque
+    from types import SimpleNamespace
+
+    from merlin.agent.team import Team
+
+    def proposal(tier, value):
+        return {"focused_scores": {tier: value}, "arm": 0, "round": 0}
+
+    first = proposal("measured", 1.2)
+    later = proposal("measured", 1.3)
+    repair = proposal("untimed", 1.1)
+    second = proposal("untimed", 1.2)
+    team = SimpleNamespace(
+        driver=SimpleNamespace(plan=SimpleNamespace(workflow={"allocation": allocation})),
+        team={"seed_grade": {"error": None}}, incumbent=SimpleNamespace(commit="seed"),
+        stage=SimpleNamespace(objective=stages.Objective("perf")), reference={}, proposals={},
+        peak={"measured": 1.0}, pending=deque([first, later, repair, second]),
+    )
+    if allocation == "fixed":
+        assert Team.next_proposal(team) is first
+        return
+    assert Team.next_proposal(team) is repair
+    assert repair["priority_recheck"] == ["untimed"]
+    assert Team.next_proposal(team) is later
+    team.incumbent.commit = "changed"
+    assert Team.next_proposal(team) is second
+    assert Team.next_proposal(team) is first
+    assert team.peak == {"measured": 1.0}
 
 
 def test_team_preserves_a_verified_improvement_without_complete_timing(tmp_path):
@@ -220,6 +259,28 @@ def test_stage_brief_reports_authoring_wall_clock_separately_from_agent_cap():
     assert "The agent-active time cap is 14,400 seconds." in lines
 
 
+def test_continuation_rejects_unpromoted_and_mixed_seeds(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from merlin.agent import study
+
+    p = plan(tmp_path, [FUNCTIONAL])
+    script(tmp_path, {"functional/gen-0/arm-0": [scored(1.0), scored(1.0)]})
+    assert driver(p).run() == "done"
+    seed = stages.Seed(p.run_dir, record(p)["incumbent"]["commit"])
+    target = SimpleNamespace(path=tmp_path / "config", out=tmp_path / "comparison")
+    monkeypatch.setattr(study, "read_settings", lambda _: {"start": "frozen"})
+    with pytest.raises(RunError, match="promoted tag"):
+        study._check_continuation(target, stages.Seed(p.run_dir, "0" * 40))
+    study._check_continuation(target, seed)
+    assert not target.out.exists()
+    study._check_continuation(target, seed, reserve=True)
+    pin = target.out / "continuation.json"
+    assert json.loads(pin.read_text())["commit"] == seed.ref
+    pin.write_text("{}")
+    with pytest.raises(RunError, match="different promoted seed"):
+        study._check_continuation(target, seed, reserve=True)
+
+
 def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monkeypatch):
     from dataclasses import replace
 
@@ -236,6 +297,14 @@ def test_continuation_clock_starts_after_successful_seed_grading(tmp_path, monke
     options = {"defer_final": True, "authoring_seconds": 30, "grading_drain_seconds": 5,
                "qualify_seed_before_authoring": True}
     grade = d._grades
+
+    check_dir = tmp_path / "qualify"
+    check_config = replace(config, run_dir=check_dir, workspace=check_dir / "workspace")
+    check = _stage_driver(check_config, (), continuation=stages.Seed(p.run_dir, commit))
+    report = check.qualify_seed()
+    assert report["passed"] and report["commit"] == commit
+    assert report["objectives"] == ["perf"] and (check_dir / "qualification.json").is_file()
+    assert not (check_dir / "stages.json").exists() and not (check_dir / "oot.git").exists()
 
     def unavailable(stage, record, candidates):
         assert "authoring_deadline" not in d.record
@@ -503,6 +572,16 @@ def test_config_errors(tmp_path, stage_list, message):
         plan(tmp_path, stage_list)
 
 
+def test_archive_cannot_influence_stage_confirmation(tmp_path):
+    path = write_config(tmp_path, [dict(FUNCTIONAL, confirm=["confirm"])])
+    raw = json.loads(path.read_text())
+    tier = next(t for t in raw["grader"]["tiers"] if t["name"] == "confirm")
+    tier.update(argv=["grade-panel", "--kind=historical"], final=True)
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ConfigError, match="cannot select or confirm"):
+        stages.load(path, load_config(path))
+
+
 def test_a_top_level_objective_is_refused_with_stages(tmp_path):
     with raises(ConfigError, contains="sets objective per stage"):
         plan(tmp_path, [FUNCTIONAL], objective=PERF)
@@ -767,6 +846,40 @@ def _with_held_out(tmp_path, stage_list):
     return stages.load(path, load_config(path, run_dir=tmp_path / "run"))
 
 
+def test_only_frozen_measurements_share_the_replay_queue(tmp_path):
+    path = write_config(tmp_path, [PERFORMANCE])
+    raw = json.loads(path.read_text())
+    raw["grader"].update(replay_objective=True, parallel_measures=2, parallel_gates=4)
+    path.write_text(json.dumps(raw))
+    p = stages.load(path, load_config(path, run_dir=tmp_path / "run"))
+    drv = driver(p)
+    drv._open(False, None)
+    assert record(p)["evaluation"]["tiers"] == ["final", "replay-perf"]
+    checks = drv._ladder(p.stages[-1], {"seed": None, "select_seed": 0}, p.held_out(),
+                         tmp_path / "final", complete=True, held_out=True)
+    assert checks.parallel_gates == 2
+    assert [g.tier.gate_group for g in checks.graders] == [None, "replay"]
+    assert all(g.env["MERLIN_FROZEN_EVALUATION"] == "1" for g in checks.graders)
+    assert all(t.gate_group is None for t in p.held_out())
+
+
+def test_session_is_pinned_before_the_first_agent_turn(tmp_path, monkeypatch):
+    p = _with_held_out(tmp_path, [FUNCTIONAL, PERFORMANCE])
+    private = tmp_path / "capture"
+    private.mkdir()
+    monkeypatch.setenv("MERLIN_EVALUATION_SESSION", str(private))
+    tiers = tuple(replace(t, name="session-link") if t.name == "held" else t for t in p.base.tiers)
+    p = replace(p, base=replace(p.base, tiers=tiers))
+    with pytest.raises(RunError, match="private evaluator"):
+        driver(p)._open(False, None)
+    p = replace(p, base=replace(p.base, private_inputs=(private,)))
+    driver(p)._open(False, None)
+    assert record(p)["evaluation"]["session_mode"] == "fpga"
+    (private / "oracle.npz").write_bytes(b"changed")
+    with pytest.raises(RunError, match="session changed"):
+        driver(p)._open(True, None)
+
+
 def test_held_out_tiers_grade_the_result_once_after_the_last_stage_and_decide_nothing(tmp_path):
     p = _with_held_out(tmp_path, [FUNCTIONAL, PERFORMANCE | {"confirm": ["fpga-final"]}])
     script(tmp_path, {"functional/gen-0/arm-0": [RIGHT],
@@ -775,6 +888,7 @@ def test_held_out_tiers_grade_the_result_once_after_the_last_stage_and_decide_no
     rec = record(p)
     assert rec["status"] == "done" and [s["outcome"] for s in rec["stages"]] == ["winner", "winner"]
     final = rec["final"]
+    assert rec["evaluation"]["tiers"] == final["tiers"]
     assert final["tiers"] == ["final", "held"] and final["passed"] is False and final["commit"] == rec["stages"][1]["commit"]
     assert [f["name"] for f in final["failing"]] == ["held/ok"]  # the example's own final tier passes
     held = [t for t in tier_log(tmp_path) if t["tier"] == "held"]
@@ -783,6 +897,8 @@ def test_held_out_tiers_grade_the_result_once_after_the_last_stage_and_decide_no
     assert driver(p).run(resume=True) == "done"
     assert [t["tier"] for t in tier_log(tmp_path)].count("held") == 1  # resuming a finished run grades nothing again
     assert any("held-out tiers (final, held): FAIL" in line for line in stages.describe(record(p)))
+    assert not driver(p).evaluate_frozen()
+    assert [t["tier"] for t in tier_log(tmp_path)].count("held") == 1
 
 
 def test_held_out_tiers_wait_for_the_last_stage(tmp_path):
@@ -989,7 +1105,7 @@ def test_a_config_without_stages_runs_as_before(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("gain, repair_ok", [(1.2, True), (0.9, True), (1.2, False)])
-def test_repair_and_specialist_use_one_partial_seed_and_regrade_before_promotion(tmp_path, gain, repair_ok):
+def test_repair_and_specialist_use_one_partial_seed_and_regrade_before_promotion(tmp_path, gain, repair_ok, monkeypatch):
     """A specialist's best edit still fails the strict gate until combined with the repair."""
     import dataclasses
 
@@ -1012,12 +1128,24 @@ def test_repair_and_specialist_use_one_partial_seed_and_regrade_before_promotion
     d = driver(p)
     d._open(False, None)
     st = d.record["stages"][0]
+    grade = d._grade
+    comparisons = []
+
+    def record_grade(ladder, tree, out, **kwargs):
+        if "comparisons" in out.parts:
+            comparisons.append([g.tier.name for g in ladder.graders])
+        return grade(ladder, tree, out, **kwargs)
+
+    monkeypatch.setattr(d, "_grade", record_grade)
     assert d._stage(first, st, None) == ("done" if repair_ok else "failed")
     recovery = st["generations"][0]["recovery"]
     assert recovery["workers"] == ["repair", "dense"]
     if not repair_ok:
         assert not st.get("commit") and not recovery["proposals"]
         return
+    assert comparisons == [[], []]  # Both already passed the full, stored functional grade.
+    assert recovery["winner"] == st["commit"]
+    assert recovery["proposals"]["dense"]["trials"][0]["release_passed"]
     assert recovery["proposals"]["dense"].get("accepted", False) == (gain > 1)
     assert tree(p, "functional") == scored(max(gain, 1.0))
 
@@ -1225,3 +1353,139 @@ bad = """))
     assert worker["base"] == gen["recovery"]["proposals"]["dense"]["base"]
     assert gen["recovery"]["proposals"]["dense"]["accepted"]
     assert tree(p, "functional") == scored(1.2)
+
+def test_worker_handoff_only_exposes_own_conflict_on_promoted_seed(tmp_path):
+    from types import SimpleNamespace
+    from merlin.agent.team import Team
+
+    def conflict(commit):
+        return {"base": "old", "trials": [{"reason": "overlapping edits in shared.py", "commit": commit},
+                                          {"reason": "failed full stage recheck", "commit": "other"}]}
+
+    recovery = {"winner": "current", "proposals": {"a": conflict("mine"), "b": conflict("theirs")}}
+    stage = {"commit": "current", "generations": [{"recovery": recovery}]}
+    team = SimpleNamespace(root=tmp_path, generation={"index": 0}, seed=SimpleNamespace(commit="current"),
+                           stage=SimpleNamespace(specialists=["a", "b"]),
+                           driver=SimpleNamespace(record={"stages": [stage]}), diff=lambda base, rev: base + rev)
+    assert [p.read_text() for p in Team.previous_edits(team, 0)] == ["oldmine"]
+    recovery["proposals"]["b"]["accepted"] = True
+    assert Team.previous_edits(team, 1) == []
+    recovery["winner"] = "stale"
+    assert Team.previous_edits(team, 0) == []
+
+
+def test_finished_grader_restarts_without_reordering_promotions():
+    from concurrent.futures import Future
+    from multiprocessing.connection import wait
+
+    from merlin.agent.team import IntegrationQueue, _grade_notifications
+
+    submitted, decided = [], []
+
+    def schedule(slot):
+        if len(submitted) < 12:
+            job = Future()
+            submitted.append((job, slot))
+            return job
+
+    with _grade_notifications() as (reader, notify):
+        queue = IntegrationQueue(["left", "right"], notify)
+        queue.advance(schedule, decided.append)
+        for i in range(1, 12):
+            assert len(queue.running) == 2 and submitted[i][1] == "right"
+            submitted[i][0].set_result((i,))
+            assert wait([reader], timeout=1) and reader.recv(1)
+            queue.advance(schedule, decided.append)
+            assert decided == []
+        submitted[0][0].set_result((0,))
+        queue.advance(schedule, decided.append)
+        assert decided == list(range(12)) and not queue.running and not queue.ordered
+
+
+def test_stale_integrations_preserve_recheck_order():
+    from collections import deque
+    from types import SimpleNamespace
+
+    from merlin.agent.team import Team
+
+    team = SimpleNamespace(incumbent=SimpleNamespace(commit="new"), rechecks=deque(),
+                           driver=SimpleNamespace(_save=lambda: None))
+    for name in ("first", "second"):
+        Team.complete(team, {"against": "old"}, SimpleNamespace(commit=name), 0, None, 1)
+    assert [p["attempts"][0]["combined"] for p in team.rechecks] == ["first", "second"]
+    assert all(p["attempts"][0]["superseded"] for p in team.rechecks)
+
+
+def test_rejected_prefix_invalidates_child_and_unblocks_deferred_work():
+    from collections import deque
+    from types import SimpleNamespace
+
+    from merlin.agent.team import Team, available_lanes
+
+    assert available_lanes(3, 1, {"capacity": 15, "held_cpus": 14, "queued": 0}) == 1
+    assert available_lanes(3, 1, {"capacity": 15, "held_cpus": 3, "queued": 0}) == 3
+    assert available_lanes(3, 1, {"capacity": 15, "held_cpus": 6, "queued": 1}) == 1
+    trial = {"against": "failed-parent", "speculative": True}
+    team = SimpleNamespace(
+        adaptive=True, trials=deque([trial]), pending=deque(), deferred=deque(["conflict"]),
+        incumbent=SimpleNamespace(commit="seed"), rechecks=deque(), driver=SimpleNamespace(_save=lambda: None),
+    )
+    Team.complete(team, trial, SimpleNamespace(commit="child"), 0, Verdict(True), 1)
+    assert list(team.rechecks) == [trial] and list(team.pending) == ["conflict"]
+    assert trial["attempts"][0]["superseded"] and not team.trials
+
+
+def test_stacked_grades_skip_overlapping_source_and_reproduce_the_independent_tree(tmp_path):
+    from collections import deque
+    from types import SimpleNamespace
+
+    from merlin.agent.team import Team
+
+    # Three independent authors, two competing for the same function.
+    root = tmp_path / "sources"
+    root.mkdir()
+    history = tmp_path / "history.git"
+    versions.init(history)
+    (root / "shared.py").write_text("value = 1\n")
+    base = versions.commit(history, root, "seed")
+    team = Team.__new__(Team)
+    team.seed_attempted = team.adaptive = True
+    team.graded_trees = {}
+    team.seed = team.incumbent = SimpleNamespace(commit=base)
+    team.rechecks, team.pending, team.deferred, team.trials = (deque() for _ in range(4))
+    team.driver = SimpleNamespace(top=tmp_path, history=history, plan=SimpleNamespace(workflow={"allocation": "adaptive"}))
+    team.team, team.stage = {"ownership": {}}, SimpleNamespace(name="tune")
+    team.bases, team.peak, team.proposals, team.directories = {}, {}, {}, []
+    team.submit = lambda grader, proposal, candidate, slot: candidate
+    for index in range(3):
+        worker = tmp_path / str(index)
+        worker.mkdir()
+        worker_history = worker / "oot.git"
+        versions.init(worker_history)
+        (root / "shared.py").write_text("value = 1\n")
+        versions.commit(worker_history, root, "initial")
+        target = "shared.py" if index < 2 else "independent.py"
+        (root / target).write_text(f"value = {index + 2}\n")
+        commit = versions.commit(worker_history, root, "proposal")
+        team.directories.append(worker)
+        team.pending.append({"commit": commit, "arm": index, "round": 0, "focused_scores": {str(index): 2}})
+    first = team.schedule(None, None)
+    combined = team.schedule(None, None)
+    assert [row["arm"] for row in team.trials] == [0, 2]
+    assert team.trials[-1]["speculative"]
+    assert [row["arm"] for row in team.deferred] == [1]
+    assert "shared.py" in team.deferred[0]["preflight"][0]["reason"]
+    assert versions.head(history, combined.commit + "^1") == first.commit
+    assert versions.git(history, "show", combined.commit + ":shared.py") == "value = 2"
+    assert versions.git(history, "show", combined.commit + ":independent.py") == "value = 4"
+
+    # A different revision ID with the same resulting tree must not consume a second grade.
+    decided = team.trials[0]
+    team.trials.clear()
+    team.graded_trees[team.comparison_key(decided)] = "earlier-revision"
+    team.pending.append(decided)
+    decisions = []
+    team.finish = lambda p, status, reason: decisions.append((p["duplicate_of"], status))
+    assert team.schedule(None, None) is None
+    assert decisions == [("earlier-revision", "duplicate")]
+    assert team.comparison_key(dict(decided, against="new-parent")) not in team.graded_trees

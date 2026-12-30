@@ -2,6 +2,7 @@
 
 import json
 import sys
+from dataclasses import replace
 
 import pytest
 
@@ -58,6 +59,11 @@ def test_historical_comparison_is_private_and_final(monkeypatch, tmp_path, name)
     assert set(inputs.values()) <= set(config.private_inputs)
     tier, = [tier for tier in config.tiers if tier.name == "historical"]
     assert tier.final and "--paired" in tier.argv and "--historical-reference-env" in tier.argv
+    for argv in (tier.argv, ("grade-panel", "--kind=historical"), ("grade-panel", "--kind", "historical"),
+                 ("grade-panel", "--historical-reference-env=REFERENCE")):
+        leaked = replace(tier, name="other", argv=argv, final=False)
+        with pytest.raises(ConfigError, match="historical comparisons require a final tier"):
+            replace(config, tiers=(*config.tiers, leaked)).validate()
     if name == "el3-optimizer":
         with pytest.raises(ConfigError, match="MERLIN_HISTORICAL_TIMING_REFERENCE"):
             require_timing_baselines(path, {})

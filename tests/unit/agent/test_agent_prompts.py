@@ -2,6 +2,7 @@
 
 import pytest
 
+from merlin import library
 from merlin.agent import prompts
 from merlin.agent.experiments import resolve
 from merlin.agent.nodes.tools import TOOLS, Transport
@@ -14,6 +15,15 @@ def test_every_role_and_every_merlin_tool_has_its_prompt_file():
     for tool in TOOLS.values():
         if tool.transport is Transport.BROKER:
             assert prompts.tool_guide(tool.name), f"write prompts/tools/{tool.name}.md"
+
+
+def test_shared_prompts_leave_pass_selection_to_the_design_and_measurements():
+    # The broker filters the catalog by capabilities. A static example bypasses that filter.
+    entries = library.catalog()
+    for path in prompts.ROOT.rglob("*.md"):
+        text = path.read_text()
+        named = [entry for entry in entries if entry in text]
+        assert not named, (path, named)
 
 
 def test_placeholders_are_strict():

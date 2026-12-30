@@ -55,6 +55,7 @@ import logging
 import multiprocessing
 import multiprocessing.connection
 import os
+import socket
 import statistics
 import sys
 import time
@@ -139,6 +140,21 @@ class PlannedRun:
     run_dir: Path
     tools: tuple[str, ...] = ()
     full_stages: bool = False
+
+    @property
+    def succeeded(self) -> bool:
+        """A terminal failure should neither restart automatically nor exit successfully."""
+        if self.status != "done":
+            return False
+        if not self.full_stages:
+            return True
+        record = _read(self.run_dir / "stages.json")
+        candidate = record.get("incumbent") or {}
+        final = record.get("final")
+        stages = record.get("stages", [])
+        return bool(record["status"] == "done" and candidate.get("commit")
+                    and stages and all(s.get("status") in ("done", "fallback") for s in stages)
+                    and (final is None or (final.get("passed") is True and final.get("commit") == candidate["commit"])))
 
     @property
     def status(self) -> str:
@@ -377,6 +393,36 @@ def plan(study: Study) -> tuple[list[PlannedRun], list[str]]:
     return runs, sorted(set(problems))
 
 
+def _check_continuation(study, seed, *, reserve=False):
+    """All grants in one frozen study must start from the same promotion."""
+    from merlin.oot.repository import versions
+
+    start = read_settings(study.path).get("start")
+    if start != "frozen":
+        if start and seed:
+            raise RunError(f"start: {start} cannot inherit a compiler")
+        return
+    if seed is None:
+        raise RunError("a frozen study requires a promoted continuation seed")
+    record = _read(seed.source / "stages.json")
+    promoted = [s for s in record.get("stages", ()) if s.get("commit") and s.get("status") in ("done", "fallback")]
+    if (record.get("status") != "done" or not promoted or not seed.ref
+            or (record.get("incumbent") or {}).get("commit") != seed.ref
+            or promoted[-1]["commit"] != seed.ref
+            or versions.head(seed.source / "oot.git", f"refs/tags/{promoted[-1]['name']}^{{commit}}") != seed.ref):
+        raise RunError("use the last promoted tag of a completed compiler study")
+    if reserve:
+        from merlin.oot.grading.measurement import claim, write
+
+        pin = study.out / "continuation.json"
+        identity = {"commit": seed.ref, "stage": promoted[-1]["name"]}
+        with claim(study.out):
+            if pin.exists() and _read(pin) != identity:
+                raise RunError("this comparison already uses a different promoted seed")
+            if not pin.exists():
+                write(pin, identity)
+
+
 def run_study(
     study: Study, *, only: str | None = None, repeat: int | None = None, architect=Architect,
     parallel: int | None = None, continuation: Seed | None = None,
@@ -389,6 +435,7 @@ def run_study(
     runs, problems = plan(study)
     if blocking(problems):
         raise RunError("; ".join(blocking(problems)))
+    _check_continuation(study, continuation, reserve=True)
     try:
         disk.guard(study.out, what=f"study {study.out.name}", suggest_archives=False)
     except disk.DiskFull as exc:
@@ -457,6 +504,7 @@ class Job:
 
 def in_processes(jobs: list[Job], width: int, *, select: Callable[[list[Job]], Job] | None = None,
                  progress: Callable[[], None] | None = None,
+                 wakeup: socket.socket | None = None,
                  discover: Callable[[], list[Job]] | None = None, stop_on_error: bool = False) -> list[tuple[Job, str]]:
     """Up to ``width`` jobs at once, each in a spawned process, started in order; returns the failed ones.
 
@@ -482,7 +530,15 @@ def in_processes(jobs: list[Job], width: int, *, select: Callable[[list[Job]], J
                 log.info("started %s (%s); console: %s", job.name, job.status, job.run_dir / CONSOLE)
             if progress is not None:
                 progress()
-            for sentinel in multiprocessing.connection.wait(list(live), timeout=1 if progress or discover else None):
+            # A completed grade can release a lane long before an author exits.
+            # Keep the periodic check for new snapshots that arrive through files.
+            wait_for = list(live)
+            if wakeup is not None:
+                wait_for.append(wakeup)
+            for sentinel in multiprocessing.connection.wait(wait_for, timeout=1 if progress or discover else None):
+                if sentinel is wakeup:
+                    wakeup.recv(4096)
+                    continue
                 proc, job, started = live.pop(sentinel)
                 proc.join()
                 took = f"{(time.monotonic() - started) / 60:.1f} min"
@@ -568,9 +624,32 @@ def _frozen_arm(study: Study, planned: PlannedRun, others: list[Path]) -> None:
     record = _read(planned.run_dir / "stages.json")
     seed = record.get("requested_seed") if record.get("continuation") else None
     continuation = Seed(Path(seed["source"]), seed["ref"]) if seed else None
+    _check_continuation(study, continuation, reserve=True)
     driver = _stage_driver(config, others, continuation=continuation)
     if not driver.evaluate_frozen():
-        raise RunError("frozen evaluation is incomplete")
+        if (driver.record.get("final") or {}).get("passed") is False:
+            raise RunError("frozen compiler failed independent checks")
+        raise RunError(driver.record.get("final_error") or "frozen evaluation is incomplete")
+
+
+def qualify_seed(study: Study, runs: list[PlannedRun], selected: PlannedRun, continuation: Seed | None) -> dict:
+    """Keep diagnostic receipts separate from authoring, selection and held-out results."""
+    from merlin.common import cpu_pool
+
+    if not study.qualify_seed_before_authoring or not selected.full_stages:
+        raise RunError("the study must declare pre-authoring seed qualification")
+    _check_continuation(study, continuation)
+    if study.cpu_budget and (cpu_pool.capacity() != study.cpu_budget
+                             or len(os.sched_getaffinity(0)) != study.cpu_budget):
+        raise RunError(f"seed qualification requires the study's {study.cpu_budget} CPUs")
+    directory = study.out / "qualification" / selected.grant / f"rep-{selected.repeat}" / str(time.time_ns())
+    disk.guard(directory.parent if directory.parent.exists() else study.out, what="qualifying the compiler seed",
+               suggest_archives=False)
+    config = arm_config(study, selected.experiment, directory)
+    driver = _stage_driver(config, [p.run_dir for p in runs], continuation=continuation)
+    report = driver.qualify_seed()
+    return {"configuration": selected.grant, "path": str(directory / "qualification.json"),
+            **{k: v for k, v in report.items() if k != "verdict"}}
 
 
 def _stage_driver(config, others, *, architect=Architect, continuation=None):
@@ -657,6 +736,9 @@ def _coordination(record: dict, state: RunState, run_dir: Path) -> dict | None:
                                        if started and "seed_qualification_started_at" in stage else None),
         "median_round_grade_queue_s": statistics.median(queues) if queues else None,
         "integrations_accepted": sum(team.get("accepted", 0) for team in cohorts),
+        "speculative_grades": sum(team.get("speculative_grades", 0) for team in cohorts),
+        "deferred_conflicts": sum(team.get("deferred_conflicts", 0) for team in cohorts),
+        "superseded_grade_seconds": sum(team.get("superseded_grade_seconds", 0) for team in cohorts),
         "unretained_integration_grade_seconds": sum(team.get("unretained_grade_seconds", 0) for team in cohorts),
         "unretained_fork_grade_seconds": sum(_read(grade_dir / f"{commit}.timing.json").get("wall_seconds", 0)
                                              for commit in discarded),

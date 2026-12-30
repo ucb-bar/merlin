@@ -17,6 +17,7 @@ from merlin.verification.numerical import phase_inputs as _phase_inputs
 BUNDLE_VARIABLES = ("MERLIN_DEVELOPMENT_BUNDLE", "MERLIN_QUALIFY_BUNDLE")
 PANEL_VARIABLES = {
     "MERLIN_FUNCTIONAL_PANEL": None,
+    "MERLIN_BIASED_CONVOLUTION_PANEL": None,
     "MERLIN_PERFORMANCE_PANEL": None,
     "MERLIN_DENSE_PANEL_BUNDLE": "bundle.json",
     "MERLIN_STUDY_TIMING_PANEL": "panel.json",
@@ -44,17 +45,19 @@ def declared_inputs(study):
     roles = read_settings(study).get("preparation")
     if roles is None:
         return None
-    optional = {"dense_cases"}
+    optional = {"dense_cases", "window_cases"}
     if not isinstance(roles, dict) or roles.keys() - optional not in ({"files"}, {"development", "qualification", "files"}):
         raise ValueError("preparation needs files and may also declare development and qualification bundles")
     files = roles["files"]
     if not isinstance(files, dict):
         raise ValueError("preparation.files must map environment variables to relative filenames")
     files = {name: value for name, value in files.items() if value is not False}  # false drops an inherited input
-    if "dense_cases" in roles:
-        from merlin.agent.dense_inputs import generated_files
+    from merlin.agent.case_inputs import case_inputs
 
-        generated = generated_files(roles["dense_cases"])
+    if cases := case_inputs(roles):
+        from merlin.agent.case_inputs import generated_files
+
+        generated = generated_files(*cases)
         if generated.keys() & files.keys():
             raise ValueError("preparation.files cannot override a generated input role")
         files = files | generated
@@ -79,10 +82,12 @@ def reusable_inputs(study, receipt):
     if roles is None:
         raise ValueError("study does not declare preparation inputs")
     names = set(_bundle_roles(roles)) | roles["files"].keys()
-    if dense := roles.get("dense_cases"):
-        from merlin.agent.dense_inputs import generated_files
+    from merlin.agent.case_inputs import case_inputs
 
-        names -= generated_files(dense).keys()
+    if cases := case_inputs(roles):
+        from merlin.agent.case_inputs import generated_files
+
+        names -= generated_files(*cases).keys()
     saved = json.loads(receipt.read_text())["environment"]
     return {name: str(receipt.parent / value) for name, value in saved.items() if name in names}
 
@@ -122,7 +127,7 @@ def _prepared_panels(environment, *, development, qualification):
 
 def publish_dispatch_catalogs(study, supplied, destination):
     """Generate public choices from the same fresh backend profile used for authoring."""
-    from merlin.agent.config import _oot
+    from merlin.agent.config import _oot, excludes_hardware_control
     from merlin.contracts import load_design
     from merlin.oot.repository import dispatch_catalog, scaffold
 
@@ -131,10 +136,10 @@ def publish_dispatch_catalogs(study, supplied, destination):
     for config in load_study(study).run_configs:
         raw = read_run_settings(config.path, variant=config.variant)
         if "development" in raw.get("task", {}).get("tool_inputs", {}):
-            profiles.add(_oot(raw.get("oot"), Path))
+            profiles.add((_oot(raw.get("oot"), Path), excludes_hardware_control(raw)))
     if len(profiles) != 1:
         raise ConfigError("catalog generation requires one shared development compiler profile")
-    profile, = profiles
+    ((profile, exclude_hw_ctrl),) = profiles
     if not profile or profile.extends or not profile.author_lowering:
         raise ConfigError("catalog generation requires a fresh author-lowered compiler")
     from merlin.oot.grading.input import design_path
@@ -148,6 +153,7 @@ def publish_dispatch_catalogs(study, supplied, destination):
     scaffold.create(destination, design=spec, target=profile.target, flavor=profile.flavor,
                     levels=list(profile.levels), unit=profile.unit, input=profile.input,
                     accepts=profile.accepts, dispatch_schedules=profile.dispatch_schedules,
+                    exclude_hw_ctrl=exclude_hw_ctrl,
                     author_lowering=True, host_compilation=profile.host_compilation,
                     outlined_dispatches=profile.outlined_dispatches, split_pipeline=profile.split_pipeline,
                     output=profile.output)
@@ -160,6 +166,22 @@ def publish_dispatch_catalogs(study, supplied, destination):
             directory, _ = dispatch_catalog.publish(bundle, design, destination, catalog=name)
             generated[variable] = directory / "catalog.json"
     return generated
+
+
+def _initial_forms(run):
+    from merlin.agent.config import excludes_hardware_control
+    from merlin.contracts import load_design
+    from merlin.oot.grading.input import design_path
+    from merlin.oot.repository.manifest import PLACED_INPUTS
+    from merlin.oot.repository.scaffold import legal_tile_mappings
+
+    oot = run["oot"]
+    forms = set(oot.get("accepts", ()))
+    if "tile" in oot.get("levels", ()) and oot.get("input") in PLACED_INPUTS:
+        design = load_design(design_path(oot["target"]))
+        if legal_tile_mappings(design, exclude_hw_ctrl=excludes_hardware_control(run)):
+            forms.add("dispatch_tile")
+    return forms
 
 
 def _check_public_catalogs(environment, configs):
@@ -182,19 +204,22 @@ def _check_public_catalogs(environment, configs):
             oot = run.get("oot", {})
             if "development" not in run.get("task", {}).get("tool_inputs", {}) or not oot.get("author_lowering"):
                 continue
-            if (set(oot.get("accepts", ())) != set(record.get("scaffold_accepts", ()))
+            if (_initial_forms(run) != set(record.get("scaffold_accepts", ()))
                     or set(oot.get("dispatch_schedules", ())) != set(record.get("scaffold_schedules", ()))):
                 raise ValueError(f"{key} must match the initial dispatch forms and schedules of {config.name}")
 
 
 def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
     roles = declared_inputs(study)
-    configs = load_study(study).run_configs
+    loaded = load_study(study)
+    configs = loaded.run_configs
     bundles = _bundle_roles(roles)
-    if dense := roles.get("dense_cases"):
-        from merlin.agent.dense_inputs import check_inputs
+    from merlin.agent.case_inputs import case_inputs
 
-        check_inputs(dense, study, environment)
+    if cases := case_inputs(roles):
+        from merlin.agent.case_inputs import check_inputs
+
+        check_inputs(*cases, study, environment)
     phase_inputs = {name: _phase_inputs(load_bundle(environment[name])) for name in bundles}
     bundle_digests = {name: sha256_file(Path(environment[name]) / "bundle.json") for name in bundles}
     target = read_settings(study).get("design")
@@ -208,6 +233,10 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
             from merlin.testgen.workload.public_tests import validate
 
             validate(path)
+        if name == "MERLIN_EVALUATION_SESSION":
+            from merlin.oot.grading.session import read_case
+
+            read_case(path)
         if name in PANEL_VARIABLES and PANEL_VARIABLES[name] == filename:
             files[name] = _panel_digest(name, path, bundle_digests.get(roles.get("development")), target=target)
         elif filename is None and path.is_dir():
@@ -227,8 +256,12 @@ def prepare_receipt(study, environment, *, doctor_exit, free_bytes, minimum):
     workflows = {}
     for config in configs:
         require_timing_baselines(config.path, environment, variant=config.variant)
-        if derived := pin(config, environment):
-            workflows[config.name] = derived
+        for experiment in loaded.arms:
+            if loaded.config_for(experiment) != config:
+                continue
+            if derived := pin(config, environment, experiment=experiment):
+                if workflows.setdefault(config.name, derived) != derived:
+                    raise ConfigError(f"{config.name} has inconsistent workflows across grants")
     run_pins = {
         config.name: {"sha256": settings_digest(config.path, variant=config.variant),
                       "prompts": _prompt_digests(config.path, variant=config.variant)}
@@ -252,6 +285,17 @@ def _panel_digest(variable, path, development_bundle, *, target=None):
     leaf = (PANEL_VARIABLES | HISTORICAL_VARIABLES)[variable]
     catalog = path / leaf if leaf else path
     digest = sha256_file(catalog)
+    if variable in {"MERLIN_FUNCTIONAL_PANEL", "MERLIN_BIASED_CONVOLUTION_PANEL"}:
+        from merlin.testgen.workload.functional_gate import require_complete
+
+        gate = json.loads(catalog.read_text())
+        require_complete(gate)
+        if target:
+            from merlin.contracts import load_design
+            from merlin.oot.grading.input import design_path
+
+            if gate.get("target") != target or gate.get("design_sha256") != load_design(design_path(target)).sha256:
+                raise ValueError(f"{variable} does not match the selected spec")
     if variable in {"MERLIN_STUDY_TIMING_PANEL", "MERLIN_DEVELOPMENT_TIMING_WITNESSES"}:
         from merlin.oot.grading.panel import pinned
         from merlin.testgen.workload.study_timing import SCHEMA
