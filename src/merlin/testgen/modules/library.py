@@ -50,6 +50,12 @@ def positions(count):
     return lambda rng, sizes: torch.arange(*shape([count], sizes), dtype=torch.float32)
 
 
+def _keep_size(*layers):
+    """Draw larger weights than PyTorch does. With its own, the layers hardly show in a sum with the input."""
+    for layer in layers:
+        nn.init.kaiming_normal_(layer.weight, nonlinearity="relu")
+
+
 # region 1. Transformers
 
 @example(("m", "k"), sweep=True)
@@ -114,6 +120,7 @@ class ReluFeedForward(nn.Module):
     def __init__(self, width, hidden):
         super().__init__()
         self.up, self.down = nn.Linear(width, hidden), nn.Linear(hidden, width, bias=False)
+        _keep_size(self.up, self.down)
 
     def forward(self, x):
         return x + self.down(torch.relu(self.up(x)))
@@ -215,9 +222,19 @@ class InvertedResidual(nn.Module):
         super().__init__()
         self.up, self.down = nn.Conv2d(width, hidden, 1), nn.Conv2d(hidden, width, 1, bias=False)
         self.each = nn.Conv2d(hidden, hidden, 3, padding=1, groups=hidden)
+        _keep_size(self.up, self.each, self.down)
 
     def forward(self, x):
         return x + self.down(torch.relu(self.each(torch.relu(self.up(x)))))
+
+
+@example((1, "width", 8, 8), (1, "width", 8, 8))
+class QuantizedResidual(nn.Module):
+    """The end of a quantized block of ResNet: the sum of two images, which are read as int8 and kept inside of int8."""
+
+    def forward(self, x, shortcut):
+        x, shortcut = (image.to(torch.int8).to(torch.int32) for image in (x, shortcut))
+        return torch.clamp(x + shortcut, -128, 127).to(torch.int8)
 
 
 @example((1, "width", 8))
