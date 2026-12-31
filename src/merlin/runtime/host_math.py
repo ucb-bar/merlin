@@ -4,7 +4,7 @@ import re
 import struct
 
 from xdsl.dialects import arith, builtin, linalg, math, tensor
-from xdsl.dialects.builtin import i32
+from xdsl.dialects.builtin import f32, i32
 from xdsl.ir import Block
 from xdsl.rewriter import Rewriter
 
@@ -64,6 +64,75 @@ def widen_strict_exp(module) -> int:
         Rewriter.replace_op(op, [extend, evaluate, narrow])
         count += 1
     return count
+
+
+def cast_fp8_once(module) -> int:
+    """Compute each cast from or to FP8 with f32 and i32 operations, and return how many there were.
+
+    LLVM has no FP8 type, and MLIR's own expansion narrows a number through f16, which rounds it twice. FP8 and BF16
+    numbers are exact in f32, so here only the step from f32 to FP8 rounds: to the nearest number, and to even halfway.
+    """
+    fp8, count = builtin.Float8E4M3FNType(), 0
+    for op in list(module.walk()):
+        if not isinstance(op, (arith.ExtFOp, arith.TruncFOp, arith.FPToSIOp)):
+            continue
+        source, target = op.input.type, op.result.type
+        if fp8 not in (source, target) or source == builtin.f64:
+            continue
+        new, number = [], op.input
+
+        def add(operation):
+            new.append(operation)
+            return operation.results[0]
+
+        if source == fp8:
+            number = _fp8_to_f32(add, number)
+        elif source != f32:
+            number = add(arith.ExtFOp(number, f32))
+        if target == fp8:
+            _f32_to_fp8(add, number)
+        elif target in (builtin.bf16, builtin.f16):
+            add(arith.TruncFOp(number, target))
+        elif target != f32:
+            add(type(op)(number, target))
+        Rewriter.replace_op(op, new)
+        count += 1
+    return count
+
+
+def _integer(add, value):
+    return add(arith.ConstantOp.from_int_and_width(value, i32))
+
+
+def _fp8_to_f32(add, number):
+    """In the exponent field of f32, a code stands for its number divided by 2**120, the difference of the biases."""
+    bits = add(arith.ExtUIOp(add(arith.BitcastOp(number, builtin.i8)), i32))
+    code = add(arith.AndIOp(bits, _integer(add, 0x7F)))
+    field = add(arith.BitcastOp(add(arith.ShLIOp(code, _integer(add, 20))), f32))
+    size = add(arith.MulfOp(field, add(arith.ConstantOp(builtin.FloatAttr(2.0**120, f32)))))
+    is_nan = add(arith.CmpiOp(code, _integer(add, 0x7F), "eq"))
+    size = add(arith.SelectOp(is_nan, _integer(add, 0x7FC00000), add(arith.BitcastOp(size, i32))))
+    sign = add(arith.ShLIOp(add(arith.AndIOp(bits, _integer(add, 0x80))), _integer(add, 24)))
+    return add(arith.BitcastOp(add(arith.OrIOp(size, sign)), f32))
+
+
+def _f32_to_fp8(add, number):
+    """Round normal numbers in the bits of f32, and smaller ones by adding 2**14, where the last place of f32 is 2**-9.
+
+    PyTorch has no infinity in this format either: a number that is too large becomes NaN, the largest code.
+    """
+    bits = add(arith.BitcastOp(number, i32))
+    size = add(arith.AndIOp(bits, _integer(add, 0x7FFFFFFF)))
+    odd = add(arith.AndIOp(add(arith.ShRUIOp(size, _integer(add, 20))), _integer(add, 1)))
+    rounded = add(arith.AddiOp(add(arith.AddiOp(size, odd)), _integer(add, (1 << 19) - 1)))
+    normal = add(arith.SubiOp(add(arith.ShRUIOp(rounded, _integer(add, 20))), _integer(add, 120 << 3)))
+    anchor = add(arith.ConstantOp(builtin.FloatAttr(2.0**14, f32)))
+    near = add(arith.BitcastOp(add(arith.AddfOp(add(arith.BitcastOp(size, f32)), anchor)), i32))
+    small = add(arith.SubiOp(near, _integer(add, 127 + 14 << 23)))
+    is_small = add(arith.CmpiOp(size, _integer(add, 127 - 6 << 23), "ult"))
+    code = add(arith.MinUIOp(add(arith.SelectOp(is_small, small, normal)), _integer(add, 0x7F)))
+    sign = add(arith.AndIOp(add(arith.ShRUIOp(bits, _integer(add, 24))), _integer(add, 0x80)))
+    return add(arith.BitcastOp(add(arith.TruncIOp(add(arith.OrIOp(code, sign)), builtin.i8)), builtin.Float8E4M3FNType()))
 
 
 def _constant(value):

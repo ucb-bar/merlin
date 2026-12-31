@@ -101,7 +101,9 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     from merlin.compiler.global_opt.host_views import fold_repeated_reads, lower_pitched_copies
     from merlin.compiler.ir.certificates import ir_text
     from merlin.runtime.artifact import llvm_tool
-    from merlin.runtime.host_math import clamp_before_rounding, move_bf16_as_integers, widen_strict_exp
+    from merlin.runtime.host_math import (
+        cast_fp8_once, clamp_before_rounding, move_bf16_as_integers, widen_strict_exp,
+    )
     from merlin.runtime.host_phase import place_host_temporaries
     from merlin.runtime.host_recurrence import lower_tensor_recurrences
 
@@ -121,6 +123,7 @@ def bufferize(module, source, directory, *, expand_bf16=False, contraction_lanes
     ])
     widen_strict_exp(module)
     clamp_before_rounding(module)
+    cast_fp8_once(module)
     separate_results(module)
     module.verify()
     source.write_text(ir_text(module))

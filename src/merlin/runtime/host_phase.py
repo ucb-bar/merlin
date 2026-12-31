@@ -22,7 +22,7 @@ from merlin.infra.mlir import separate_results, tensor_to_llvm
 from merlin.infra.processes import run
 
 from .artifact import assemble_llvm, llvm_tool
-from .host_math import clamp_before_rounding, move_bf16_as_integers, widen_strict_exp
+from .host_math import cast_fp8_once, clamp_before_rounding, move_bf16_as_integers, widen_strict_exp
 from .static import HOST_TEMPORARY_ALIGNMENT
 from .toolchain import NativeToolchain
 
@@ -177,7 +177,7 @@ def compile_host(source, directory, count, timeout, *, profile=HostProfile(), st
     recurrences = lower_tensor_recurrences(module, entry_symbol=entry) if count is not None else 0
     if sized:
         entry, count, abi = f"_mlir_ciface_{entry}", 1 + len(signature.inputs), "mlir.ciface"
-    rewritten_math = widen_strict_exp(module) + clamp_before_rounding(module)
+    rewritten_math = widen_strict_exp(module) + clamp_before_rounding(module) + cast_fp8_once(module)
     contractions = HostContractions()
     blocked = folded = 0
     for func in module.ops:

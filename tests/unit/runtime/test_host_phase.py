@@ -1,3 +1,4 @@
+import ctypes
 import json
 import re
 import shutil
@@ -475,6 +476,42 @@ module {
     assert "bf16" not in (compiled / "host.llvm.mlir").read_text()
     # LLVM 23 called __truncsfbf2 for the filled value. Other versions may not, so the line above checks the cause.
     assert "bf" not in subprocess.check_output([symbols, "-u", artifact], text=True)
+
+
+def test_fp8_casts_round_once_and_give_the_codes_of_pytorch(tmp_path, cc):
+    torch = pytest.importorskip("torch")
+    codes = torch.arange(256, dtype=torch.uint8).view(torch.float8_e4m3fn)
+    numbers = codes.float()
+    halfway = (numbers[:-1] + numbers[1:]) / 2
+    beside = [torch.nextafter(halfway, torch.tensor(end)) for end in (torch.inf, -torch.inf)]
+    wide = torch.cat([numbers, halfway, *beside, torch.tensor([464, 465, -480, 1e30, torch.inf, -torch.inf, 1e-40])])
+    brain = torch.arange(-1 << 15, 1 << 15, dtype=torch.int16).view(torch.bfloat16)
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    profile = HostProfile(target_triple=triple, object_flags=("-relocation-model=pic",), expand_bf16=True)
+    for cast, x, start, end, kind in (
+        ("truncf", wide, "f32", "f8E4M3FN", torch.float8_e4m3fn), ("truncf", brain, "bf16", "f8E4M3FN", torch.float8_e4m3fn),
+        ("extf", codes, "f8E4M3FN", "f32", torch.float32), ("extf", codes, "f8E4M3FN", "bf16", torch.bfloat16),
+        ("fptosi", codes[numbers.abs() < 128], "f8E4M3FN", "i8", torch.int8),
+    ):
+        directory = tmp_path / f"{start}-{end}"
+        directory.mkdir()
+        source, result = f"tensor<{len(x)}x{start}>", f"tensor<{len(x)}x{end}>"
+        (directory / "source.mlir").write_text(f"""module {{
+          func.func @forward(%x: {source}) -> {result} {{
+            %empty = tensor.empty() : {result}
+            %y = linalg.map {{ arith.{cast} }} ins(%x : {source}) outs(%empty : {result})
+            return %y : {result}
+          }}
+        }}""")
+        try:
+            artifact = compile_host(directory / "source.mlir", directory, 2, 60, profile=profile)
+        except ToolNotFound as error:
+            pytest.skip(str(error))
+        subprocess.run([cc, "-shared", artifact, "-o", directory / "host.so"], check=True)
+        actual, expected = torch.empty(len(x), dtype=kind), x.to(kind)
+        ctypes.CDLL(str(directory / "host.so")).forward(*(ctypes.c_void_p(t.data_ptr()) for t in (x, actual)))
+        same = actual.view(torch.uint8) == expected.view(torch.uint8) if actual.itemsize == 1 else actual == expected
+        assert torch.all(same | actual.isnan() & expected.isnan()), (start, end)
 
 
 def test_bf16_moves_keep_their_words():
