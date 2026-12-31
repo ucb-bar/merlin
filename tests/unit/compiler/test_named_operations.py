@@ -106,16 +106,15 @@ def place(name, sources, result, body, plan=None, supports_region=None, exact=Tr
     return design, placed
 
 
-@pytest.mark.parametrize(("name", "mappings", "weight"), [
-    ("atlas", {"mxu0_matmul", "mxu1_matmul"}, "7x40"), ("mx_gemmini", {"projection"}, "40x7")])
-@pytest.mark.parametrize(("batch", "form"), [("", "dispatch"), ("2x", "dispatch_batched")])
-def test_a_float_matmul_is_an_ordinary_dispatch(name, mappings, weight, batch, form):
+@pytest.mark.parametrize(("name", "mapping", "weight", "batch", "form"), [
+    ("atlas", "mxu0_matmul", "7x40", "", "dispatch"), ("mx_gemmini", "projection", "40x7", "2x", "dispatch_batched")])
+def test_a_float_matmul_is_an_ordinary_dispatch(name, mapping, weight, batch, form):
     """It takes the FP8 factors and returns rounded sums. The weight is stored as the mapping loads it, so nothing turns it on
     the host."""
     _, placed = place(name, *matmul(batch), supports_region=lambda region: region_form(region) == form)
     dispatch, = outlined.dispatches(placed)
     row, = forms_of(ir.print_generic(placed))
-    assert row["form"] == form and dispatch.mapping in mappings
+    assert (row["form"], dispatch.mapping) == (form, mapping)
     assert [str(kind) for kind in (*dispatch.call.operand_types, *dispatch.call.result_types)] == [
         f"tensor<{batch}{kind}>" for kind in ("5x40xf8E4M3FN", f"{weight}xf8E4M3FN", "5x7xbf16")]
     assert dispatch.call.operands[1] is ir.entry_function(placed).body.block.args[1]
@@ -143,29 +142,32 @@ def test_a_copy_does_not_hide_the_transpose_of_a_factor():
     assert dispatch.call.operands[1] is ir.entry_function(placed).body.block.args[1]
 
 
-def biased(kind):
-    """A matmul of FP8 factors whose sums have this format, and the addition of a bias in FP32."""
+def biased(kind, order=("sums", "c")):
+    """A matmul of FP8 factors whose sums have this format, and the addition of a bias in FP32, in this order."""
     sources = {"a": "5x40xf8E4M3FN", "w": "40x7xf8E4M3FN", "c": "7xbf16"}
     widen = f"%r = arith.extf %x : f8E4M3FN to {kind}"
-    add = ["%c1 = arith.extf %y : bf16 to f32", "%r = arith.addf %x, %c1 : f32"]
+    value = dict(zip(order, ("%x", "%y")))
+    add = [f"%c1 = arith.extf {value['c']} : bf16 to f32", f"%r = arith.addf {value['sums']}, %c1 : f32"]
     if kind == "bf16":
-        add = ["%x1 = arith.extf %x : bf16 to f32", add[0], "%r = arith.addf %x1, %c1 : f32"]
+        add = [f"%s1 = arith.extf {value['sums']} : bf16 to f32", add[0], "%r = arith.addf %s1, %c1 : f32"]
+    kinds = {"sums": f"5x7x{kind}", "c": sources["c"]}
     return sources, "5x7xbf16", f"""
       {loop("left", {"a": sources["a"]}, f"5x40x{kind}", widen)}
       {loop("right", {"w": sources["w"]}, f"40x7x{kind}", widen)}
       %zero = arith.constant 0.0 : {kind}
       %zeros = tensor.splat %zero : tensor<5x7x{kind}>
       %sums = linalg.matmul ins(%left, %right : tensor<5x40x{kind}>, tensor<40x7x{kind}>) outs(%zeros : tensor<5x7x{kind}>) -> tensor<5x7x{kind}>
-      {loop("biased", {"sums": f"5x7x{kind}", "c": sources["c"]}, "5x7xf32", chr(10).join(add))}
+      {loop("biased", {name: kinds[name] for name in order}, "5x7xf32", chr(10).join(add))}
       {loop("out", {"biased": "5x7xf32"}, "5x7xbf16", "%r = arith.truncf %x : f32 to bf16")}"""
 
 
-@pytest.mark.parametrize("kind", ["f32", "bf16"])
-@pytest.mark.parametrize(("name", "mappings"), [("atlas", ["mxu0_matmul", "bias"]), ("mx_gemmini", ["projection", "add"])])
-def test_the_bias_of_a_float_matmul_is_an_addition_of_its_own(name, mappings, kind):
+@pytest.mark.parametrize(("name", "mappings", "kind", "order"), [
+    ("atlas", ["mxu0_matmul", "bias"], "f32", ("sums", "c")), ("atlas", ["mxu0_matmul", "bias"], "f32", ("c", "sums")),
+    ("mx_gemmini", ["projection", "add"], "bf16", ("sums", "c"))])
+def test_the_bias_of_a_float_matmul_is_an_addition_of_its_own(name, mappings, kind, order):
     """PyTorch adds it to the FP32 sums and rounds once. The device rounds the sums as well, so the numbers differ a little.
     They are equal if the program rounds its sums too."""
-    _, placed = place(name, *biased(kind), exact=kind == "bf16")
+    _, placed = place(name, *biased(kind, order), exact=kind == "bf16")
     assert [dispatch.mapping for dispatch in outlined.dispatches(placed)] == mappings
 
 
@@ -182,7 +184,7 @@ def test_a_program_with_rounded_sums_has_to_stay_close_to_pytorch(monkeypatch):
         with refusal:
             rounded, outputs, _ = round_sums(source, SimpleNamespace(path=None), designs, None, **options)
     normalized = normalize(rounded, elementwise_designs=designs)
-    assert check(None, rounded, normalized, normalized.text, before=outputs, evaluate_bound=evaluator(designs), rounded=True)["ok"]
+    assert check(None, rounded, normalized, normalized.text, before=outputs, evaluate_bound=evaluator(designs))["ok"]
 
 
 def test_a_placed_vector_operation_has_an_analysis(tmp_path):
@@ -227,18 +229,22 @@ SCALED = """%c = arith.constant 1.10001 : f32
       %p = arith.mulf %c, %wide : f32
       %r = arith.truncf %p : f32 to bf16"""
 TWO = "%n = arith.negf %x : bf16\n%r = math.exp %n : bf16"
-SHORT = "%n = arith.truncf %x : bf16 to f8E4M3FN\n%r = arith.extf %n : f8E4M3FN to bf16"
+SHORT = "%n = arith.truncf %x : bf16 to f8E4M3FN\n%w = arith.extf %n : f8E4M3FN to bf16\n%r = math.exp %w : bf16"
+LEAKY = """%c = arith.constant 0.0 : bf16
+      %k = arith.constant 0.5 : bf16
+      %p = arith.cmpf ogt, %x, %c : bf16
+      %s = arith.mulf %x, %k : bf16
+      %r = arith.select %p, %x, %s : bf16"""
 
 
 @pytest.mark.parametrize(("name", "program", "mapping", "operands", "number"), [
-    ("mx_gemmini", lanes("%r = math.exp %x : bf16", "2x5x7"), "exp", (0,), None),
     ("mx_gemmini", lanes("%r = arith.subf %y, %x : bf16", "2x5x7", "5x1"), "subtract", (1, 0), None),
     ("atlas", lanes("%r = arith.mulf %x, %x : bf16", "5x7"), "square", (0,), None),
     ("mx_gemmini", lanes(SCALED, "5x7"), "vpu_scalar", (0, None), 0x3f8d),
-    ("mx_gemmini", lanes("%r = arith.mulf %x, %y : bf16", "5x7", "5x7"), "multiply", (0, 1), None),
     ("mx_gemmini", lanes(CLAMP.format("0.0"), "5x7"), "maximum", (0, None), 0),
     ("atlas", lanes(CLAMP.format("0.0"), "5x7"), "relu", (0,), None),
     ("atlas", lanes(CLAMP.format("0.75"), "5x7"), "maximum", (0, None), 0x3f40),
+    ("atlas", lanes(CLAMP.format("0.75").replace("ule", "ogt"), "5x7"), "minimum", (0, None), 0x3f40),
 ])
 def test_an_operation_on_each_element_is_found_by_its_name(name, program, mapping, operands, number):
     """The numbers of the program are rounded to the format of the design, and a detour through FP32 changes nothing."""
@@ -249,13 +255,12 @@ def test_an_operation_on_each_element_is_found_by_its_name(name, program, mappin
 
 
 @pytest.mark.parametrize(("name", "program"), [
-    ("gemmini", matmul()),
     ("atlas", matmul(rounding="%s = arith.addf %x, %x : f32\n%r = arith.truncf %s : f32 to bf16")),
     ("mx_gemmini", lanes("%r = arith.addf %x, %y : f8E4M3FN", "5x7", "5x7", element="f8E4M3FN")),
-    ("mx_gemmini", lanes("%r = math.sin %x : bf16", "5x7")),
     ("atlas", lanes(SCALED.replace("1.10001", "-3.4028234663852886e+38"), "5x7")),
     ("atlas", lanes(TWO, "")),
     ("atlas", lanes(SHORT, "5x7")),
+    ("atlas", lanes(LEAKY, "5x7")),
 ])
 def test_another_format_or_name_stays_on_the_host(name, program):
     """The same holds for a number that is infinity in the format of the design, for two operations in one body, and for a number

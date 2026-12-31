@@ -167,7 +167,7 @@ def verified_values(module, designs):
     if not selected:
         return frozenset()
     ops = tuple(ir.entry_function(module).body.block.ops)
-    return frozenset(value for design in selected for row in regions(design, ops, strict_only=True)
+    return frozenset(value for design in selected for row in regions(design, ops)
                      if "operands" not in row["parameters"]["elementwise"]
                      for index in row["ops"] for op in ops[index].walk()
                      for value in (*op.operands, *op.results))

@@ -111,6 +111,7 @@ def test_as_authored_bf16_bundle_can_be_prepared_and_replayed(authored_bundle):
 ])
 def test_a_program_may_have_the_short_floats_that_its_design_declares(authored_bundle, element, target, admitted):
     from merlin import api
+    from merlin.compiler.pipeline import lower
     from merlin.contracts import load_design
     from merlin.oot import designs
 
@@ -120,6 +121,7 @@ def test_a_program_may_have_the_short_floats_that_its_design_declares(authored_b
                              {"x": (np.array([0x3F80], "<u2"), element)}, [(np.array([0x3F80], "<u2"), element)])
     if admitted:
         assert api.prepare(bundle, design=design)
+        assert lower(bundle, [design])
         assert api.prepare(FIXTURES / "fp32", design=design)
     else:
         with pytest.raises(FrontendRefusal, match="element types outside"):

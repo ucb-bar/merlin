@@ -296,10 +296,10 @@ def _run(
 
 
 def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None,
-          evaluate_bound=None, rounded=False) -> dict[str, Any]:
+          evaluate_bound=None) -> dict[str, Any]:
     """``text`` (on the normalized signature) against the prepared program, bit for bit.
 
-    A program with a bound tile also has to give the words of PyTorch, unless its sums are ``rounded``.
+    A program with a bound tile also has to give the words of PyTorch, unless :func:`round_sums` changed it.
     """
     from merlin.compiler.normalize.check import _arguments, read_conversions
     from merlin.verification.tile import answers_source_tiles_only
@@ -313,6 +313,7 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
 
         golden = load_program(bundle_dir, prepared.name, io_only=True)
         arguments = golden.arguments
+        captured = prepared.prepared_sha256 == hashlib.sha256(prepared.prepared_text.encode()).hexdigest()
     options = {"dialects": prepared.dialects, "evaluate_bound": evaluate_bound}
     before = before or _run(prepared.prepared_text, arguments, **options)
     after = _run(text, normalized.bind(arguments), tile_runs=(tile_runs := Counter()), share_runs=share_runs, **options)
@@ -321,8 +322,8 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
         against_golden = None
     else:
         outputs = [exact_words(a, b) for a, b in zip(before[0], after[0], strict=True)]
-        against_golden = None if rounded else [exact_words(a, b) and exact_words(a, c)
-                                               for a, b, c in zip(golden.goldens, before[0], after[0], strict=True)]
+        against_golden = [exact_words(a, b) and exact_words(a, c)
+                          for a, b, c in zip(golden.goldens, before[0], after[0], strict=True)] if captured else None
     read = read_conversions(prepared.prepared_text, dialects=prepared.dialects) if before[1] else set()
     differing = sorted(k for k in read | (set(after[1]) & set(before[1]))
                        if k not in after[1] or not np.array_equal(before[1][k], after[1][k]))
@@ -425,10 +426,11 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
           check_level: str = "final", keep_stages: bool = False, dispatch_runner=None, tile_recipe=None,
           elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None,
           supports_region=None, structured=False, outlined=None) -> list[Lowered]:
-    """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
+    """Run every phase on every program of ``bundle``; raises on a refusal or a failed check. An as-authored program may have
+    ``elements`` and the short floats that the designs declare."""
     from merlin.api import _bundle
     from merlin.compiler.frontend import prepare
-    from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, verified_contract_values
+    from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, float_elements, verified_contract_values
 
     if outlined is None:
         outlined = not structured
@@ -448,7 +450,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     def verify_tiles(module):
         return verified_contract_values(module, designs, tile_recipe)
 
-    programs = prepare(bundle, elements=elements, verify_tiles=verify_tiles,
+    programs = prepare(bundle, elements=float_elements(bundle, designs).union(elements), verify_tiles=verify_tiles,
                        dialects=dialects, storage_type=storage_type)
     intake_s = time.perf_counter() - start
     if tile_mappings is not None:
@@ -599,7 +601,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
                 reference = reference or _run(prepared.prepared_text, _arguments(bundle.path, prepared.name),
                                               dialects=dialects, evaluate_bound=evaluate_bound)
                 report = check(bundle.path, prepared, normalized, stage_text, before=reference,
-                               evaluate_bound=evaluate_bound, rounded=bool(rounded))
+                               evaluate_bound=evaluate_bound)
                 checks.append({"after": name, **report})
                 if not report["ok"]:
                     raise ValueError(f"{prepared.name}: {name} changed a value: {report}")
@@ -726,8 +728,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
             record["outlined_dispatches"] = True
             record["program_schedule"] = {"ir": program_schedule.FILENAME, "sha256": schedule.sha256}
         if check_level != "none":
-            report = check(bundle.path, prepared, normalized, text, before=reference, evaluate_bound=evaluate_bound,
-                           rounded=bool(rounded))
+            report = check(bundle.path, prepared, normalized, text, before=reference, evaluate_bound=evaluate_bound)
             record["check"] = {"transforms": checks, "final": report}
             if not report["ok"]:
                 raise ValueError(f"{prepared.name}: the interface program differs from the prepared one: {report}")

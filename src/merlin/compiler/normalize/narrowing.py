@@ -113,27 +113,28 @@ def _round_first(root, element):
     return False
 
 
-def _adds(op):
-    """Whether a loop only adds to its first input."""
+def _adds(use):
+    """Whether a loop reads a value once for each element, and only adds to it."""
+    op = use.operation
     body = tuple(op.body.block.ops) if isinstance(op, GenericOp) else ()
     return (all(isinstance(inner, (arith.ExtFOp, arith.AddfOp, YieldOp)) for inner in body)
             and [isinstance(inner, arith.AddfOp) for inner in body].count(True) == 1
-            and op.indexing_maps.data[0].data == AffineMap.identity(len(op.iterator_types)))
+            and use.index < len(op.inputs)
+            and op.indexing_maps.data[use.index].data == AffineMap.identity(len(op.iterator_types)))
 
 
 def _round_before_bias(root, element):
     """Round the sums before a bias is added to them, if the program rounds them after it."""
-    sums = root.results[0]
-    users = [use.operation for use in sums.uses]
-    if sums.type.element_type == element or len(users) != 1 or not _adds(users[0]) or users[0].inputs[0] is not sums:
+    sums, uses = root.results[0], list(root.results[0].uses)
+    if sums.type.element_type == element or len(uses) != 1 or not _adds(uses[0]):
         return False
-    after = [use.operation for use in users[0].results[0].uses]
+    after = [use.operation for use in uses[0].operation.results[0].uses]
     if len(after) != 1 or not casts(after[0], arith.TruncFOp) or after[0].results[0].type.element_type != element:
         return False
     rounded = cast_loop(sums, arith.TruncFOp, element, after[0].attributes)
     widened = cast_loop(rounded[-1].results[0], arith.ExtFOp, sums.type.element_type, after[0].attributes)
     Rewriter.insert_op([*rounded, *widened], InsertPoint.after(root))
-    users[0].operands[0] = widened[-1].results[0]
+    uses[0].operation.operands[uses[0].index] = widened[-1].results[0]
     return True
 
 

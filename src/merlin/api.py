@@ -36,8 +36,7 @@ def prepare(bundle: Bundle | str | Path, *, design: Any = None) -> list[Frontend
     from merlin.compiler.interface.tiles import float_elements
 
     bundle = _bundle(bundle)
-    authored = design is not None and bundle.format == "as_authored"
-    return _prepare(bundle, elements=float_elements(design) if authored else frozenset())
+    return _prepare(bundle, elements=float_elements(bundle, [design] if design else []))
 
 
 def normalize(bundle: Bundle | str | Path, *, check: bool = False) -> list[Any]:

@@ -44,11 +44,9 @@ GUARDS = f"""static void merlin_guard(unsigned char *guard, size_t size) {{
 }}"""
 
 
-def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), *, exact_float=False, warmup=False,
-            word_poison=False):
+def harness(dest, params, inputs, goldens, *, exact_float=False, warmup=False, word_poison=False):
     """Embed the captured bytes in the ELF. Compare integer and boolean outputs byte for byte, and
-    ``f32``/``f64`` outputs under ``policy`` (:func:`float_check`), as ``merlin.verification`` does. BF16 and FP8
-    outputs have the wider ``REWRITTEN``, because a device rounds them in other places.
+    floating outputs under their :func:`float_limits` (:func:`float_check`), as ``merlin.verification`` does.
 
     ``capture.bin`` holds the inputs and the expected outputs once; the ELF reads them with
     ``.incbin``. The outputs themselves are zero-initialized arrays (no bytes in the ELF) that
@@ -105,7 +103,7 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
                         f"{name}[i] = (unsigned char)~{name}_expected[i];\n"
                     )
                 prepare_lines.append(f"  merlin_guard({before}, {zone});\n  merlin_guard({after}, {zone});\n")
-                if not exact_float and (limits := float_limits(value.dtype, policy)):
+                if not exact_float and (limits := float_limits(value.dtype)):
                     checks.append(float_check(name, value, limits))
                 elif word_poison:
                     checks.append(_word_check(name, output, value.size, value.itemsize))

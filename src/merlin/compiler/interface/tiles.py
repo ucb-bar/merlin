@@ -47,11 +47,11 @@ def _element(fmt):
     return constructor()
 
 
-def float_elements(design):
-    """The names of the MLIR types of the short floats that a design declares, such as bf16."""
+def float_elements(bundle, designs):
+    """The MLIR types of short floats, such as bf16, that an as-authored bundle may have because one of ``designs`` declares them."""
     found = set()
-    for fmt in design.numerics["formats"].values():
-        if fmt["kind"] == "floating":
+    for fmt in (row for design in designs for row in design.numerics["formats"].values()):
+        if fmt["kind"] == "floating" and bundle.format == "as_authored":
             try:
                 found.add(str(_element(fmt)))
             except InterfaceError:

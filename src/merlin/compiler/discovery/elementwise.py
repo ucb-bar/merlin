@@ -108,7 +108,7 @@ def _strict(kind):
     return kind.element_type == i8 or len(kind.get_shape()) == 2
 
 
-def regions(design, ops, *, limit=None, strict_only=False):
+def regions(design, ops, *, limit=None):
     """Return matching regions in operation order, up to the optional limit."""
     if not design.software.get("elementwise_mappings"):
         return []
@@ -118,7 +118,7 @@ def regions(design, ops, *, limit=None, strict_only=False):
         if (not isinstance(root, GenericOp) or len(root.results) != 1 or not root.results[0].uses
                 or not isinstance(typ := root.results[0].type, TensorType)
                 or typ.element_type not in (bf16, Float8E4M3FNType(), i8, i32)
-                or (strict_only or typ.element_type != bf16) and not _strict(typ)):
+                or typ.element_type != bf16 and not _strict(typ)):
             continue
         try:
             _, members, body = computation(root, positions)
