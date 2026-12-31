@@ -271,12 +271,12 @@ class MxGemminiISA(InstructionCatalog):
             "Load a bank of packed little-endian tables. A full load selects codebook mode."
             assume(not half_mode and not gated and entry_bits == FP6_LUT.operand.bits)
 
-        command(
-            op.MX_LUT_DISABLE,
-            "Turn the codebook flag off. While it is on (after an MX_LOAD_LUT without gated), a store with "
-            "output format 0 and a plain SPAD_REQUANT write 4-bit codebook indices; this configuration has no "
-            "E4M3 finder, so issue this command between such a load and E4M3 output.",
-        )
+        @command.instruction(op)
+        def MX_LUT_DISABLE() -> None:
+            """Turn the codebook flag off. While it is on (after an MX_LOAD_LUT without gated), a store with
+            output format 0 and a plain SPAD_REQUANT write 4-bit codebook indices; this configuration has no
+            E4M3 finder, so issue this command between such a load and E4M3 output."""
+
         self.issue.on("MX_LOAD_LUT", enables="codebook_enabled")
         self.issue.on("MX_LUT_DISABLE", ClearFlag("codebook_enabled"))
 
