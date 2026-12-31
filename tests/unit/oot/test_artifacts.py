@@ -97,7 +97,7 @@ def test_rv64_harness_binds_the_captured_weights_and_refuses_changed_layouts(tmp
 
     from merlin.api import load_bundle
     from merlin.compiler.pipeline import lower, write
-    from merlin.oot.grading.run import _interface_inputs
+    from merlin.oot.grading.run import interface_inputs
     from merlin.oot.repository.manifest import PLACED, parse
     from merlin.oot.repository.scaffold import manifest_for
     from merlin.verification.numerical import load_program
@@ -109,7 +109,7 @@ def test_rv64_harness_binds_the_captured_weights_and_refuses_changed_layouts(tmp
     write([result], tmp_path)
     path = tmp_path / result.name / "interface.mlir"
     source = load_program(capture.path, result.name, io_only=True).arguments
-    actual = _interface_inputs(capture, result.name, path, path.read_text(), source, design, backend)
+    actual = interface_inputs(capture, result.name, path, path.read_text(), source, design, backend)
     receipt = path.with_name("lowering.json")
     lowering = json.loads(receipt.read_bytes())
     layout = lowering["normalized"]["weight_layouts"][0]
@@ -118,7 +118,7 @@ def test_rv64_harness_binds_the_captured_weights_and_refuses_changed_layouts(tmp
     layout["permutation"].reverse()
     write_pretty_json(receipt, lowering)
     with pytest.raises(ValueError, match="weight layouts"):
-        _interface_inputs(capture, result.name, path, path.read_text(), source, design, backend)
+        interface_inputs(capture, result.name, path, path.read_text(), source, design, backend)
 
 
 def test_changed_program_or_unrelated_measurement_cannot_be_published(tmp_path):

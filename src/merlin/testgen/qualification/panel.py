@@ -181,6 +181,19 @@ def _device_result(design, call, operands):
     return np.stack([matrix_product(design, name, *pair) for pair in pairs]), design.software["mappings"][name]["tile"][:2]
 
 
+def device_outputs(design, module, arguments):
+    """The outputs of a placed program with the arithmetic of the device, and whether that differs from what a body says."""
+    placed, rounded = {call.call: call for call in dispatches(module)}, []
+
+    def compute(op, _index, results, env):
+        call = placed.get(op)
+        if found := call and _device_result(design, call, [env[id(value)] for value in op.operands]):
+            rounded.append(call)
+            return [found[0].astype("<u2").view(results[0].dtype).reshape(results[0].shape)]
+
+    return reference.evaluate(module, arguments, substitute=compute), bool(rounded)
+
+
 def _device_arithmetic(design, result, data, dialects):
     """Compute every placed float computation as the device does it, and compare that with the operations of the program on the
     same operands. The numbers come from the spec, not from a simulator. A mapping without a limit in app.py has to be exact."""

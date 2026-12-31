@@ -1,7 +1,10 @@
 from dataclasses import replace
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
+import ml_dtypes
+import numpy as np
 import pytest
 from xdsl.dialects import arith, builtin, func, scf
 from xdsl.ir import Block
@@ -10,15 +13,17 @@ from tests.assertions import raises
 
 from merlin.common.digest import sha256_bytes
 from merlin.compiler.frontend import FrontendProgram, ir
-from merlin.compiler.interface.elementwise import witness
+from merlin.compiler.interface.elementwise import pointwise_witness, witness
 from merlin.compiler.interface.tiles import PINS, SOURCE, TILE, reference_recipe, tile_op, tile_program
 from merlin.compiler.pipeline import lower_prepared
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.contracts.dialects.machine import isa_digest
+from merlin.oot.grading import image_panel
 from merlin.oot.placement import PlacedProgram
 from merlin.oot.repository.dispatch_checks import verify_image_graph
 from merlin.runtime.device_image import link_image_calls, link_runtime_calls
+from merlin.verification import reference
 
 
 ATLAS = Path(__file__).resolve().parents[3] / "examples/designs/atlas/spec"
@@ -453,3 +458,41 @@ def test_assembly_check_rejects_what_the_runtime_linker_accepts(linked, mutation
     link_image_calls(path, design=design, bind=lambda *_: lambda *_: [b""], bind_host=lambda *_: lambda *_: [b""])
     with raises(ValueError, contains=message):
         verify_image_graph(source, SELECTION, path, design=design)
+
+
+def graded(design, source, arguments, goldens, out, *, wrong=()):
+    """The verdict on a placed program and the images that ran, on a device that computes what the spec says."""
+    ran = {}
+
+    def execute(text, _recipe, values, expected, folder):
+        ran[folder.name] = [value.tobytes() for value in values], [value.tobytes() for value in expected]
+        return {"passed": folder.name not in wrong, "summary": "other bytes", "cycles": 5}
+
+    data = SimpleNamespace(arguments=arguments, goldens=goldens)
+    return image_panel._run_placed(PlacedProgram(source, design), design, data, None, out, execute), ran
+
+
+def test_a_captured_program_is_graded_as_images_with_host_code_between_them(program, tmp_path):
+    design, source = program
+    values = np.linspace(-4, 4, 1024).reshape(32, 32).astype(ml_dtypes.bfloat16)
+    positive = np.maximum(values, 0)
+    for wrong in ((), ("image_1",)):
+        out = tmp_path / str(len(wrong))
+        out.mkdir()
+        row, ran = graded(design, source, [values], [positive + positive], out, wrong=wrong)
+        assert row["passed"] is not bool(wrong) and row["cycles"] == (None if wrong else 10)
+        assert ran["image_0"] == ([values.tobytes()], [positive.tobytes()])
+        assert ran["image_1"] == ([(positive + positive).tobytes()],) * 2
+
+
+def test_an_image_has_to_match_the_spec_and_only_the_program_may_differ_from_its_capture(tmp_path):
+    design = load_design(ATLAS)
+    source = pointwise_witness(design, "exp", "exp", (4, 32), [(4, 32)])
+    values = np.linspace(-2, 2, 128).reshape(4, 32).astype(ml_dtypes.bfloat16)
+    capture, = reference.evaluate(reference.parse(source), [values])
+    for name, golden in (("near", capture), ("far", (capture * 1.25).astype(capture.dtype))):
+        out = tmp_path / name
+        out.mkdir()
+        row, ran = graded(design, source, [values], [golden], out)
+        assert ran["image_0"][1] != [capture.tobytes()]
+        assert row["passed"] is (name == "near")

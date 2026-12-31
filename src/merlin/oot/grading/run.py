@@ -118,7 +118,7 @@ from merlin.runtime import rv64_stack
 from merlin.runtime.abi import Param, prototype, signature
 from merlin.runtime.artifact import link_input
 from merlin.runtime.host_phase import HostProfile
-from merlin.runtime.output_checks import float_literal
+from merlin.runtime.output_checks import float_check, float_limits, float_literal
 from merlin.runtime.toolchain import Tools
 from merlin.verification import reference
 from merlin.verification.numerical import is_float, load_program
@@ -128,7 +128,7 @@ LoadIO = Callable[[], tuple[list[np.ndarray], list[np.ndarray]]]
 ABI = ABIS[0]
 
 
-def _interface_inputs(capture, program, interface, text, inputs, design, manifest):
+def interface_inputs(capture, program, interface, text, inputs, design, manifest):
     """Reproduce normalization's weight binding for a placed interface saved for the compiler of ``manifest``."""
     receipt = Path(interface).with_name("lowering.json")
     if not receipt.is_file():
@@ -155,7 +155,7 @@ def _interface_inputs(capture, program, interface, text, inputs, design, manifes
 
 def run_interfaces(repo, bundle, program, variants, out, *, engine, design=None, sims=None, exact_float=False, timeout_s=300):
     """Compile and execute named interfaces on the same captured inputs and goldens."""
-    repo, out = Path(repo), Path(out)
+    repo, out = Path(repo), Path(out).resolve()
     if not variants or any(name in ("", ".", "..") or Path(name).name != name for name in variants):
         raise ValueError("interface variants must have local directory names")
     capture = bundle if isinstance(bundle, Bundle) else load_bundle(bundle)
@@ -165,13 +165,13 @@ def run_interfaces(repo, bundle, program, variants, out, *, engine, design=None,
     chain = resolve(repo)
     target = chain.manifest.target
     choice = select(target, engine=engine, tools=tools, sims=sims)
-    design = load_design(design_path(target, design))
+    selected = load_design(design_path(target, design))
     arms = {}
     out.mkdir(parents=True, exist_ok=False)
     for name, interface in variants.items():
         text = Path(interface).read_text()
-        inputs = _interface_inputs(capture, program, interface, text, tensors.arguments, design, chain.manifest)
-        case = Program(program, text, {}, bundle=capture, interface=True, exact_float=exact_float)
+        inputs = interface_inputs(capture, program, interface, text, tensors.arguments, selected, chain.manifest)
+        case = Program(program, text, {}, design=design, bundle=capture, interface=True, exact_float=exact_float)
         result = _one(repo, chain.manifest.compile, chain, case, 0, 0, out / name,
                       tools=tools, engine=choice.engine, target=target, timeout_s=timeout_s, jail=None,
                       env=tools.compile_env(), isa=None, inputs=inputs, goldens=tensors.goldens)
@@ -223,9 +223,7 @@ def program_inputs(program: Program, params: list[Param], target: str, env, seed
     if program.family == "dispatch_region":
         return inputs_for(params, seed, index, bound=2**64)
     if program.mapping is not None:
-        from merlin.contracts import load_design
         from merlin.contracts.dialects.virtual import sample_virtual_tile
-        from merlin.oot.grading.input import design_path
 
         design = load_design(design_path(target, program.design, env))
         operands = sample_virtual_tile(design, program.mapping, np.random.default_rng([seed, index]))
@@ -374,8 +372,6 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
     drops that allowance. A BF16 or FP8 output starts as the complement of its golden, which that check
     looks for, because the sentinel of the other types can be an ordinary number there.
     """
-    from merlin.runtime.output_checks import float_check, float_limits
-
     arrays, checks, held, zoned = [], [], [], []
 
     def guarded(kind, param, value, fill, const=""):
@@ -958,7 +954,6 @@ def _grading_artifact(directory, record, count, tools, repo):
 
 def _peak_cycles(text: str, design: Path) -> int | None:
     from merlin.compiler.frontend import ir
-    from merlin.contracts import load_design
 
     work = sum(math.prod(ir.matrix_shape(op)) for op in ir.parse(text).walk() if ir.integer_contraction(op))
     peak = load_design(design).peak_multiplications()
@@ -1020,7 +1015,6 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
         outcome.detail = f"link: {error}"
         return outcome, None
     from merlin.oot.grading import forbidden
-    from merlin.oot.grading.input import design_path
 
     design = design_path(target, program.design, env)
     if problem := forbidden.check_binary(elf, forbidden.load(target, design), timeout_s=timeout_s):

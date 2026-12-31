@@ -28,7 +28,7 @@ def _inputs(design, directory, row):
         def read(role):
             names = sorted((k for k in row["tensors"] if k.startswith(role + "_")),
                            key=lambda name: int(name.split("_")[1]))
-            return [words[name] for name in names]
+            return [words[name].view((form := row["tensors"][name])["dtype"]).reshape(form["shape"]) for name in names]
 
         return SimpleNamespace(arguments=read("arg"), goldens=read("out")), recipe
 
@@ -48,7 +48,7 @@ def run(spec, compiler, out, *, seed, runner, pin, checker):
     if not cases:
         raise ValueError(report["compiler_refusal"] or "no admitted interface to simulate")
 
-    def inputs(folder, row):
+    def inputs(_interface, folder, row):
         return _inputs(design, folder, row)
 
     verdict = image_panel.grade_cases(
