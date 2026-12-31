@@ -1,6 +1,6 @@
 """Whole-phase grading compares float outputs under merlin.verification's float policy, in the harness's C.
 
-The C from :func:`merlin.oot.grading.phase.float_check` is compiled for the host here (skipped without a C
+The C from :func:`merlin.runtime.output_checks.float_check` is compiled for the host here (skipped without a C
 compiler) and must agree with :func:`merlin.verification.numerical.compare` on every case.
 """
 
@@ -10,8 +10,9 @@ import subprocess
 import numpy as np
 import pytest
 
-from merlin.oot.grading.phase import float_check
-from merlin.verification.numerical import FloatPolicy, compare
+from merlin.runtime.output_checks import float_check
+from merlin.verification.numerical import REWRITTEN, FloatPolicy, compare
+from merlin.verification.reference import storage_dtype
 
 CC = shutil.which("cc") or shutil.which("gcc")
 pytestmark = pytest.mark.skipif(CC is None, reason="no host C compiler")
@@ -41,19 +42,21 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, storage_dtype("bf16"), storage_dtype("f8E4M3FN")])
 @pytest.mark.parametrize("case", CASES)
 def test_the_harness_agrees_with_the_verification_policy(case, dtype, tmp_path):
     expected = np.random.default_rng(3).normal(size=(4, 8)).astype(dtype)
     actual = CASES[case](expected)
-    assert _harness_says(actual, expected, tmp_path) == compare(actual, expected, FloatPolicy())["ok"]
+    policy = FloatPolicy() if expected.dtype.itemsize > 2 else REWRITTEN
+    assert _harness_says(actual, expected, tmp_path, policy) == compare(actual, expected, policy)["ok"]
 
 
-def test_non_finite_values_must_match_in_place(tmp_path):
-    expected = np.array([1.0, np.nan, np.inf, -2.0], np.float32)
+@pytest.mark.parametrize("dtype", [np.float32, storage_dtype("bf16")])
+def test_non_finite_values_must_match_in_place(dtype, tmp_path):
+    expected = np.array([1.0, np.nan, np.inf, -2.0], dtype)
     assert _harness_says(expected.copy(), expected, tmp_path)
-    assert not _harness_says(np.array([1.0, 0.0, np.inf, -2.0], np.float32), expected, tmp_path)
-    assert not _harness_says(np.array([1.0, np.nan, -np.inf, -2.0], np.float32), expected, tmp_path)
+    assert not _harness_says(np.array([1.0, 0.0, np.inf, -2.0], dtype), expected, tmp_path)
+    assert not _harness_says(np.array([1.0, np.nan, -np.inf, -2.0], dtype), expected, tmp_path)
 
 
 def test_two_ulp_on_a_small_output_passes_as_the_reference_backend_needs(tmp_path):

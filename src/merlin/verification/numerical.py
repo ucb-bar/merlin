@@ -49,6 +49,16 @@ class FloatPolicy:
     max_rel_l2: float = 1e-3
 
 
+#: For the floating outputs of a program that rounds as a device does, against those of PyTorch. A device rounds sums before a
+#: bias is added, and PyTorch rounds them once, after it. Two programs of Merlin have to return equal bits.
+REWRITTEN = FloatPolicy(min_cosine=0.998, max_rel_l2=2.0**-4)
+
+
+def is_float(dtype):
+    """Whether a type holds floating numbers. NumPy does not count BF16 and FP8 among them."""
+    return "float" in np.dtype(dtype).name
+
+
 def read_safetensors(path: Path) -> dict[str, np.ndarray]:
     """Every tensor of a safetensors file, memory-mapped read-only."""
     with path.open("rb") as stream:
@@ -137,18 +147,19 @@ def load_program(bundle_dir: str | Path, program: str, *, io_only: bool = False)
 
 
 def compare(actual: np.ndarray, expected: np.ndarray, policy: FloatPolicy) -> dict[str, Any]:
-    """Agreement of one output: exact for integer/boolean values, metrics and policy for floats."""
+    """Agreement of one output: exact for integer/boolean values, metrics and policy for floats of any width."""
     actual, expected = np.asarray(actual), np.asarray(expected)
     if (actual.dtype, expected.dtype) == (np.int8, np.uint8):  # signless i8 words of a uint8 result
         actual = actual.view(np.uint8)
     row: dict[str, Any] = {"dtype": str(expected.dtype), "shape": list(expected.shape)}
     if actual.shape != expected.shape or actual.dtype != expected.dtype:
         return {**row, "ok": False, "error": f"got {actual.dtype}{list(actual.shape)}"}
-    exact = bool(np.array_equal(actual, expected, equal_nan=np.issubdtype(expected.dtype, np.floating)))
-    row["exact"] = exact
-    if not np.issubdtype(expected.dtype, np.floating):
-        return {**row, "ok": exact, "mismatches": int(np.count_nonzero(actual != expected))}
-    a, e = actual.astype(np.float64).ravel(), expected.astype(np.float64).ravel()
+    if not is_float(expected.dtype):
+        row["exact"] = bool(np.array_equal(actual, expected))
+        return {**row, "ok": row["exact"], "mismatches": int(np.count_nonzero(actual != expected))}
+    actual, expected = actual.astype(np.float64), expected.astype(np.float64)
+    row["exact"] = exact = bool(np.array_equal(actual, expected, equal_nan=True))
+    a, e = actual.ravel(), expected.ravel()
     finite = np.isfinite(a) & np.isfinite(e)
     same_nonfinite = bool(np.array_equal(a[~finite], e[~finite], equal_nan=True))
     a, e = a[finite], e[finite]
@@ -162,6 +173,13 @@ def compare(actual: np.ndarray, expected: np.ndarray, policy: FloatPolicy) -> di
                if actual.ndim and actual.shape[-1] > 1 else None)
     row["ok"] = exact or (same_nonfinite and cosine >= policy.min_cosine and rel_l2 <= policy.max_rel_l2)
     return row
+
+
+def same_outputs(goldens, outputs) -> dict[str, Any]:
+    """Whether a program that rounds as a device does returns what PyTorch did: equal integers, and floats within ``REWRITTEN``."""
+    rows = [compare(a, b, REWRITTEN) for a, b in zip(outputs, goldens, strict=True)]
+    return {"ok": all(row["ok"] for row in rows), "outputs_bit_exact": [row.get("exact", False) for row in rows],
+            "outputs_rel_l2": [row.get("rel_l2") for row in rows]}
 
 
 def conversion_index(op) -> int | None:
@@ -194,8 +212,7 @@ def rewrite_equivalence(received_text: str, prepared_text: str,
     Returns the report and the prepared program's outputs."""
     received_out, received_values = _observed_values(reference.parse(received_text), arguments)
     prepared_out, prepared_values = _observed_values(reference.parse(prepared_text), arguments)
-    output_ok = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(b).dtype, np.floating)))
-                 for a, b in zip(received_out, prepared_out, strict=True)]
+    output_ok = [bool(np.array_equal(a, b, equal_nan=True)) for a, b in zip(received_out, prepared_out, strict=True)]
     keys_match = sorted(received_values) == sorted(prepared_values)
     differing = [list(k) for k in sorted(received_values)
                  if k in prepared_values and not np.array_equal(received_values[k], prepared_values[k])]

@@ -307,8 +307,7 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
     before = before or _run(prepared.prepared_text, arguments, **options)
     after = _run(text, normalized.bind(arguments), tile_runs=(tile_runs := Counter()), share_runs=share_runs, **options)
     if evaluate_bound is None:
-        outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
-                   for a, b in zip(before[0], after[0], strict=True)]
+        outputs = [bool(np.array_equal(a, b, equal_nan=True)) for a, b in zip(before[0], after[0], strict=True)]
         against_golden = None
     else:
         outputs = [exact_words(a, b) for a, b in zip(before[0], after[0], strict=True)]

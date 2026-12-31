@@ -92,6 +92,7 @@ def test_a_block_scaled_tile_program_is_drawn_inside_its_reference_domain():
     (expected,) = reference.evaluate(reference.parse(program.text), inputs)
     # Uniform bytes hold nonfinite codes and overflowing sums: the reference then returns infinities and NaNs.
     assert np.isfinite(expected.astype(np.float32)).all()
+    assert program.exact_float
 
 
 @pytest.mark.parametrize(

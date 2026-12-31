@@ -30,9 +30,9 @@ from merlin.oot.grading import run as execution
 from merlin.oot.grading.probe import Program, _jail
 from merlin.oot.repository.composition import resolve
 from merlin.runtime import rv64_stack
-from merlin.runtime.output_checks import FLOAT_CTYPES, float_check, word_check as _word_check, word_prepare as _word_prepare
+from merlin.runtime.output_checks import float_check, float_limits, word_check as _word_check, word_prepare as _word_prepare
 from merlin.verification import reference
-from merlin.verification.numerical import FloatPolicy, load_program
+from merlin.verification.numerical import REWRITTEN, FloatPolicy, load_program
 
 PREPARE = "  merlin_prepare();\n"
 
@@ -47,7 +47,8 @@ GUARDS = f"""static void merlin_guard(unsigned char *guard, size_t size) {{
 def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), *, exact_float=False, warmup=False,
             word_poison=False):
     """Embed the captured bytes in the ELF. Compare integer and boolean outputs byte for byte, and
-    ``f32``/``f64`` outputs under ``policy`` (:func:`float_check`), as ``merlin.verification`` does.
+    ``f32``/``f64`` outputs under ``policy`` (:func:`float_check`), as ``merlin.verification`` does. BF16 and FP8
+    outputs have the wider ``REWRITTEN``, because a device rounds them in other places.
 
     ``capture.bin`` holds the inputs and the expected outputs once; the ELF reads them with
     ``.incbin``. The outputs themselves are zero-initialized arrays (no bytes in the ELF) that
@@ -104,8 +105,8 @@ def harness(dest, params, inputs, goldens, policy: FloatPolicy = FloatPolicy(), 
                         f"{name}[i] = (unsigned char)~{name}_expected[i];\n"
                     )
                 prepare_lines.append(f"  merlin_guard({before}, {zone});\n  merlin_guard({after}, {zone});\n")
-                if value.dtype in FLOAT_CTYPES and not exact_float:
-                    checks.append(float_check(name, value, policy))
+                if not exact_float and (limits := float_limits(value.dtype, policy)):
+                    checks.append(float_check(name, value, limits))
                 elif word_poison:
                     checks.append(_word_check(name, output, value.size, value.itemsize))
                     has_word_check = True
@@ -185,7 +186,8 @@ def tidy(dest: Path, passed: bool, *, keep: bool = False) -> bool:
 
 def _oracle(exact_float: bool) -> str:
     rule = "every type byte for byte" if exact_float else (
-        f"integers byte for byte, floats under merlin.verification's float policy {FloatPolicy()}")
+        f"integers byte for byte, floats under merlin.verification's float policy {FloatPolicy()}, "
+        f"BF16 and FP8 under {REWRITTEN}")
     return f"stored outputs per captured phase: {rule}"
 
 
@@ -695,4 +697,4 @@ def _settle(lane, phases, policy, keep: bool, *, placement_evidence=False, runti
     return finish
 
 
-__all__ = ["FLOAT_CTYPES", "CompileOnly", "PREPARE", "float_check", "grade", "harness", "qualify_phase", "tidy"]
+__all__ = ["CompileOnly", "PREPARE", "float_check", "grade", "harness", "qualify_phase", "tidy"]

@@ -332,7 +332,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             rows = row["max_rows"] if set(row["instruction"]) == {"id"} else rng.randint(1, min(max_dim, row["max_rows"]))
             shape = {"rows": rows, "columns": row["columns"]}
             programs.append(Program(f"{kind}_{name}_{operation}_{i}", witness(selected, name, operation, rows),
-                                    shape, kind, design=design, interface=True))
+                                    shape, kind, design=design, interface=True, exact_float=True))
             continue
         if kind == "dispatch_tile":
             from merlin.compiler.interface.tiles import tile_program
@@ -344,7 +344,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             shape = dict(zip(("m", "n", "k"), row["tile"], strict=True), seeded=int(seeded))
             programs.append(Program(f"{kind}_{mapping}_{i}",
                                     tile_program(selected, mapping, seeded=seeded, outlined=outlined),
-                                    shape, kind, design=design, interface=outlined, mapping=mapping))
+                                    shape, kind, design=design, interface=outlined, mapping=mapping, exact_float=True))
             continue
         if kind == "dispatch_region":
             cycle, case = divmod(i // len(kinds), len(regions))
