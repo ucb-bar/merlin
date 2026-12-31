@@ -66,7 +66,7 @@ class MxGemminiISA(InstructionCatalog):
         self.transfers(op, cfg.dim)
         self.products(op, cfg)
         self.command(op.FLUSH, "Flush translation state.")
-        self.matrix_loop(op)
+        self.matrix_loop(op, cfg)
         self.convolution_loop(op)
         self.command(op.CLKGATE_EN, "Select clock gating.", availability="disabled", requirement=Requires.clock_gate)
         self.scratchpad_commands(op)
@@ -181,7 +181,7 @@ class MxGemminiISA(InstructionCatalog):
 
         self.product_modes(modes)
 
-    def matrix_loop(self, op: MxGemminiEncoding) -> None:
+    def matrix_loop(self, op: MxGemminiEncoding, cfg: MxGemminiConfig) -> None:
         # Addresses and strides persist across launches. On reuse, the slot
         # loses its scale and codebook bindings and its mixed-K selectors.
         mixed = ("alt", "direct_fp6")
@@ -193,13 +193,75 @@ class MxGemminiISA(InstructionCatalog):
                 (op.LOOP_WS_CONFIG_KMIX, mixed), (op.LOOP_WS_CONFIG_KMIX_A, mixed),
                 op.LOOP_WS_CONFIG_KMASK,
             ),
+        )
+        self.matrix_launch(op, cfg)
+        for port, command in dict(
             bounds=op.LOOP_WS_CONFIG_BOUNDS,
             operands=op.LOOP_WS_CONFIG_ADDRS_AB,
             result=op.LOOP_WS_CONFIG_ADDRS_DC,
             operand_strides=op.LOOP_WS_CONFIG_STRIDES_AB,
             result_stride=op.LOOP_WS_CONFIG_STRIDES_DC,
-        )
+        ).items():
+            self.matrix.setting(command, command.description, port=port)
         self.panels = self.matrix.settings(*self.matrix.ports)
+
+    def matrix_launch(self, op: MxGemminiEncoding, cfg: MxGemminiConfig) -> None:
+        """The loop issues its own loads, products and stores (LoopMatmul.scala, LdA, LdB, Ex and StC)."""
+        dim, mode, out = cfg.dim, last.execute, last.store
+        bounds, inputs, output = last.loop_ws_config_bounds, last.loop_ws_config_addrs_ab, last.loop_ws_config_addrs_dc
+        pitch, spread = last.loop_ws_config_strides_ab, last.loop_ws_config_strides_dc.c_stride * 2
+        scales, steps = last.loop_ws_config_scales, last.loop_ws_config_scale_strides
+        local, books = last.loop_ws_config_spad_ab, last.loop_ws_config_luts
+        fp8 = dict(zip(MODE, (FP8_SINGLE.config_code, FP8_SINGLE.config_code, 0, 0, 0)))
+
+        @self.matrix.instruction(op)
+        def LOOP_WS(
+            accumulate: Value, full_c: Value, b_half: Value, a_half: Value, transpose_a: Value, transpose_b: Value,
+            resadd: Value, skip_stages: Value, spad_only: Value,
+        ) -> None:
+            """Launch the configured weight-stationary loop.
+
+            Described for whole FP8 tiles, an even number of them on each axis, with loaded block scales and no bias.
+            The sums stay in the half of the accumulator that the controller selects, or leave as BF16 rows. Rows of the
+            scratchpad and the accumulator are listed as inputs, because the loop also writes them.
+            """
+            assume(matches(mode, **fp8, out_format=FULL_PRECISION, transpose_a=0, transpose_b=0, c_stride=1))
+            assume(not full_c and not a_half and not b_half and not transpose_a and not transpose_b)
+            assume(not resadd and not skip_stages and not spad_only)
+            assume(output.d == 0 and books.a == 0 and books.b == 0)
+            assume(matches(bounds, pad_i=0, pad_j=0, pad_k=0))
+            for count in (bounds.i, bounds.j, bounds.k):
+                assume(count.low(1) == 0)
+            for value in (bounds.i, bounds.j, bounds.k, inputs.a, inputs.b, scales.a, scales.b):
+                assume(not value == 0)
+            for stream, step in enumerate((pitch.a_stride, pitch.b_stride)):
+                port = last.load[stream]
+                assume(port.byte_stride == step and port.block_stride == dim and port.scale == nums.IDENTITY_SCALE)
+
+            i, j, k = (count * dim for count in (bounds.i, bounds.j, bounds.k))
+            blocks, rows = k // SCALE_BLOCK, bounds.i * bounds.j // 4 * dim
+            assume(blocks * i <= cfg.scale_elements_per_half and blocks * j <= cfg.scale_elements_per_half)
+            assume(rows <= cfg.accumulator.rows // 2)
+            start = local.b + bounds.j * k * -1
+            assume(local.a + bounds.i * k <= start)
+            sums = Tile("accumulator", 0, rows, 4 * dim, accumulate=accumulate)
+
+            product = Result(
+                None,
+                Tile("host", inputs.a, i, k, pitch.a_stride, format="operand"),
+                Tile("host", inputs.b, k, j, pitch.b_stride, format="operand"),
+                Tile("host", scales.a, blocks, i, steps.a_stride, format="scale_byte"),
+                Tile("host", scales.b, blocks, j, steps.b_stride, format="scale_byte"),
+                Tile("scratchpad", local.a, bounds.i * k, dim),
+                Tile("scratchpad", start, bounds.j * k, dim),
+                sums,
+                identity="block_scaled_product",
+            )
+            if output.c == 0:
+                sums[:] = product
+                return
+            assume(out.byte_stride == spread and out.pool_size == 0)
+            Tile("host", output.c, i, j, spread, format="bf16")[:] = product
 
     def convolution_loop(self, op: MxGemminiEncoding) -> None:
         self.convolution = self.sequencer(
@@ -290,10 +352,10 @@ class MxGemminiISA(InstructionCatalog):
         tables = any_of(luts.a != 0, luts.b != 0)
         loop.require(implies(tables, managed) if cfg.codebook_tables else negate(tables))
 
-        loop.setting(op.LOOP_WS_CONFIG_KMIX, "Alternate B address, stride and FP6 mode.")
+        loop(op.LOOP_WS_CONFIG_KMIX, "Alternate B address, stride and FP6 mode.")
         mask = loop.setting(op.LOOP_WS_CONFIG_KMASK, f"One low-precision bit per {SCALE_BLOCK} K elements.")
         self.command(op.MX_SCALE_FMT, "Select scale codecs.", availability="disabled", requirement=Requires.scale_format)
-        loop.setting(op.LOOP_WS_CONFIG_KMIX_A, "Alternate A shares the A stride.")
+        loop(op.LOOP_WS_CONFIG_KMIX_A, "Alternate A shares the A stride.")
 
         launch = Fields(op.LOOP_WS)
         bounds = self.registers("LOOP_WS").bounds
@@ -499,5 +561,6 @@ UNRESOLVED = (
     "MVOUT from the accumulator is not described: the rounding, the output formats and how it unpacks the two result "
     "rows that an accumulator row holds after an FP8 product.",
     "STORE_SPAD does not say how the BF16 lanes of one accumulator row spread over scratchpad rows.",
-    "Loop slots describe configuration lifetimes. Internal command effects and optional-feature legality are not bound to public executable equations.",
+    "LOOP_WS is described for FP8 products into BF16 with an even number of whole tiles on each axis. The effects of the other "
+    "matrix loops and of the convolution loop are not.",
 )

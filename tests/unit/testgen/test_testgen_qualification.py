@@ -100,7 +100,7 @@ def test_operation_formats_come_from_the_contract_not_physical_storage():
     table = catalog(design)
     assert table["mappings"]["projection"]["geometry"] == (16, 32, 16)
     assert len({op["semantics_sha256"] for op in table["mappings"].values()}) == len(table["mappings"])
-    assert table["forms"]["LOOP_WS.loop_ws"]["persistent_reads"] is None
+    assert table["forms"]["LOOP_CONV_WS.loop_conv_ws"]["persistent_reads"] is None
     assert table["forms"]["MVIN.mvin"]["persistent_reads"]
     assert table["forms"]["COMPUTE_PRELOADED.compute_preloaded"]["effects"] == ["block_scaled_product"]
     changed = replace(design, **{k: {**getattr(design, k), "target": "test_unit"}

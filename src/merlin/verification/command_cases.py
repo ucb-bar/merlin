@@ -509,13 +509,14 @@ class Generator:
             return self.block_program(key, case, extra)
         into = case["writes"][0]
         parallel = len(case["writes"]) > 1
+        transfers = case["reads"] if parallel else [*case["reads"], into]
+        hosts = [t for t in transfers if isinstance(t, dict) and t["memory"] == "host"]
+        host = hosts[0] if hosts else None
+        if len(hosts) > (not parallel):
+            raise Abstained("simultaneous host transfers need a shared input binding")
         draft, local, shape, windows = Draft(self.isa, key, case), [], None, {}
         if self.witness and case["op"] == "matmul":
             draft.product_axes()
-        transfers = case["reads"] if parallel else [*case["reads"], into]
-        host = next((t for t in transfers if isinstance(t, dict) and t["memory"] == "host"), None)
-        if parallel and host:
-            raise Abstained("simultaneous host transfers need a shared input binding")
         for tile in case["reads"]:
             if not isinstance(tile, dict):
                 draft.assign(tile, self.random.randint(0, 1) if isinstance(tile, list) and tile[0] == "==" else self.random.randint(1, 100))
