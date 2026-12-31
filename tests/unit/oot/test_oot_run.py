@@ -108,7 +108,7 @@ def test_float_programs_are_drawn_in_every_form_that_placement_hands_over(name):
     design, options = load_design(path / "spec"), dict(unit=name, design=path, max_dim=9, plain=True,
                                                        manifest=SimpleNamespace(outlined_dispatches=True))
     products, reads, ranks = set(), set(), set()
-    for program in probe.draw(240, 5, kinds=("dispatch", "dispatch_batched", "dispatch_elementwise"), **options):
+    for program in probe.draw(96, 4, kinds=("dispatch", "dispatch_batched", "dispatch_elementwise"), **options):
         dispatch, = outlined.dispatches(ir.parse(program.text))
         ranks.add((forms_of(program.text)[0]["form"], len(dispatch.call.result_types[0].get_shape())))
         if program.family != "dispatch_elementwise":

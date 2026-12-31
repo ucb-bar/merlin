@@ -50,7 +50,6 @@ class ScalarPort:
     effect: Record
     operation: Record
     buffer: RowBuffer
-    format: str
     arithmetic: ScalarArithmetic
     instructions: list[Record] = field(repr=False)
 
@@ -150,7 +149,6 @@ class ScalarPort:
             effects,
             action("pointwise", when=guards, op=selector, immediate=immediate),
             buffer,
-            format,
             arithmetic,
             instructions,
         )

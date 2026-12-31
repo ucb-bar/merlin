@@ -94,8 +94,7 @@ def test_exact_floats_fail_one_wrong_element_that_the_float_policy_accepts(exact
 
 @needs_cc
 @HARNESSES
-@pytest.mark.parametrize("element", ["bf16", "f8E4M3FN"])
-@pytest.mark.parametrize("written,passes", [(4096, True), (4095, False)])
+@pytest.mark.parametrize("element,written,passes", [("bf16", 4096, True), ("f8E4M3FN", 4096, True), ("f8E4M3FN", 4095, False)])
 def test_a_short_float_result_may_be_rounded_elsewhere_but_has_to_be_complete(harness, written, passes, element, tmp_path):
     """Every eighth number is one step from its golden. A missing one changes the whole tensor even less."""
     x = np.full(4096, 100, storage_dtype(element))

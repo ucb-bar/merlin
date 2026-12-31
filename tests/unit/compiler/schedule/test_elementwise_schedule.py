@@ -770,7 +770,7 @@ def test_elementwise_declared_shapes_and_operations_drive_probes(spec, monkeypat
                       unit=spec.name, manifest=manifest, design=MX)
     operators = [PlacedProgram(arm.text, spec).contracts()[0]["elementwise"]["operation"] for arm in arms]
     assert sorted(operators) == ["add", "multiply"]
-    assert all(arm.shape["columns"] == 8 and 1 <= arm.shape["rows"] <= 5 for arm in arms)
+    assert all(arm.exact_float and arm.shape["columns"] == 8 and 1 <= arm.shape["rows"] <= 5 for arm in arms)
 
 
 def _unplaced_chain(spec):

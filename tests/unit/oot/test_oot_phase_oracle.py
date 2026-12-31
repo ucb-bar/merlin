@@ -42,21 +42,27 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("dtype", [np.float32, np.float64, storage_dtype("bf16"), storage_dtype("f8E4M3FN")])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("case", CASES)
 def test_the_harness_agrees_with_the_verification_policy(case, dtype, tmp_path):
     expected = np.random.default_rng(3).normal(size=(4, 8)).astype(dtype)
     actual = CASES[case](expected)
-    policy = FloatPolicy() if expected.dtype.itemsize > 2 else REWRITTEN
-    assert _harness_says(actual, expected, tmp_path, policy) == compare(actual, expected, policy)["ok"]
+    assert _harness_says(actual, expected, tmp_path) == compare(actual, expected, FloatPolicy())["ok"]
 
 
-@pytest.mark.parametrize("dtype", [np.float32, storage_dtype("bf16")])
-def test_non_finite_values_must_match_in_place(dtype, tmp_path):
-    expected = np.array([1.0, np.nan, np.inf, -2.0], dtype)
+@pytest.mark.parametrize("element", ["bf16", "f8E4M3FN"])
+def test_a_short_float_is_compared_by_its_number(element, tmp_path):
+    """The sign of a number near zero changes its word a lot and the tensor hardly at all."""
+    expected = np.array([2.0**-6, 1, 2, 3], storage_dtype(element))
+    for factors, ok in (([-1, 1, 1, 1], True), ([1, 1, 1, -1], False)):
+        assert _harness_says(expected * np.array(factors, expected.dtype), expected, tmp_path, REWRITTEN) is ok
+
+
+def test_non_finite_values_must_match_in_place(tmp_path):
+    expected = np.array([1.0, np.nan, np.inf, -2.0], np.float32)
     assert _harness_says(expected.copy(), expected, tmp_path)
-    assert not _harness_says(np.array([1.0, 0.0, np.inf, -2.0], dtype), expected, tmp_path)
-    assert not _harness_says(np.array([1.0, np.nan, -np.inf, -2.0], dtype), expected, tmp_path)
+    assert not _harness_says(np.array([1.0, 0.0, np.inf, -2.0], np.float32), expected, tmp_path)
+    assert not _harness_says(np.array([1.0, np.nan, -np.inf, -2.0], np.float32), expected, tmp_path)
 
 
 def test_two_ulp_on_a_small_output_passes_as_the_reference_backend_needs(tmp_path):

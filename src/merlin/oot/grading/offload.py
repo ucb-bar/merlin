@@ -50,6 +50,7 @@ from merlin.oot.grading.run import (
 )
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
+from merlin.runtime.output_checks import c_number, float_limits
 from merlin.verification import reference
 
 MARKER = "merlin-oot-offload"
@@ -106,8 +107,6 @@ COUNT = """  {{
 
 def harness(name: str, params: list[Param], inputs: list, expected: list, masks=None) -> str:
     """The C source that runs ``forward`` with accelerator commands skipped and counts the outputs still right."""
-    from merlin.runtime.output_checks import c_number, float_limits
-
     arrays = [_array(p.ctype, p.name, x) for p, x in zip([p for p in params if not p.output], inputs, strict=True)]
     counts = []
     if masks is None:
@@ -415,8 +414,6 @@ def without_product(program) -> bool:
 
 def witnesses(program, target, env, seed, index, *, attempts=16):
     """Keep the original trial and require different observable answers for the same executable."""
-    from merlin.runtime.output_checks import float_limits
-
     module = reference.parse(program.text)
     params = signature(program.text)
     seen = set()

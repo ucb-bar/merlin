@@ -4,29 +4,33 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from ..isa import rocc
+from ..isa.operands import satisfy
 from ..isa.projections import cases
 from ..isa.rv32 import InstructionCatalog
 from ..programming import RowPrograms
 from ..views import Record
 
 
-def _selection(when: Iterable) -> dict[str, int]:
-    """The value that a case needs in each field of its command. Refuse a condition that no single value expresses."""
-    fields: dict[str, int] = {}
-    others = []
-    for test, holds in when:
-        match test:
-            case ["this", name] if not holds:
-                fields[name] = 0
-            case ["==", ["this", name], int(value)] if holds:
-                fields[name] = value
-            case ["==", ["this", name], int(value)]:
-                others.append((name, value))
-            case _:
-                raise ValueError(f"a field value cannot select a lane operation under {test}")
-    if any(fields.get(name, value) == value for name, value in others):
-        raise ValueError("a lane operation needs one value in every field that its case tests")
-    return fields
+def _selection(case: Record) -> dict[str, int]:
+    """The value that a case needs in each field of its command."""
+    values: dict[tuple[str, ...], dict[str, int]] = {}
+    if not satisfy(case, values) or values.keys() - {()}:
+        raise ValueError(f"field values cannot select a lane operation under {case['when']}")
+    return values.get((), {})
+
+
+def _index(found: Iterable[tuple[str, Record]]) -> tuple[dict[str, str], dict[str, str]]:
+    """The command of each lane operation and of each numerical rule. Never pick a winner on conflict."""
+    operations: dict[str, str] = {}
+    rules: dict[str, str] = {}
+    for command, case in found:
+        op, rule = case.get("identity") or case["op"], (case.get("numerical") or {}).get("rule")
+        if not op or op in operations or rule in rules:
+            raise ValueError(f"missing or ambiguous lane operation {op} or rule {rule}")
+        operations[op] = command
+        if rule:
+            rules[rule] = command
+    return operations, rules
 
 
 @dataclass(frozen=True)
@@ -37,46 +41,25 @@ class LaneOps:
     bindings: dict[str, Record] = field(default_factory=dict)
 
     @classmethod
-    def ports(cls, isa: rocc.InstructionCatalog, command: str, *, rows: str) -> "LaneOps":
-        """The operations that one command computes for different values of its fields. ``rows`` names the field that counts
-        rows. A binding has the value of every field that its case tests."""
+    def ports(cls, isa: rocc.InstructionCatalog, command: str) -> "LaneOps":
+        """The operations that one command computes for different values of its fields. A binding has the value of every
+        field that its case tests, and the field that counts rows."""
         instructions = isa.build()
         form, = next(row for row in instructions if row["id"] == command)["payloads"]
-        operations: dict[str, str] = {}
-        rules: dict[str, str] = {}
-        bindings: dict[str, Record] = {}
-        for case in cases(instructions, command):
-            rule = (case.get("numerical") or {}).get("rule")
-            if rule is None:
-                continue
-            op = case.get("identity") or case["op"]
-            if op in operations or rule in rules:
-                raise ValueError(f"ambiguous lane operation {op} or rule {rule}")
-            operations[op] = rules[rule] = command
-            bindings[rule] = {"id": command, "payload": form["name"], "fields": _selection(case["when"]), "rows": rows}
-        return cls(isa, operations, rules, bindings)
+        found = [case for case in cases(instructions, command) if "rule" in (case.get("numerical") or {})]
+        bindings = {case["numerical"]["rule"]: {
+            "id": command, "payload": form["name"], "fields": _selection(case), "rows": case["writes"][0]["rows"][1],
+        } for case in found}
+        return cls(isa, *_index((command, case) for case in found), bindings)
 
     @classmethod
     def select(cls, isa: InstructionCatalog, commands: Iterable[str]) -> "LaneOps":
-        """Require one unconditional meaning per selected opcode. Never pick a winner on conflict."""
+        """Require one unconditional meaning per selected opcode."""
         forms = {form["id"]: form for form in isa.build()}
-        operations: dict[str, str] = {}
-        rules: dict[str, str] = {}
-        for command in commands:
-            cases = forms[command]["cases"]
-            if len(cases) != 1 or cases[0]["when"]:
-                raise ValueError(f"{command} needs a single unconditional lane equation")
-            case = cases[0]
-            op = case.get("identity") or case["op"]
-            rule = (case.get("numerical") or {}).get("rule")
-            if not op or op in operations:
-                raise ValueError(f"missing or ambiguous lane operation {op}")
-            operations[op] = command
-            if rule:
-                if rule in rules:
-                    raise ValueError(f"ambiguous lane rule {rule}")
-                rules[rule] = command
-        return cls(isa, operations, rules)
+        found = [(command, forms[command]["cases"]) for command in commands]
+        if unclear := [command for command, rows in found if len(rows) != 1 or rows[0]["when"]]:
+            raise ValueError(f"{', '.join(unclear)} needs a single unconditional lane equation")
+        return cls(isa, *_index((command, case) for command, (case,) in found))
 
     def mappings(self, *rules: str, width: int, rows: int, **anchors: str) -> dict[str, Record]:
         """Expose direct operations by rule name and explicit instruction anchors for composites."""

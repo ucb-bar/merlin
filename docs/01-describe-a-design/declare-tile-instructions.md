@@ -14,9 +14,9 @@ Bind the table with `self.tile_equations`. The binding checks the register
 order, the encoded operands used by retained settings and the numerical
 rule for each operation. A bitwise copy needs no rounding rule.
 
-A command with a selector can use the same equations. The right operand
-in [MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa.py) is a scalar
-field. In [Atlas](../../examples/designs/atlas/spec/isa.py) it is another
+A command with a selector can use the same equations. The right operand of
+these two in [MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa.py) is a
+scalar field. In [Atlas](../../examples/designs/atlas/spec/isa.py) it is another
 register pair.
 
 ```python

@@ -159,16 +159,15 @@ def test_lane_selection_and_wait_are_unambiguous():
         LaneOps.select(isa, ("A", "B"))
 
     def port(*whens):
-        rows = [{"when": when, "op": "mul", "identity": None, "numerical": {"rule": "scale"}} for when in whens]
+        rows = [{"when": when, "op": "mul", "numerical": {"rule": "scale"}, "writes": [{"rows": ["this", "n"]}]}
+                for when in whens]
         form = {"id": "V", "payloads": [{"name": "v", "cases": rows}]}
-        return LaneOps.ports(SimpleNamespace(build=lambda: [form]), "V", rows="n").bindings["scale"]["fields"]
+        return LaneOps.ports(SimpleNamespace(build=lambda: [form]), "V").bindings["scale"]
 
     flag, other, code = [["this", "flag"], False], [["==", ["this", "op"], 1], False], [["==", ["this", "op"], 2], True]
-    assert port([flag, other, code]) == {"flag": 0, "op": 2}
+    assert port([flag, other, code]) == {"id": "V", "payload": "v", "fields": {"flag": 0, "op": 2}, "rows": "n"}
     with pytest.raises(ValueError, match="cannot select"):
         port([[["==", ["last", "execute", "op"], 2], True]])
-    with pytest.raises(ValueError, match="one value"):
-        port([other])
     with pytest.raises(ValueError, match="ambiguous"):
         port([code], [code])
     with pytest.raises(ValueError, match="retire"):

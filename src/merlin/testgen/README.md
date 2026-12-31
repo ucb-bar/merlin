@@ -62,13 +62,13 @@ The rules that find and prove regions live in [the compiler](../compiler/discove
 
 ## Which mappings did the modules reach?
 
-The matmul mappings of the design give the sizes and formats of the modules, and each of them gets its own run of `matmul_edges`, unless `--mapping` selects one. Under `operations`, `report.json` has a status and a reason for every matmul, elementwise and move mapping:
+The matmul mappings of the design give the sizes and formats of the modules, and each of them gets its own run of `matmul_edges`, unless `--mapping` selects one. Under `operations`, `report.json` has a status and a reason for every matmul, elementwise, move and region mapping:
 
 | Status | Meaning |
 |---|---|
 | `placed` | A checked program uses it. |
 | `offered` | It fits a checked program, but placement chose another mapping. |
-| `untested` | No checked program has its operation in a form that placement finds, the compiler repository does not accept that form, or every program that uses it failed its check. For a matmul mapping, the reason comes from its own run. That run refuses the other mappings itself, so the reason can also name `backend_capability`. |
+| `untested` | No checked program has its operation in a form that placement finds, the compiler repository does not accept that form, or every program that uses it failed its check. For a matmul mapping, the reason comes from its own run. That run refuses the other mappings itself, so the reason can also name `backend_capability`. Without `--compiler`, no region is formed. |
 | `excluded` | The suite cannot build a product for it, or the compiler policy forbids it. |
 
 A device may round a float operation more than PyTorch does. So [panel.py](qualification/panel.py) computes each placed float matmul and vector operation again with the arithmetic in `nums.py`, on the operands that the program has there, and takes the largest relative error of a tile. `device_errors` in `app.py` sets the limit for each mapping, and a mapping without a limit has to be exact. A program above a limit fails, and its entry under `failures` names the mapping and the error. This check uses the spec, not a simulator, and placement does not read the limits.

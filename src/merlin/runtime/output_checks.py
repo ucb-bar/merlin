@@ -67,10 +67,10 @@ def word_check(name, output, elements, element_bytes):
 FLOAT_CTYPES = {np.dtype(np.float32): "float", np.dtype(np.float64): "double"}
 
 
-def float_limits(dtype, policy=FloatPolicy()):
+def float_limits(dtype):
     """The limits for outputs of ``dtype``, or None if they have to be equal. A device rounds short floats in other places."""
     dtype = np.dtype(dtype)
-    return policy if dtype in FLOAT_CTYPES else REWRITTEN if dtype.name in ("bfloat16", "float8_e4m3fn", "float8_e5m2") else None
+    return FloatPolicy() if dtype in FLOAT_CTYPES else REWRITTEN if dtype.name in ("bfloat16", "float8_e4m3fn") else None
 
 
 def float_literal(value: float, ctype: str) -> str:
@@ -98,23 +98,23 @@ def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
     Agreement is exact bits, or: the same non-finite values at the same places, and over the
     finite pairs a cosine of at least ``policy.min_cosine`` and a relative L2 error of at most
     ``policy.max_rel_l2``. Both are compared squared, in double.
-    An element that still holds the complement of its golden, which the harness writes first, was never computed.
+    A BF16 or FP8 element that still holds the complement of its golden, which the harness writes first, was never computed.
     The stored outputs come from the framework's own kernels: a compiler that follows the IR
     exactly can still differ from them in the last bits (summation order, ``exp``), which
     ``merlin.verification`` accepts under the same policy.
     """
     (ctype, declared, read), c2, r2 = c_number(value.dtype), policy.min_cosine**2, policy.max_rel_l2**2
+    unwritten = "" if value.dtype in FLOAT_CTYPES else (
+        f"      if (a[i] == ({ctype})~e[i]) {{\n"
+        f'        printf("{MARKER} first mismatch: float tensor {name}[%lu] was never written\\n", (unsigned long)i);\n'
+        f"        ++bad; break;\n      }}\n")
     return (
         f"  {{\n    const {ctype} *a = (const {ctype} *){name}, *e = (const {ctype} *){name}_expected;\n"
         f"{declared}    double ae = 0, aa = 0, ee = 0, dd = 0; int exact = 1, nonfinite = 0;\n"
-        f"    unsigned long different = 0, missing = 0;\n"
+        f"    unsigned long different = 0;\n"
         f"    for (size_t i = 0; i < {value.size}; ++i) {{\n"
-        f"      int differs = 0, unwritten = 1;\n"
-        f"      for (size_t j = 0; j < sizeof({ctype}); ++j) {{\n"
-        f"        unsigned char change = ((const unsigned char *)(a + i))[j] ^ ((const unsigned char *)(e + i))[j];\n"
-        f"        differs |= change != 0; unwritten &= change == 0xff;\n      }}\n"
-        f"      if (differs) {{ exact = 0; ++different; }}\n"
-        f"      missing += unwritten;\n"
+        f"{unwritten}      for (size_t j = 0; j < sizeof({ctype}); ++j)\n"
+        f"        if (((const unsigned char *)(a + i))[j] != ((const unsigned char *)(e + i))[j]) {{ exact = 0; ++different; break; }}\n"
         f"      double x = {read.format('a')}, y = {read.format('e')};\n"
         f"      int fx = x - x == 0, fy = y - y == 0;  /* finite: inf - inf and NaN are NaN */\n"
         f"      if (!fx || !fy) {{\n"
@@ -124,8 +124,8 @@ def float_check(name: str, value: np.ndarray, policy: FloatPolicy) -> str:
         f"      ae += x * y; aa += x * x; ee += y * y; dd += (x - y) * (x - y);\n    }}\n"
         f"    int cosine = aa * ee == 0 ? dd == 0 : ae >= 0 && ae * ae >= {c2!r} * aa * ee;\n"
         f"    int rel = dd <= {r2!r} * (ee == 0 ? 1.0 : ee);\n"
-        f"    if (!exact && (missing || nonfinite || !cosine || !rel)) {{\n"
-        f'      printf("{MARKER} first mismatch: float tensor {name}, %lu/{value.size} bitwise differences, %lu never written, '
-        f'nonfinite=%d cosine_ok=%d rel_l2_ok=%d\\n", different, missing, nonfinite, cosine, rel);\n'
+        f"    if (!exact && (nonfinite || !cosine || !rel)) {{\n"
+        f'      printf("{MARKER} first mismatch: float tensor {name}, %lu/{value.size} bitwise differences, '
+        f'nonfinite=%d cosine_ok=%d rel_l2_ok=%d\\n", different, nonfinite, cosine, rel);\n'
         f"      ++bad;\n    }}\n  }}\n"
     )

@@ -1,6 +1,6 @@
 # Legal dispatch candidates
 
-Merlin offers a dispatch only after proving that it computes what the program computes. After this page you can read a refusal.
+Merlin offers an **integer** dispatch only after proving that it computes what the program computes. A float matmul or a plain vector operation is offered if its name and data formats match, and [module tests](../../src/merlin/testgen/README.md#which-mappings-did-the-modules-reach) measure how much the device's rounding changes the result. After this page you can read a refusal.
 
 ## Exits
 

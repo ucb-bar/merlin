@@ -132,7 +132,11 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
     runs = {name: (name, mapping if name == PRODUCT else None) for name in names}
     if PRODUCT in names:
         runs |= {f"{PRODUCT}_{other}": (PRODUCT, other) for other in others if other != mapping}
-    rows, results, known = {}, [], dict.fromkeys(available, f"no run of {PRODUCT} was requested for it")
+    regions = design.software.get("region_mappings", ())
+    unrun = dict.fromkeys(available, f"no run of {PRODUCT} was requested for it")
+    if compiler is None:
+        unrun |= dict.fromkeys(regions, "placement forms a region only for a compiler repository that accepts it")
+    rows, results, known = {}, [], {}
     report = {
         "schema": "merlin.module_tests.v1", "design_sha256": design.sha256, "seed": seed,
         "source_profile": profile, "profile_mapping": mapping, "available_profiles": available, "tolerance": tolerance,
@@ -170,7 +174,7 @@ def run_modules(design, out, *, names=None, mapping=None, seed=0, sweep=False, f
         if product is not None:
             known[product] = "; ".join(sorted(why))
         report["complete"] = len(rows) == len(runs)
-        report["operations"] = _coverage(table["mappings"], missing, results, known)
+        report["operations"] = _coverage([*table["mappings"], *regions], missing, results, unrun | known)
         report["summary"] = {
             "module_refusals": sum("refusal" in row for row in rows.values()),
             **{field: sum(row.get(field, 0) for row in rows.values())

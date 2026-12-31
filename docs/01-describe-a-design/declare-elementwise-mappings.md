@@ -48,7 +48,7 @@ The function works on the raw 16-bit word. A set sign bit selects zero.
 
 Loading a design checks a few limits. A lane function reads one 16-bit lane and at most one parameter for the whole tile, a literal byte or a signed cell. It holds at most 128 different expressions. A row operation that broadcasts its result needs a power-of-two width. An instruction with a scalar immediate declares no NaN word.
 
-In `sw.py`, `LaneOps.select(isa, isa.vector_operations)` binds these names to instructions, as the same design's [`sw.py`](../../examples/designs/atlas/spec/sw.py) shows. A unit with one opcode for all operations picks one of them with a field. `LaneOps.ports(isa, "VPU_EXEC", rows="rows")` takes every case of that instruction in `isa.py` that names a rule of `nums.py`, and records the field values that select it. The MX-Gemmini design's [`sw.py`](../../examples/designs/mx_gemmini/spec/sw.py) uses it, and adds the operations with a scalar immediate as one more mapping, `vpu_scalar`.
+In `sw.py`, `LaneOps.select(isa, isa.vector_operations)` binds these names to instructions, as the same design's [`sw.py`](../../examples/designs/atlas/spec/sw.py) shows. A unit with one opcode for all operations picks one of them with a field. `LaneOps.ports(isa, "VPU_EXEC")` takes every case of that instruction in `isa.py` that names a rule of `nums.py`, and records the field values that select it and the field that counts rows. The MX-Gemmini design's [`sw.py`](../../examples/designs/mx_gemmini/spec/sw.py) uses it, and adds the operations with a scalar immediate as one more mapping, `vpu_scalar`.
 
 ## Row programs
 

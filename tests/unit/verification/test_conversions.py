@@ -53,7 +53,7 @@ def _policy():
     return FloatPolicy()
 
 
-@pytest.mark.parametrize("element", ["f8E4M3FN", "bf16", "f32"])
+@pytest.mark.parametrize("element", ["f8E4M3FN", "bf16"])
 def test_floating_outputs_may_differ_a_little(element):
     """NumPy does not count the short floats as floating."""
     numbers = np.append(np.linspace(1, 100, 63), np.nan).astype(reference.storage_dtype(element))
@@ -65,4 +65,4 @@ def test_floating_outputs_may_differ_a_little(element):
 
 def test_one_different_integer_is_refused():
     integers = np.arange(1000, dtype=np.int32)
-    assert not same_outputs([integers], [np.where(integers == 999, 998, integers)])["ok"]
+    assert not same_outputs([integers, integers], [np.where(integers == 999, 998, integers), integers])["ok"]

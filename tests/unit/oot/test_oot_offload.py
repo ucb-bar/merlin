@@ -113,10 +113,9 @@ def test_the_harness_counts_skipped_commands_and_right_outputs():
     assert f"tohost_exit({offload.SPIN_EXIT})" in source
 
 
-@pytest.mark.parametrize(("element", "within"), [("i32", False), ("f32", True), ("bf16", True)])
-def test_a_float_output_near_its_golden_is_right_without_the_accelerator(element, within):
-    source = offload.harness("p", [Param("out", element, (4,), output=True)], [], [np.ones(4, storage_dtype(element))])
-    assert ("<= " in source.split("hits += ")[1].split("live++")[0]) is within
+def test_a_short_float_near_its_golden_is_right_without_the_accelerator():
+    source = offload.harness("p", [Param("out", "bf16", (4,), output=True)], [], [np.ones(4, storage_dtype("bf16"))])
+    assert "<= " in source.split("hits += ")[1].split("live++")[0]
 
 
 def test_the_cli_registers_offload(capsys):

@@ -161,7 +161,7 @@ class MxGemminiSoftware(SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
     def vector_unit(self) -> VectorUnit:
         """The scalar operations share one mapping. Each other operation has its own."""
         scalar = self.vector().mapping(self.memory["scratchpad"], semantics="scalar_bf16", tile_rows=self.cfg.dim)
-        lanes = LaneOps.ports(self.isa, "VPU_EXEC", rows="rows")
+        lanes = LaneOps.ports(self.isa, "VPU_EXEC")
         rest = lanes.mappings(*lanes.rules, width=scalar["columns"], rows=scalar["max_rows"])
         return VectorUnit({"vpu_scalar": scalar} | rest, execution=Vector(scalar["columns"]))
 

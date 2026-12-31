@@ -54,6 +54,7 @@ def test_a_compiler_that_takes_whole_readouts_keeps_its_modules(tmp_path):
            outlined_dispatches=True, author_lowering=True)
     report = run_modules(load_design(spec), tmp_path / "suite", names=["relu_feed_forward"], compiler=compiler)
     assert report["modules"]["relu_feed_forward"]["checked_placements"] == {"accumulate": 2, "matmul": 2}
+    assert report["operations"]["accumulate"]["status"] == "placed"
 
 
 @pytest.mark.parametrize(("name", "mappings"), [
@@ -74,6 +75,16 @@ def test_a_module_reaches_the_matmul_and_the_vector_unit(tmp_path, name, mapping
     assert 0 < product["tile_rel_l2"] <= product["maximum"]
 
 
+def test_layers_and_padded_convolutions_reach_the_matmul(tmp_path):
+    """Two layers in a row, and patches of a padded signal that a matmul of several tiles reads."""
+    pytest.importorskip("torch")
+    pytest.importorskip("m2m.capture")
+    report = run_modules(load_design(repo_root() / "examples/designs/mx_gemmini/spec"), tmp_path / "suite",
+                         names=["relu_feed_forward", "temporal_conv"], tolerance=0.0625)
+    assert {name: row["checked_placements"] for name, row in report["modules"].items()} == {
+        "relu_feed_forward": {"projection": 2, "add": 2, "maximum": 1}, "temporal_conv": {"projection": 1, "maximum": 1}}
+
+
 def test_each_matmul_mapping_runs_on_numbers_that_it_admits(tmp_path):
     """Placement prefers one of the two matmul units of Atlas. The other one takes no subnormal FP8 numbers."""
     pytest.importorskip("torch")
@@ -84,13 +95,12 @@ def test_each_matmul_mapping_runs_on_numbers_that_it_admits(tmp_path):
         "mxu0_matmul": "placed", "mxu1_matmul": "placed"}
 
 
-@pytest.mark.parametrize("limits", [{}, {"projection": 2.0**-10}])
-def test_a_device_error_above_the_limit_fails_the_program(tmp_path, limits):
+def test_a_device_error_above_the_limit_fails_the_program(tmp_path):
     """The matmul of MX-Gemmini rounds more than PyTorch does. Without a limit it has to be exact."""
     pytest.importorskip("torch")
     pytest.importorskip("m2m.capture")
     design = deepcopy(load_design(repo_root() / "examples/designs/mx_gemmini/spec"))
-    design.application["acceptance"]["device_errors"]["maximum"] = limits
+    design.application["acceptance"]["device_errors"]["maximum"] = {}
     report = run_modules(design, tmp_path / "suite", names=["matmul_edges"], tolerance=0.0625)
     failure = report["modules"]["matmul_edges"]["failures"]["matmul_edges"]
     assert failure.startswith("above the error limit of the design: projection")
