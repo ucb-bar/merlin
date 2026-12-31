@@ -27,7 +27,7 @@ A lane operation works on BF16 words, and you say how each one rounds. From the 
 
 ```python
 ELEMENTWISE = dict(
-    relu=lane_function("clear_negative_bf16", "relu", "result"),
+    relu=lane_function("relu", "relu", "result"),
     pack_fp8=lane_function("scaled_e4m3_rne", "pack", "operand"),
     peak=lane("row_max_total_broadcast"),
     sum=lane("row_sum_f32_tree_broadcast", rounding="nearest_even", nan=NAN),

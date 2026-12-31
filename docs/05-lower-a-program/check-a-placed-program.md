@@ -14,6 +14,8 @@ The check phase runs the original and the placed program in a [reference interpr
 
 Three conversions were compared and none differs. With `--check each`, `transforms` holds one result per optional pass, so a wrong pass is named. A passing check covers the inputs of the bundle only.
 
+One phase before that may change numbers. A matmul unit for short floats returns **rounded** sums, while PyTorch adds a bias first and rounds once. If such a unit can take a matmul, the `round` phase writes the additional rounding into the program and compares its outputs with those of PyTorch: integers bit for bit, floats within `REWRITTEN` in [numerical.py](../../src/merlin/verification/numerical.py). The result is `rounded` in `lowering.json`, and the check phase then starts from the rounded program.
+
 ## The program schedule
 
 `program-schedule.mlir` lists the host steps and dispatches of the entry function in order:

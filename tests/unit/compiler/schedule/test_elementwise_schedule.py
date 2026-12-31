@@ -6,7 +6,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 from xdsl.dialects import arith, builtin, func, scf, tensor
-from xdsl.dialects.linalg.attrs import IteratorTypeAttr
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
 from xdsl.ir import Block, Region
 from xdsl.ir.affine import AffineMap
@@ -58,7 +57,7 @@ def placed_chain(spec):
     return module
 
 
-def test_direct_scalar_instruction_binds_one_operation_and_a_full_tile(spec):
+def test_direct_scalar_instruction_binds_one_operation(spec):
     row = spec.software["elementwise_mappings"]["vpu_scalar"]
     semantics = spec.numerics["elementwise"]["scalar_bf16"]
 
@@ -74,8 +73,6 @@ def test_direct_scalar_instruction_binds_one_operation_and_a_full_tile(spec):
     add = direct(["add"], "VPU_EXEC")
     dispatch, = outlined.dispatches(ir.parse(witness(add, "vpu_scalar", "add", 64)))
     assert len(dispatch.block.args) == 1 and dispatch.elementwise().immediate_bits == 0x3f90
-    with pytest.raises(ValueError, match="complete declared tile"):
-        witness(design, "vpu_scalar", "multiply", 63)
     with pytest.raises(ValueError, match="one operation"):
         direct(["add", "multiply"], "VPU_EXEC")
     with pytest.raises(ValueError, match="explicit instruction"):
@@ -120,7 +117,7 @@ def test_truncating_add_preserves_both_inputs_and_rounds_in_f32(binary_spec, bro
     np.testing.assert_array_equal(actual.view(np.uint16), [expected, second])
 
 
-def test_truncating_add_checks_the_rounding_and_row(binary_spec):
+def test_truncating_add_checks_the_rounding_the_tile_and_the_row(binary_spec):
     from merlin.compiler.interface.elementwise import emit_binary
 
     module = ir.parse(witness(binary_spec, "sum", "add", 2))
@@ -129,13 +126,8 @@ def test_truncating_add_checks_the_rounding_and_row(binary_spec):
     shift.rhs.owner.properties["value"] = builtin.IntegerAttr(15, builtin.i32)
     with pytest.raises(ValueError, match="declared arithmetic"):
         outlined.verify(module, [binary_spec])
-    inner = next(op for op in dispatch.block.ops if isinstance(op, GenericOp)).body.block
-    for op in reversed(tuple(inner.ops)):
-        inner.erase_op(op)
-    plain = arith.AddfOp(*inner.args[:2])
-    inner.add_ops([plain, YieldOp(plain.result)])
-    with pytest.raises(ValueError, match="declared arithmetic"):
-        outlined.verify(module, [binary_spec])
+    with pytest.raises(ValueError, match="complete declared tile"):
+        witness(binary_spec, "sum", "add", 1)
     wrong = Block(arg_types=[dispatch.block.args[0].type, builtin.TensorType(builtin.bf16, (2,))])
     with pytest.raises(ValueError, match="matching tile or row"):
         emit_binary(binary_spec.numerics["elementwise"]["sum"], *wrong.args)
@@ -239,56 +231,6 @@ def test_atlas_scale_and_bias_canonicalize_negative_nan():
         assert actual.view(np.uint16).ravel().tolist() == expected * 128
 
 
-@pytest.mark.parametrize("widened", [False, True])
-def test_a_placed_plain_scale_returns_the_nan_of_its_design(widened):
-    design = load_design(ATLAS)
-    factor = builtin.f32 if widened else builtin.bf16
-    tile = builtin.TensorType(builtin.bf16, (32, 32))
-    entry = func.FuncOp("forward", ([tile], [tile]))
-    body = Block(arg_types=[builtin.bf16, factor, builtin.bf16])
-    if widened:
-        x = arith.ExtFOp(body.args[0], builtin.f32)
-        product = arith.MulfOp(x.result, body.args[1])
-        ops = [x, product, arith.TruncFOp(product.result, builtin.bf16)]
-    else:
-        ops = [arith.MulfOp(*body.args[:2])]
-    body.add_ops([*ops, YieldOp(ops[-1].results[0])])
-    literal = arith.ConstantOp(builtin.FloatAttr(2.0, factor))
-    splat = tensor.SplatOp(literal.result, [], builtin.TensorType(factor, (32, 32)))
-    empty = tensor.EmptyOp([], tile)
-    identity = builtin.AffineMapAttr(AffineMap.identity(2))
-    scale = GenericOp([entry.args[0], splat.result], [empty.tensor], Region(body), [identity] * 3,
-                      [IteratorTypeAttr.parallel()] * 2, [tile])
-    scale.attributes["prov.region_id"] = builtin.StringAttr("restore")
-    entry.body.block.add_ops([literal, splat, empty, scale, func.ReturnOp(*scale.results)])
-    plain = builtin.ModuleOp([entry])
-    source = FrontendProgram.from_prepared_ir("scale", ir.print_generic(plain))
-    plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
-    module = ir.parse(lower_prepared(source, [design], plan, outlined=True).text)
-    dispatch, = outlined.dispatches(module)
-    lane = dispatch.elementwise()
-    assert (dispatch.mapping, lane.nan, lane.immediate_bits, lane.immediate_index) == ("scale", 0x7fc0, 0x4000, 1)
-
-    words = np.resize(np.array([0xffc1, 0x7f81, 0xff80, 0x8000, 0x8001, 0x3f80, 0x7f7f, 0x007f], np.uint16), (32, 32))
-    inputs = [words.view(storage_dtype("bf16"))]
-    with np.errstate(over="ignore"):
-        (actual,), (before,) = evaluate(module, inputs), evaluate(plain, inputs)
-    actual, before = actual.view(np.uint16), before.view(np.uint16)
-    assert actual[0, :8].tolist() == [0x7fc0, 0x7fc0, 0xff80, 0x8000, 0x8002, 0x4000, 0x7f80, 0x00fe]
-    assert ((actual == before) | (words & 0x7fff > 0x7f80)).all()
-
-    # The plain body itself is no longer Atlas arithmetic.
-    region = dispatch.function.body
-    computed = next(op for op in dispatch.block.ops if isinstance(op, GenericOp))
-    assert computed.attributes["prov.region_id"] == builtin.StringAttr("restore")
-    for op in reversed(tuple(region.block.ops)):
-        region.block.erase_op(op)
-    values = {entry.args[0]: region.block.args[0]}
-    region.block.add_ops([op.clone(values) for op in entry.body.block.ops])
-    with pytest.raises(ValueError, match="numerical limits"):
-        outlined.verify(module, [design])
-
-
 def _relu_chain(count):
     design = load_design(ATLAS)
     tile = builtin.TensorType(builtin.bf16, (32, 32))
@@ -344,7 +286,7 @@ def test_placed_setup_does_not_name_the_sites_that_share_it():
 
 def test_unary_dispatch_checks_the_lane_equation_and_instruction_policy():
     design = load_design(ATLAS)
-    source = witness(design, "relu", "clear_negative_bf16", design.software["configuration"]["tile"])
+    source = witness(design, "relu", "relu", design.software["configuration"]["tile"])
     module = ir.parse(source)
     body = outlined.dispatches(module)[0].block
     cmp = next(op for op in body.walk() if isinstance(op, arith.CmpiOp))
@@ -765,7 +707,7 @@ def test_bound_tiles_join_connected_groups_with_lane_calls():
     from merlin.compiler.schedule import program
 
     def two_layers(tile, lane, x, w1, w2, seed):
-        hidden = lane("relu", "clear_negative_bf16", tile("mxu1_matmul", x, w1, seed))
+        hidden = lane("relu", "relu", tile("mxu1_matmul", x, w1, seed))
         return [tile("mxu0_matmul", lane("pack_fp8", "scaled_e4m3_rne", hidden), w2), hidden]
 
     design, source = atlas_program(two_layers)
@@ -827,13 +769,13 @@ def test_elementwise_declared_shapes_and_operations_drive_probes(spec, monkeypat
     arms = probe.draw(count=2, seed=14, kinds=("dispatch_elementwise",), max_dim=5,
                       unit=spec.name, manifest=manifest, design=MX)
     operators = [PlacedProgram(arm.text, spec).contracts()[0]["elementwise"]["operation"] for arm in arms]
-    assert operators == ["add", "multiply"]
+    assert sorted(operators) == ["add", "multiply"]
     assert all(arm.shape["columns"] == 8 and 1 <= arm.shape["rows"] <= 5 for arm in arms)
 
 
-def _unplaced_chain(spec, rows):
-    module = ir.parse(witness(spec, "vpu_scalar", "multiply", rows))
-    add_module = ir.parse(witness(spec, "vpu_scalar", "add", rows))
+def _unplaced_chain(spec):
+    module = ir.parse(witness(spec, "vpu_scalar", "multiply", 17))
+    add_module = ir.parse(witness(spec, "vpu_scalar", "add", 17))
     product = outlined.dispatches(module)[0].block
     append = outlined.dispatches(add_module)[0].block
     body = func.FuncOp("forward", ([product.args[0].type], [product.args[0].type]))
@@ -849,7 +791,7 @@ def _unplaced_chain(spec, rows):
 def test_automatic_elementwise_placement_has_host_fallback(spec):
     from types import SimpleNamespace
 
-    source = _unplaced_chain(spec, 17)
+    source = _unplaced_chain(spec)
     plan = {"schema": "merlin.plan", "placement": {"automatic": {}}}
     capability = SimpleNamespace(accepts=("dispatch_elementwise",), dispatch_schedules=())
     supports = lambda region: forms.supports_region(capability, region)
@@ -878,10 +820,6 @@ def test_automatic_elementwise_placement_has_host_fallback(spec):
     report = analyze_dispatch(spec, ir.print_generic(source.module))
     lanes = [op for op in report["operations"] if "elementwise" in op["candidate_sections"]]
     assert lanes and all(op["placement"] == "host_by_choice" for op in lanes)
-    oversized = lower_prepared(_unplaced_chain(spec, 64), [replace(spec, software=spec.software | {
-        "elementwise_mappings": {"vpu_scalar": spec.software["elementwise_mappings"]["vpu_scalar"] | {"max_rows": 63}},
-    })], plan, outlined=True)
-    assert not oversized.program_schedule.dispatch_symbols
     pinned = {"schema": "merlin.plan", "placement": {"sites": {placement[0]["site"]: "host"}}}
     alternate = lower_prepared(source, [spec], pinned, outlined=True)
     assert len(alternate.program_schedule.dispatch_symbols) == 1
@@ -892,67 +830,12 @@ def test_automatic_elementwise_placement_has_host_fallback(spec):
         np.testing.assert_array_equal(actual.view(np.uint16), expected.view(np.uint16))
 
 
-@pytest.mark.parametrize(("operation", "immediate", "error"), [("multiply", 1.1015625, None),
-    ("multiply", 0.75, "double round"), ("multiply", 1.10001, "exactly representable"),
-    ("add", 1.1015625, "double round")])
-def test_widened_scalar_recovers_only_proven_bf16_rounding(spec, operation, immediate, error):
-    module = ir.parse(witness(spec, "vpu_scalar", operation, 17))
-    region, = outlined.dispatches(module)
-    block = region.block
-    old_constant, old_splat, bf16_empty, pointwise, end = tuple(block.ops)
-    output_type = bf16_empty.tensor.type
-    wide_type = builtin.TensorType(builtin.f32, output_type.get_shape())
-    immediate_op = arith.ConstantOp(builtin.FloatAttr(immediate, builtin.f32))
-    wide_splat = tensor.SplatOp(immediate_op.result, [], wide_type)
-    wide_empty = tensor.EmptyOp([], wide_type)
-    block.insert_ops_before([immediate_op, wide_splat, wide_empty], pointwise)
-    pointwise.operands = [block.args[0], wide_splat.result, wide_empty.tensor]
-    inner = pointwise.body.block
-    x, scalar, seed = inner.args
-    x_op = arith.ExtFOp(x, builtin.f32)
-    new_scalar = Rewriter.replace_value_with_new_type(scalar, builtin.f32)
-    Rewriter.replace_value_with_new_type(seed, builtin.f32)
-    alu, yield_ = tuple(inner.ops)
-    operation_cls = arith.MulfOp if operation == "multiply" else arith.AddfOp
-    new_alu = operation_cls(x_op.result, new_scalar)
-    Rewriter.replace_op(alu, [x_op, new_alu])
-    yield_.operands = [new_alu.result]
-    wide_result = Rewriter.replace_value_with_new_type(pointwise.results[0], wide_type)
-    truncation = ir.parse(f"""module {{
-      func.func @round(%x : {wide_type}, %out : {output_type}) -> {output_type} {{
-        %y = linalg.generic {{indexing_maps = [affine_map<(d0,d1) -> (d0,d1)>, affine_map<(d0,d1) -> (d0,d1)>],
-                             iterator_types = ["parallel", "parallel"]}} ins(%x : {wide_type})
-                             outs(%out : {output_type}) {{
-          ^bb0(%value : f32, %unused : bf16):
-            %narrow = arith.truncf %value : f32 to bf16
-            linalg.yield %narrow : bf16
-        }} -> {output_type}
-        return %y : {output_type}
-      }}
-    }}""")
-    fn = ir.entry_function(truncation)
-    cast = fn.body.block.first_op.clone(value_mapper=dict(zip(fn.args, (wide_result, bf16_empty.tensor), strict=True)))
-    block.insert_op_before(cast, end)
-    end.operands = cast.results
-    Rewriter.erase_op(old_splat)
-    Rewriter.erase_op(old_constant)
-    if error is None:
-        outlined.verify(module, [spec])
-        assert region.elementwise().immediate_bits == 0x3f8d
-    else:
-        with pytest.raises(ValueError, match=error):
-            outlined.verify(module, [spec])
-
-
-@pytest.mark.parametrize("wrong", ["fastmath", "indexing", "accumulator", "residency", "missing_mapping"])
+@pytest.mark.parametrize("wrong", ["indexing", "accumulator", "residency", "missing_mapping"])
 def test_elementwise_rejects_unsupported_semantics_or_claims(spec, wrong):
     module = ir.parse(witness(spec, "vpu_scalar", "multiply", 17))
     region, = outlined.dispatches(module)
-    arithmetic = next(op for op in region.block.walk() if isinstance(op, arith.MulfOp))
     pointwise = next(op for op in region.block.ops if isinstance(op, GenericOp))
-    if wrong == "fastmath":
-        arithmetic.properties["fastmath"] = arith.FastMathFlagsAttr("fast")
-    elif wrong == "indexing":
+    if wrong == "indexing":
         pointwise.properties["indexing_maps"] = builtin.ArrayAttr([
             builtin.AffineMapAttr(AffineMap.transpose_map()), *list(pointwise.indexing_maps)[1:],
         ])
@@ -967,9 +850,8 @@ def test_elementwise_rejects_unsupported_semantics_or_claims(spec, wrong):
         else:
             attrs["mapping"] = builtin.StringAttr("projection")
         region.function.attributes[outlined.PLACEMENT] = builtin.DictionaryAttr(attrs)
-    with pytest.raises(ValueError, match={"fastmath": "without fastmath", "indexing": "parallel identity",
-                                         "accumulator": "cannot read an accumulator", "residency": "materialized host",
-                                         "missing_mapping": "declared elementwise mapping"}[wrong]):
+    with pytest.raises(ValueError, match={"residency": "materialized host", "missing_mapping": "declared elementwise mapping"}.get(
+            wrong, "does not match the selected numerical semantics")):
         outlined.verify(module, [spec])
 
 
@@ -1464,7 +1346,7 @@ def test_the_largest_record_that_loads_is_placed():
         text = f"({text} if x else {n + 1})"
     record = scalar("relu", [("x", 16, False)], [16, False], f"{text} + 1")
     largest = replace(design, numerics=design.numerics | {"functions": design.numerics["functions"] | {"relu": record}})
-    lane, = outlined.dispatches(ir.parse(witness(largest, "relu", "clear_negative_bf16", 32)))
+    lane, = outlined.dispatches(ir.parse(witness(largest, "relu", "relu", 32)))
     assert len(list(lane.block.walk())) > 80 and lane.mapping == "relu"
 
 

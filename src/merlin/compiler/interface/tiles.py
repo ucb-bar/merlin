@@ -47,6 +47,25 @@ def _element(fmt):
     return constructor()
 
 
+def product_formats(design):
+    """The element types of the operands and the result of each float matmul mapping that MLIR has a type for. A mapping that
+    needs a forbidden instruction is left out."""
+    from merlin.contracts.isa.policy import forbidden, instruction_uses
+
+    found, prohibited = {}, forbidden(design).keys()
+    for name, row in design.software["mappings"].items():
+        if prohibited and prohibited & instruction_uses(design, name).keys():
+            continue
+        rule = design.numerics["reductions"][row["reduction"]]
+        formats = [design.numerics["formats"][rule[role]] for role in ("operand", "result")]
+        if all(fmt["kind"] == "floating" for fmt in formats):
+            try:
+                found[name] = tuple(map(_element, formats))
+            except InterfaceError:
+                continue
+    return found
+
+
 def _types(design, mapping, seeded):
     from merlin.contracts.dialects.virtual import virtual_tile_signatures
 

@@ -1,4 +1,4 @@
-"""The same source operation can have different numerical and shape admission."""
+"""ATen probes reach the mapping that they are made for, unless a compiler refuses the form of the dispatch."""
 
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ from merlin.contracts import load_design
 from merlin.testgen.qualification.probes import generate
 
 
-@pytest.mark.parametrize("design", ["atlas", "gemmini"])
+@pytest.mark.parametrize("design", ["atlas", "gemmini", "mx_gemmini"])
 def test_placed_aten_probes(design, tmp_path, monkeypatch):
     pytest.importorskip("torch")
     pytest.importorskip("m2m")
@@ -18,19 +18,13 @@ def test_placed_aten_probes(design, tmp_path, monkeypatch):
     out = tmp_path / "probes"
     result = generate(load_design(spec), out, seed=7, connected=True)
     assert result["checked"] == result["programs"] > 0
+    assert not result["unplaced_requests"]
     programs = json.loads((out / "qualification/programs.json").read_text())
     if design == "atlas":
         assert programs["multiply_chain_32_32"]["chains"]["atlas->host->atlas"] == 1
-        outcomes = result["mapping_decisions"]
-        assert "double round" in outcomes["multiply_small_32_32"]["scale"]["reason"]
-        assert "shape" in outcomes["multiply_large_33_32"]["scale"]["reason"]
-        assert programs["multiply_large_32_32"]["placements"] == {"scale": 1}
-        assert not programs["multiply_small_32_32"]["placements"]
-        assert not programs["multiply_large_33_32"]["placements"]
-    else:
+    elif design == "gemmini":
         assert programs["chain_16_16_16"]["chains"]["gemmini->host->gemmini"] == 1
         assert programs["boundary_16_16_16"]["chains"]["host->gemmini->host"] == 1
-        assert not result["unplaced_requests"]
         window, = programs["window_2_17"]["dispatches"]
         assert (window["mapping"], window["schedule"]) == ("matmul", "direct_convolution")
         assert programs["dot_33_16_34"]["placements"] == {"matmul": 1}

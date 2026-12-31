@@ -365,6 +365,23 @@ def test_a_lost_read_conversion_is_refused_under_any_spelling_of_its_name(monkey
         assert first["differing_conversions"] == second["differing_conversions"] == differing
 
 
+def test_a_short_float_has_to_keep_its_bits(monkeypatch):
+    """NumPy does not count BF16 as floating, but one NaN equals another there too."""
+    from merlin.compiler import pipeline
+    from merlin.compiler.normalize import check as module
+
+    body = _pointwise("%a", "%x", "arith.negf", "neg") + "\n  return %a : tensor<4x4xf32>"
+    prepared = _program(body.replace("f32", "bf16"), "%x: tensor<4x4xbf16>, %e: tensor<4x4xbf16>", "tensor<4x4xbf16>",
+                        ["input", "input"])
+    prepared.dialects = ()
+    x = np.append(np.ones(15), np.nan).reshape(4, 4).astype(reference.storage_dtype("bf16"))
+    monkeypatch.setattr(module, "_arguments", lambda *_: [x, x])
+    for near, ok in ((x, True), (np.where(np.arange(16).reshape(4, 4) == 3, np.nextafter(x, x * 2), x), False)):
+        normalized = SimpleNamespace(text=prepared.prepared_text, bind=lambda arguments, near=near: [near, x])
+        assert check("", prepared, normalized)["ok"] is ok
+        assert pipeline.check(Path(), prepared, normalized, normalized.text)["ok"] is ok
+
+
 @pytest.mark.parametrize("name", ["fp32", "attention-int8"])
 def test_fixture_programs_are_bit_exact(name):
     bundle = open_bundle(FIXTURES / name)

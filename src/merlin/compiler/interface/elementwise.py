@@ -1,17 +1,21 @@
-"""Recognize exact non-product dispatches from isolated typed tensor bodies: BF16 lanes, byte sums and byte pools."""
+"""Recognize non-product dispatches from isolated typed tensor bodies.
+
+A plain operation on each element goes by its name and format (:func:`pointwise`). A body that spells out its rounding, a byte sum
+and a byte pool go by their whole computation.
+"""
 
 from dataclasses import dataclass
 from itertools import product
-import struct
 
 import numpy as np
-from xdsl.dialects import arith, func, tensor
+from xdsl.dialects import arith, func, math, tensor
 from xdsl.dialects.builtin import FloatAttr, IntegerAttr, NoneAttr, TensorType, bf16, f32, i8, i16
 from xdsl.dialects.linalg.ops import GenericOp, YieldOp
 from xdsl.ir import Block, Operation, Region
-from xdsl.ir.affine import AffineMap
+from xdsl.ir.affine import AffineExpr, AffineMap
 
 from merlin.compiler.interface import InterfaceError
+from merlin.compiler.interface.tiles import _element
 from merlin.compiler.semantic.convolution import Window2D
 from merlin.contracts.isa.issue import Data, NoCommand, issues, registers
 from merlin.contracts.isa.operands import pooling_rows
@@ -46,11 +50,17 @@ class Pool:
 
 
 @dataclass(frozen=True)
-class Scalar:
+class Pointwise:
+    """An operation on each element of tensors of one format and any shape. A tensor may be broadcast to the shape of the result.
+
+    ``operands`` has the argument that each operand reads, or None for the number whose bits are ``immediate_bits``.
+    """
+
     operation: str
-    immediate_bits: int
-    shape: tuple[int, int]
-    rounding: str = "nearest_even"
+    element: str
+    shape: tuple[int, ...]
+    operands: tuple[int | None, ...]
+    immediate_bits: int | None = None
 
 
 def _require(condition, message):
@@ -58,125 +68,104 @@ def _require(condition, message):
         raise InterfaceError(message)
 
 
-def _metadata(op, properties=()):
-    _require(set(op.properties) <= set(properties) and all(name.startswith("prov.") for name in op.attributes)
-             and not op.successors, "elementwise body has unsupported semantics or control flow")
+#: How a program writes an operation that a design declares by name, on its operands x and y. Any other name is the one of an
+#: operation in the math dialect.
+WRITTEN = {
+    "relu": ("arith.maximumf", "x", 0.0),
+    "square": ("arith.mulf", "x", "x"),
+    "reciprocal": ("arith.divf", 1.0, "x"),
+    "add": ("arith.addf", "x", "y"),
+    "subtract": ("arith.subf", "x", "y"),
+    "multiply": ("arith.mulf", "x", "y"),
+    "maximum": ("arith.maximumf", "x", "y"),
+    "minimum": ("arith.minimumf", "x", "y"),
+} | {op.name.removeprefix("math."): (op.name, "x") for op in math.Math.operations
+     if len(op.get_irdl_definition().operands) == 1}
+COMMUTATIVE = {"arith.addf", "arith.mulf", "arith.maximumf", "arith.minimumf"}
+LESS, GREATER = {"olt", "ole", "ult", "ule"}, {"ogt", "oge", "ugt", "uge"}
 
 
-def _expressions(block, shape):
-    tensor_ops, scalar_ops = set(), set()
-    identity = AffineMap.identity(len(shape))
-
-    def tensor_value(value, depth):
-        _require(depth <= 3 and isinstance(value.type, TensorType) and value.type.get_shape() == shape
-                 and isinstance(value.type.encoding, NoneAttr), "expected same-shape dense elementwise tensors")
-        if value is block.args[0]:
-            return ("input",)
-        owner = value.owner
-        _require(isinstance(owner, Operation) and owner.parent_block() is block and len(owner.results) == 1,
-                 "elementwise operands must come from this tensor body")
-        tensor_ops.add(owner)
-        if isinstance(owner, tensor.SplatOp):
-            _metadata(owner)
-            _require(len(owner.operands) == 1 and isinstance(owner.input.owner, arith.ConstantOp)
-                     and owner.input.owner.parent_block() is block,
-                     "elementwise immediate must be one scalar literal")
-            literal = owner.input.owner
-            _metadata(literal, {"value"})
-            _require(isinstance(literal.value, FloatAttr) and literal.value.type == value.type.element_type,
-                     "elementwise literal and splat types disagree")
-            tensor_ops.add(literal)
-            return ("constant", literal.value.type, literal.value.value.data)
-
-        _require(isinstance(owner, GenericOp) and len(owner.body.blocks) == 1 and len(owner.outputs) == 1,
-                 "elementwise tensor operations must be single-result linalg.generic or splat")
-        _metadata(owner, {"indexing_maps", "iterator_types", "operandSegmentSizes"})
-        _require(len(owner.indexing_maps) == len(owner.operands)
-                 and all(attr.data == identity for attr in owner.indexing_maps)
-                 and tuple(attr.data.value for attr in owner.iterator_types) == ("parallel",) * len(shape),
-                 "elementwise operation requires parallel identity indexing")
-        output, = owner.outputs
-        empty = output.owner
-        _require(output.type == value.type and isinstance(empty, tensor.EmptyOp) and not empty.operands
-                 and empty.parent_block() is block, "elementwise result must overwrite a fresh tensor")
-        _metadata(empty)
-        tensor_ops.add(empty)
-        inner = owner.body.block
-        _require(isinstance(inner.last_op, YieldOp) and len(inner.last_op.operands) == 1,
-                 "elementwise operation needs a scalar result")
-        _metadata(inner.last_op)
-        _require(inner.last_op.operands[0].type == value.type.element_type
-                 and len(inner.args) == len(owner.inputs) + 1,
-                 "elementwise region argument or result types disagree")
-        inputs = dict(zip(inner.args[:-1], owner.inputs, strict=True))
-
-        def scalar_value(scalar, fuel):
-            _require(fuel > 0, "elementwise scalar expression exceeds the supported depth")
-            if scalar in inputs:
-                _require(scalar.type == inputs[scalar].type.element_type, "elementwise input type mismatch")
-                return tensor_value(inputs[scalar], depth + 1)
-            op = scalar.owner
-            _require(isinstance(op, Operation) and op.parent_block() is inner and len(op.results) == 1 and not op.regions,
-                     "elementwise body cannot read an accumulator or external scalar")
-            scalar_ops.add(op)
-            if isinstance(op, (arith.ExtFOp, arith.TruncFOp)):
-                _metadata(op)
-                types = (bf16, f32) if isinstance(op, arith.ExtFOp) else (f32, bf16)
-                _require((op.operands[0].type, scalar.type) == types, "elementwise casts must join BF16 and f32")
-                tag = "extend" if types[0] == bf16 else "narrow"
-                return (tag, scalar_value(op.operands[0], fuel - 1))
-            _require(isinstance(op, (arith.AddfOp, arith.MulfOp)), "elementwise region needs exactly one add or multiply")
-            _metadata(op, {"fastmath"})
-            _require(not (op.fastmath and op.fastmath.data)
-                     and all(operand.type == scalar.type for operand in op.operands),
-                     "elementwise arithmetic must use one exact type without fastmath")
-            operation = "add" if isinstance(op, arith.AddfOp) else "multiply"
-            return (operation, scalar.type, *(scalar_value(operand, fuel - 1) for operand in op.operands))
-
-        expression = scalar_value(inner.last_op.operands[0], 4)
-        _require(all(op in scalar_ops for op in tuple(inner.ops)[:-1]), "elementwise region contains unused computations")
-        return expression
-
-    end = block.last_op
-    _require(isinstance(end, func.ReturnOp) and len(end.arguments) == 1, "elementwise body must return one tensor")
-    _metadata(end)
-    expression = tensor_value(end.arguments[0], 0)
-    _require(tensor_ops == set(tuple(block.ops)[:-1]), "elementwise body contains unused or unsupported operations")
-    return expression
+def _broadcast(indexing, shape):
+    """Whether a loop reads an operand of ``shape`` as NumPy broadcasts it: along the last axes of the loop, in order."""
+    first = indexing.num_dims - len(shape)
+    return first >= 0 and all(
+        index == AffineExpr.dimension(first + axis) or size == 1 and index == AffineExpr.constant(0)
+        for axis, (index, size) in enumerate(zip(indexing.results, shape, strict=True)))
 
 
-def scalar(block):
-    """Recognize strict BF16 scalar add/multiply, including an exact widened multiply."""
-    _require(len(block.args) == 1, "elementwise dispatch takes exactly one input tensor")
-    typ = block.args[0].type
-    _require(isinstance(typ, TensorType) and typ.element_type == bf16 and isinstance(typ.encoding, NoneAttr)
-             and len(typ.get_shape()) == 2 and min(typ.get_shape()) > 0,
-             "elementwise dispatch requires nonempty dense rank-two BF16 tensors")
-    rows, columns = typ.get_shape()
-    shape = (rows, columns)
-    _require(block.last_op is not None and tuple(block.last_op.operand_types) == (typ,),
-             "elementwise dispatch must preserve its input shape and type")
-    expression = _expressions(block, shape)
-    widened = expression[0] == "narrow"
-    if widened:
-        expression = expression[1]
-    _require(len(expression) == 4 and expression[0] in ("add", "multiply"),
-             "elementwise result must be one BF16 scalar add or multiply")
-    operation, result_type, lhs, rhs = expression
-    if lhs[0] == "constant":
-        lhs, rhs = rhs, lhs
-    expected_lhs = ("extend", ("input",)) if widened else ("input",)
-    _require(lhs == expected_lhs and rhs[:2] == ("constant", result_type)
-             and result_type == (f32 if widened else bf16), "elementwise scalar or precision does not match the result")
-    bits = int.from_bytes(struct.pack(">f", rhs[2]), "big")
-    _require(bits & 0x7f800000 != 0x7f800000 and bits & 0xffff == 0,
-             "elementwise immediate must be exactly representable as finite BF16")
-    # With a BF16 immediate of magnitude >= 1, the f32 product is exact
-    # through the BF16 subnormal boundary. f32 overflow also overflows BF16.
-    # Other widened expressions need an independent proof against double rounding.
-    _require(not widened or operation == "multiply" and (abs(rhs[2]) >= 1 or rhs[2] == 0),
-             "widened elementwise arithmetic can double round before the BF16 boundary")
-    return Scalar(operation, bits >> 16, shape)
+def _computed(block, element):
+    """The one operation that a body applies to each element, with its operands: arguments of the body and numbers.
+
+    A detour through FP32 leaves the operation the same. A choice between two compared numbers is their maximum or minimum.
+    """
+    def trace(value):
+        """Follow a value through loops and casts to an argument, a number, or the operation that computes it."""
+        op = value.owner
+        if op is block:
+            return value
+        if isinstance(op, Block):
+            loop = op.parent_op()
+            _require(value.index < len(loop.inputs), "a loop over elements does not read its output")
+            return trace(loop.inputs[value.index])
+        if isinstance(op, arith.ConstantOp) and isinstance(op.value, FloatAttr):
+            return op.value.value.data
+        if isinstance(op, tensor.SplatOp):
+            return trace(op.input)
+        if isinstance(op, GenericOp):
+            _require(len(op.outputs) == 1 and all(kind.data.value == "parallel" for kind in op.iterator_types)
+                     and op.indexing_maps.data[-1].data == AffineMap.identity(len(op.iterator_types))
+                     and all(_broadcast(indexing.data, getattr(operand.type, "get_shape", tuple)())
+                             for indexing, operand in zip(op.indexing_maps, op.inputs)),
+                     "expected a loop over the elements of its result")
+            return trace(op.body.block.last_op.operands[0])
+        if isinstance(op, (arith.ExtFOp, arith.TruncFOp)):
+            _require({op.operands[0].type, value.type} == {element, f32}, "expected a detour through FP32")
+            return trace(op.operands[0])
+        return op
+
+    op = trace(block.last_op.operands[0])
+    _require(isinstance(op, Operation) and op.parent is not block and not op.regions, "expected an operation on numbers")
+    name, found = op.name, [trace(operand) for operand in op.operands]
+    if isinstance(op, arith.SelectOp) and isinstance(test := found[0], arith.CmpfOp):
+        predicate = arith.CMPF_COMPARISON_OPERATIONS[test.predicate.value.data]
+        chosen, found = found[1:], [trace(operand) for operand in test.operands]
+        _require(predicate in LESS | GREATER and chosen in (found, found[::-1]), "expected the choice of a compared number")
+        name = "arith.minimumf" if (chosen == found) == (predicate in LESS) else "arith.maximumf"
+    _require(not any(isinstance(operand, Operation) for operand in found), "expected a single operation")
+    if name in COMMUTATIVE:
+        found.sort(key=lambda operand: isinstance(operand, float))
+    return name, *found
+
+
+def _immediate(number):
+    """The BF16 word of a number. A finite number that would become infinity has none."""
+    from merlin.verification.row_programs import _wide, _word
+
+    word = _word(number)
+    _require(np.isfinite(_wide(word)) or not np.isfinite(number), "the number is too large for the format")
+    return word
+
+
+def pointwise(block, operations):
+    """Look for each of the named operations in a body that applies one operation to each element. Returns what it found by name."""
+    result = block.last_op.operands[0].type if len(block.last_op.operands) == 1 else None
+    _require(isinstance(result, TensorType) and block.args and all(
+        isinstance(value.type, TensorType) and value.type.element_type == result.element_type for value in block.args),
+        "expected tensors of one format")
+    name, *operands = _computed(block, result.element_type)
+    element, found = str(result.element_type), {}
+    for operation in operations:
+        written, *slots = WRITTEN.get(operation, (None,))
+        if written != name or len(slots) != len(operands):
+            continue
+        if any(operand != slot for slot, operand in zip(slots, operands) if not isinstance(slot, str)):
+            continue
+        reads = [operand for slot, operand in dict(zip(slots, operands)).items() if isinstance(slot, str)]
+        arguments = tuple(None if isinstance(operand, float) else operand.index for operand in reads)
+        if {*arguments} - {None} == {*range(len(block.args))}:
+            immediate = next((_immediate(operand) for operand in reads if isinstance(operand, float)), None)
+            found[operation] = Pointwise(operation, element, result.get_shape(), arguments, immediate)
+    return found
 
 
 def saturating_sum(block):
@@ -351,19 +340,26 @@ def _binary(block, operation):
     raise InterfaceError("lane body differs from its declared arithmetic")
 
 
-def complete(design, name, result):
-    """A plain scalar operation leaves its NaN word open, so a placed one takes the word of its mapping."""
-    nan = design.numerics["elementwise"][design.software["elementwise_mappings"][name]["semantics"]].get("nan")
-    if nan is None or not isinstance(result, Scalar):
-        return result
-    return Binary(result.operation, result.shape, result.rounding, nan, result.immediate_bits, 1)
+def declaration(design, name):
+    """An elementwise mapping and its arithmetic."""
+    declared = design.software.get("elementwise_mappings", {}).get(name)
+    _require(declared is not None, "elementwise dispatch requires a declared elementwise mapping")
+    return declared, design.numerics["elementwise"][declared["semantics"]]
 
 
 def mapping(design, name, result):
-    """Bind the observed computation to a declaration, never to source labels."""
-    declared = design.software.get("elementwise_mappings", {}).get(name)
-    _require(declared is not None, "elementwise dispatch requires a declared elementwise mapping")
-    arithmetic = design.numerics["elementwise"][declared["semantics"]]
+    """Bind the observed computation to a declaration, never to source labels.
+
+    A plain operation needs the name and the format of the mapping, and a number if the instruction has a field for one. The
+    compiler of the design cuts it into tiles.
+    """
+    declared, arithmetic = declaration(design, name)
+    if isinstance(result, Pointwise):
+        element = str(_element(design.numerics["formats"][arithmetic["format"]]))
+        _require(result.operation in arithmetic["operations"] and result.element == element
+                 and (direct(declared["instruction"]) or result.immediate_bits is not None),
+                 "the mapping has no such operation on this format")
+        return declared
     if result.operation in (SUM, MAX_POOL):
         _require(result.operation in arithmetic["operations"]
                  and design.numerics["formats"][arithmetic["format"]] == signed(8),
@@ -392,7 +388,7 @@ def mapping(design, name, result):
              "elementwise body exceeds the mapping's shape or numerical limits")
     if isinstance(result, Binary):
         _require(direct(declared["instruction"]), "binary lanes require a direct mapping")
-    if set(declared["instruction"]) == {"id"}:
+    if "rows" not in declared["instruction"]:
         _require(rows == declared["max_rows"], "direct mapping requires the complete declared tile")
     return declared
 
@@ -413,6 +409,16 @@ def _pools(design, storage, format, window):
 
 
 def recognize(block, operations=None):
+    """Recognize a plain operation by its name, or strict numerical semantics from the isolated computation."""
+    try:
+        found = pointwise(block, WRITTEN if operations is None else operations)
+    except InterfaceError:
+        return strict(block, operations)
+    _require(found, "the body applies another operation to each element")
+    return next(iter(found.values()))
+
+
+def strict(block, operations=None):
     """Recognize strict numerical semantics from the isolated computation."""
     body = block.last_op.prev_op if isinstance(block.last_op, func.ReturnOp) else None
     if isinstance(body, GenericOp) and body.doc is not None and body.doc.data in BINARY:
@@ -420,7 +426,7 @@ def recognize(block, operations=None):
         _require(operations is None or operation in operations, "binary operation differs from mapping")
         return _binary(block, operation)
     if operations is None:
-        operations = (*PREDICATES, *sorted(UNARY), SUM, MAX_POOL)
+        operations = ("add", *sorted(UNARY), SUM, MAX_POOL)
         # Without a selected mapping the body suggests a name. Match still checks the full graph.
         if isinstance(body, GenericOp) and body.doc is not None and table_operation(body.doc.data):
             operations = (body.doc.data,)
@@ -430,25 +436,14 @@ def recognize(block, operations=None):
         return saturating_sum(block)
     if MAX_POOL in operations and (pool := maximum_pool(block)) is not None:
         return pool
-    rejection = None
-    if set(operations) & PREDICATES.keys():
-        try:
-            result = scalar(block)
-            if result.operation in operations:
-                return result
-        except InterfaceError as error:
-            rejection = error
-    if set(operations) - PREDICATES.keys():
-        from merlin.compiler.interface.unary import match
+    from merlin.compiler.interface.unary import match
 
-        for operation in operations:
-            if operation not in PREDICATES:
-                try:
-                    return match(block, operation)
-                except InterfaceError:
-                    pass
-    if rejection is not None:
-        raise rejection
+    for operation in operations:
+        if operation not in PREDICATES:
+            try:
+                return match(block, operation)
+            except InterfaceError:
+                pass
     raise InterfaceError("elementwise body does not match the selected numerical semantics")
 
 
@@ -541,15 +536,50 @@ def pool_witness(design, name, window):
     """)
 
 
+def pointwise_witness(design, name, operation, shape, operands):
+    """A program with one plain operation on a tensor of ``shape``. ``operands`` has the shape or the number that x and y read."""
+    declared, arithmetic = declaration(design, name)
+    element, (written, *slots) = _element(design.numerics["formats"][arithmetic["format"]]), WRITTEN[operation]
+    reads = dict(zip("xy", operands))
+    inputs = [slot for slot in "xy" if slot in slots and not isinstance(reads[slot], float)]
+    dims = [f"d{axis}" for axis in range(len(shape))]
+
+    def indexing(sizes):
+        first = len(shape) - len(sizes)
+        read = ("0" if size == 1 and shape[first + axis] != 1 else dims[first + axis] for axis, size in enumerate(sizes))
+        return f"affine_map<({', '.join(dims)}) -> ({', '.join(read)})>"
+
+    whole, *types = (f"tensor<{'x'.join(map(str, sizes))}x{element}>" for sizes in (shape, *(reads[slot] for slot in inputs)))
+    maps = [indexing(sizes) for sizes in (*(reads[slot] for slot in inputs), shape)]
+    values = [f"%{slot}" if slot in inputs else f"%number{index}" for index, slot in enumerate(slots)]
+    numbers = "\n".join(f"{value} = arith.constant {reads.get(slot, slot):e} : {element}"
+                        for value, slot in zip(values, slots) if slot not in inputs)
+    arguments = ", ".join(f"%{slot}s: {kind}" for slot, kind in zip(inputs, types))
+    names, kinds = ", ".join(f"%{slot}s" for slot in inputs), ", ".join(types)
+    return _placed(design, name, f"""
+        func.func @forward({arguments}) -> {whole} {{
+          %result = func.call @region({names}) : ({kinds}) -> {whole}
+          return %result : {whole}
+        }}""", f"({arguments}) -> {whole}", f"""
+      %empty = tensor.empty() : {whole}
+      %result = linalg.generic {{indexing_maps = [{", ".join(maps)}],
+          iterator_types = [{", ".join(['"parallel"'] * len(shape))}]}} ins({names} : {kinds}) outs(%empty : {whole}) {{
+        ^bb0({", ".join(f"%{slot}: {element}" for slot in (*inputs, "unused"))}):
+          {numbers}
+          %value = {written} {", ".join(values)} : {element}
+          linalg.yield %value : {element}
+      }} -> {whole}
+      return %result : {whole}
+    """)
+
+
 def witness(design, name, operation, rows):
     """Draw a target-neutral BF16 probe at one declared shape and operation."""
     from merlin.compiler.frontend import ir
     from merlin.compiler.placement import outlined
 
-    declared = design.software.get("elementwise_mappings", {}).get(name)
-    _require(declared is not None and operation in design.numerics["elementwise"][declared["semantics"]]["operations"],
-             "unknown elementwise probe mapping or operation")
-    arithmetic = design.numerics["elementwise"][declared["semantics"]]
+    declared, arithmetic = declaration(design, name)
+    _require(operation in arithmetic["operations"], "unknown elementwise probe operation")
     if operation not in PREDICATES or "nan" in arithmetic:
         from xdsl.dialects import builtin
 
@@ -587,23 +617,5 @@ def witness(design, name, operation, rows):
         entry.body.block.add_ops((call, func.ReturnOp(*call.results)))
         outlined.verify(module, [design])
         return ir.print_generic(module)
-    return _scalar_witness(design, name, operation, rows, declared)
-
-
-def _scalar_witness(design, name, operation, rows, declared):
-    shape = f"tensor<{rows}x{declared['columns']}xbf16>"
-    alu = PREDICATES[operation]
-    return _probe(design, name, shape, ("x",), f"""
-      %scalar = arith.constant 1.125 : bf16
-      %splat = tensor.splat %scalar : {shape}
-      %empty = tensor.empty() : {shape}
-      %result = linalg.generic {{indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>,
-          affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
-          iterator_types = ["parallel", "parallel"]}} ins(%x, %splat : {shape}, {shape})
-          outs(%empty : {shape}) {{
-        ^bb0(%lane: bf16, %immediate: bf16, %unused: bf16):
-          %value = {alu} %lane, %immediate : bf16
-          linalg.yield %value : bf16
-      }} -> {shape}
-      return %result : {shape}
-    """)
+    shape = rows, declared["columns"]
+    return pointwise_witness(design, name, operation, shape, (shape, 1.125))

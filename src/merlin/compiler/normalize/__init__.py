@@ -7,7 +7,9 @@ Merlin separates three kinds of program change:
 
 * **Numerics** (quantization scope and placement, weight quantization, integer
   approximations of nonlinear functions) are decided by the producer and arrive in
-  the bundle. Merlin admits them or refuses them; it never changes them.
+  the bundle. Merlin admits them or refuses them. It changes one, before normalization
+  and only if a unit can take the matmul: the sums are rounded where the unit rounds
+  them (``merlin.compiler.pipeline``, phase ``round``).
 * **Normalization** (this package) removes work and structure that no target wants:
   identity reshapes, unread values, duplicate computations hidden by per-op
   provenance, a per-inference transpose of every stored weight, integers widened only
@@ -36,12 +38,12 @@ from merlin.compiler.frontend import ir
 from merlin.compiler.normalize.canonical import canonicalize, eliminate_dead
 from merlin.compiler.normalize.cse import eliminate_common
 from merlin.compiler.normalize.fusion import fuse_pointwise
-from merlin.compiler.normalize.narrowing import narrow_max_pools
+from merlin.compiler.normalize.narrowing import narrow_float_products, narrow_max_pools
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts, bind_weight_layouts
 
 #: Applied in this order; each entry reports how many rewrites it made.
-PASSES = ("canonicalize", "eliminate-common", "bind-weight-layouts", "narrow-max-pools", "fuse-pointwise",
-          "eliminate-common", "eliminate-dead")
+PASSES = ("canonicalize", "eliminate-common", "narrow-float-products", "bind-weight-layouts", "narrow-max-pools",
+          "fuse-pointwise", "eliminate-common", "eliminate-dead")
 
 
 @dataclass
@@ -71,7 +73,10 @@ def _labels(function: Any, key: str) -> dict[int, str]:
 
 
 def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), supports_region=None) -> Normalized:
-    """Normalize a prepared program; ``prepared`` and its module are not modified."""
+    """Normalize a prepared program; ``prepared`` and its module are not modified.
+
+    ``elementwise_designs`` are the designs that placement chooses from, and ``supports_region`` says what their backend takes.
+    """
     module = ir.parse(prepared.prepared_text, dialects=getattr(prepared, "dialects", ()))
     function = ir.entry_function(module)
     arguments = prepared.program.arguments if prepared.program is not None else ()
@@ -86,8 +91,10 @@ def normalize(prepared: Any, *, trace_origins=False, elementwise_designs=(), sup
             count = canonicalize(function)
         elif name == "eliminate-common":
             count = eliminate_common(function, trace_origins=trace_origins)
+        elif name == "narrow-float-products":
+            count = narrow_float_products(function, elementwise_designs, supports_region)
         elif name == "bind-weight-layouts":
-            layouts = bind_weight_layouts(function, kinds, names)
+            layouts = bind_weight_layouts(function, kinds, names, elementwise_designs, supports_region)
             count = len(layouts)
         elif name == "narrow-max-pools":
             count = narrow_max_pools(function)

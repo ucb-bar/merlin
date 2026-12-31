@@ -58,13 +58,13 @@ class Admission:
 
 
 def _lane_refusals(design, mapping_name, path):
-    """Explain unmatched lanes with the same recognizer and numerical checks as discovery."""
+    """Explain unmatched lanes with the same recognizer as discovery."""
     from xdsl.dialects.linalg.ops import GenericOp
 
     from merlin.compiler.discovery.elementwise import computation
     from merlin.compiler.frontend import ir
     from merlin.compiler.interface import InterfaceError
-    from merlin.compiler.interface.elementwise import complete, mapping, recognize
+    from merlin.compiler.interface.elementwise import declaration, mapping, recognize
 
     if not path.is_file():
         return "compiler uses an inline interface without a saved lane discovery stage"
@@ -76,8 +76,7 @@ def _lane_refusals(design, mapping_name, path):
             continue
         try:
             _, _, body = computation(root, positions)
-            lane = complete(design, mapping_name, recognize(body.block))
-            mapping(design, mapping_name, lane)
+            mapping(design, mapping_name, recognize(body.block, declaration(design, mapping_name)[1]["operations"]))
             return "recognized lane did not reach placement"
         except InterfaceError as error:
             messages.append(str(error))

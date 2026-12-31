@@ -11,13 +11,13 @@ from merlin.tools.cca.stages import _attrs, product_ops
 
 
 def _describe(dispatch, design):
-    mapping = design.software["mappings"][dispatch.mapping]
+    mapping = design.software["mappings"].get(dispatch.mapping, {})
     result = dict(unit=dispatch.unit, mapping=dispatch.mapping, operation=mapping.get("operation"),
                   sites=list(dispatch.sites), route=dispatch.schedule, tile=mapping.get("tile"),
                   inputs=[str(value.type) for value in dispatch.call.operands],
                   outputs=[str(value.type) for value in dispatch.call.results])
     if dispatch.is_elementwise:
-        result["elementwise"] = asdict(dispatch.elementwise())
+        result["elementwise"] = asdict(dispatch.elementwise(design))
     elif dispatch.schedule == "direct_convolution":
         from merlin.tools.cca.mixed import window_contract
 

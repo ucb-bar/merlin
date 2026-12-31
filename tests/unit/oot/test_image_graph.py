@@ -28,7 +28,7 @@ SELECTION = {(0, 1): "pair", (2,): "single"}
 def placed_program(module=None, *, live_exit=False):
     """Extend one dispatch with relu, a host doubling, and relu: a group, a host span, and a singleton."""
     design = load_design(ATLAS)
-    unary = ir.parse(witness(design, "relu", "clear_negative_bf16", 32))
+    unary = ir.parse(witness(design, "relu", "relu", 32))
     relu = next(op for op in unary.ops if outlined.PLACEMENT in op.attributes)
     module = module or unary
     entry = ir.entry_function(module)
@@ -311,7 +311,7 @@ def test_independent_image_keeps_ssa_identity_and_return_order(program, shared, 
 
 def test_image_graph_refuses_a_dispatch_inside_an_scf_scope():
     design = load_design(ATLAS)
-    module = ir.parse(witness(design, "relu", "clear_negative_bf16", 32))
+    module = ir.parse(witness(design, "relu", "relu", 32))
     entry = ir.entry_function(module)
     block = entry.body.block
     call, end = block.ops

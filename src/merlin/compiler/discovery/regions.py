@@ -5,6 +5,7 @@ from xdsl.dialects.builtin import TensorType
 from xdsl.dialects.func import ReturnOp
 from xdsl.ir import Block, BlockArgument, Operation
 
+from merlin.compiler.discovery.contraction import factor_loops
 from merlin.compiler.discovery.convolution_window import match, whole_window
 from merlin.compiler.frontend import ir
 from merlin.compiler.interface import InterfaceError, _check_tensor_body
@@ -129,7 +130,10 @@ def _claimed(ops, reports):
     taken = {op for op in ops if ir.op_name(op) == SOURCE
              or contraction(op) and not any(_constant(value) for value in op.operands[:2])}
     for report in reports:
-        rows = [row for key in ("regions", "direct_convolutions", "elementwise", "moves") for row in report.get(key, ())]
+        for row in report.get("float_products", ()):
+            taken.update(factor_loops(ops[row["ops"][0]], transposed=row["parameters"]["transposed"]))
+        rows = [row for key in ("regions", "direct_convolutions", "float_products", "elementwise", "moves")
+                for row in report.get(key, ())]
         for row in rows:
             taken.update(ops[index] for index in row["ops"])
             if "direct_convolution" not in row["parameters"]:

@@ -52,7 +52,7 @@ class PlacedProgram:
         if index < 0 or index >= len(self.dispatches) or index in self._bound:
             raise ValueError(f"expected an unbound placed dispatch index, got {index}")
         dispatch = self.dispatches[index]
-        contract = self._contract(index, dispatch)
+        contract = self._contract(index, dispatch, self._designs[dispatch.unit])
         bind_dispatch(self.module, ir.entry_function(self.module), dispatch.call, symbol, contract=contract,
                       arguments=arguments, result_types=result_types, restore=restore)
         self._release(dispatch.function)
@@ -163,7 +163,7 @@ class PlacedProgram:
         if not isinstance(rows, (tuple, list)) or len(rows) != len(self.dispatches):
             raise ValueError("expected one contract per placed dispatch")
         for index, (dispatch, row) in enumerate(zip(self.dispatches, rows, strict=True)):
-            expected = self._contract(index, dispatch)
+            expected = self._contract(index, dispatch, self._designs[dispatch.unit])
             if not isinstance(row, dict) or row.keys() != expected.keys():
                 raise ValueError(f"dispatch {index} has missing or unexpected ABI fields")
             for key, value in expected.items():
@@ -185,7 +185,7 @@ class PlacedProgram:
                 "transpose_output": conv.transpose_output,
             }
         if dispatch.is_elementwise:
-            row["elementwise"] = asdict(dispatch.elementwise())
+            row["elementwise"] = asdict(dispatch.elementwise(design))
         elif dispatch.is_region:
             if design is not None:
                 row["region"] = [{"exit": result.exit, "scale": _scale(result.scale), "relu": result.relu}

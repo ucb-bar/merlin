@@ -95,6 +95,37 @@ def test_a_block_scaled_tile_program_is_drawn_inside_its_reference_domain():
     assert program.exact_float
 
 
+@pytest.mark.parametrize("name", ["atlas", "mx_gemmini"])
+def test_float_programs_are_drawn_in_every_form_that_placement_hands_over(name):
+    from types import SimpleNamespace
+
+    from merlin.compiler.frontend import ir
+    from merlin.compiler.placement import outlined
+    from merlin.contracts import load_design
+    from merlin.oot.repository.forms import forms_of
+
+    path = Path(__file__).resolve().parents[3] / "examples/designs" / name
+    design, options = load_design(path / "spec"), dict(unit=name, design=path, max_dim=9, plain=True,
+                                                       manifest=SimpleNamespace(outlined_dispatches=True))
+    products, reads, ranks = set(), set(), set()
+    for program in probe.draw(240, 5, kinds=("dispatch", "dispatch_batched", "dispatch_elementwise"), **options):
+        dispatch, = outlined.dispatches(ir.parse(program.text))
+        ranks.add((forms_of(program.text)[0]["form"], len(dispatch.call.result_types[0].get_shape())))
+        if program.family != "dispatch_elementwise":
+            product, = dispatch.projections()
+            products.add((product.transposed, len(set(product.operands))))
+        elif len(getattr(found := dispatch.elementwise(design), "operands", ())) == 2 and len(shape := tuple(found.shape)) > 1:
+            forms = {None: "number", shape: "whole", shape[-1:]: "row", (*shape[:-1], 1): "column"}
+            reads |= {(forms[None if index is None else tuple(dispatch.call.operand_types[index].get_shape())], slot)
+                      for slot, index in enumerate(found.operands)}
+    assert products == {(False, 1), (False, 2)} | ({(True, 1), (True, 2)} if name == "atlas" else set())
+    assert ranks == {("dispatch", 2), ("dispatch_batched", 3), *(("dispatch_elementwise", rank) for rank in (1, 2, 3))}
+    assert reads > {("whole", 0), *((form, 1) for form in ("whole", "row", "column", "number"))}
+    first = [{program.name.rsplit("_", 1)[0] for program in probe.draw(4, seed, kinds=("dispatch_elementwise",), **options)}
+             for seed in (1, 2)]
+    assert first[0] != first[1]
+
+
 @pytest.mark.parametrize(
     ("record", "message"),
     [
