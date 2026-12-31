@@ -397,7 +397,8 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
         check_runtime_evidence(choice, compile_only=compile_only)
     if limit_host_work and (compile_only or runner.driver != "spike"):
         raise ValueError("the host work limit requires execution on functional Spike")
-    limits = host_work.limits(load_design(design_path(runner.option.target, design))) if limit_host_work else None
+    selected = load_design(design_path(choice.engine.option.target, design))
+    limits = host_work.limits(selected) if limit_host_work else None
     rules = None  # only functional Spike logs the commands
     if not compile_only and runner.driver == "spike":
         rules = command_rules.declared(runner.option.target, design)
@@ -407,7 +408,7 @@ def _grade(found_versions: list, bundle: Path, out: Path, *, program, engine, fi
     wanted = {program} if isinstance(program, str) else program
     chosen = admitted if wanted is None else replace(
         admitted, programs=tuple(p for p in admitted.programs if p.name in wanted))
-    phases = [p for p in prepare(chosen) if wanted is None or p.name in wanted]
+    phases = [p for p in prepare(chosen, design=selected) if wanted is None or p.name in wanted]
     if not phases:
         raise ValueError(f"no captured phase matching {program!r}")
     large = [p.name for p in phases if max_work and (_cost(p) > max_work or p.program.record.get("slow"))]

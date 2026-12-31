@@ -47,6 +47,18 @@ def _element(fmt):
     return constructor()
 
 
+def float_elements(design):
+    """The names of the MLIR types of the short floats that a design declares, such as bf16."""
+    found = set()
+    for fmt in design.numerics["formats"].values():
+        if fmt["kind"] == "floating":
+            try:
+                found.add(str(_element(fmt)))
+            except InterfaceError:
+                continue
+    return frozenset(found)
+
+
 def product_formats(design):
     """The element types of the operands and the result of each float matmul mapping that MLIR has a type for. A mapping that
     needs a forbidden instruction is left out."""

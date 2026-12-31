@@ -75,15 +75,17 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
-from merlin.api import load_bundle
+from merlin.api import load_bundle, prepare
 from merlin.compiler.frontend import Bundle
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
 from merlin.common import cache, cpu_pool
 from merlin.common.digest import sha256_file, sha256_text
+from merlin.contracts import load_design
 from merlin.oot.engines import (
     DEFAULT_FIDELITY,
     MARKER,
@@ -97,7 +99,7 @@ from merlin.oot.engines import (
     read_result,
     select,
 )
-from merlin.oot.grading.input import compile_case
+from merlin.oot.grading.input import compile_case, design_path
 from merlin.oot.grading.measurement import FRESH_ENV as FRESH_ENV, fresh, genuine_cycles
 from merlin.oot.grading.probe import (
     ABIS,
@@ -110,6 +112,7 @@ from merlin.oot.grading.probe import (
     kinds_for,
 )
 from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.forms import supports_region
 from merlin.oot.repository.manifest import PLACED_INPUTS, load
 from merlin.runtime import rv64_stack
 from merlin.runtime.abi import Param, prototype, signature
@@ -125,8 +128,8 @@ LoadIO = Callable[[], tuple[list[np.ndarray], list[np.ndarray]]]
 ABI = ABIS[0]
 
 
-def _interface_inputs(capture, program, interface, text, inputs):
-    """Reproduce normalization's weight binding for a saved placed interface."""
+def _interface_inputs(capture, program, interface, text, inputs, design, manifest):
+    """Reproduce normalization's weight binding for a placed interface saved for the compiler of ``manifest``."""
     receipt = Path(interface).with_name("lowering.json")
     if not receipt.is_file():
         return inputs
@@ -136,18 +139,21 @@ def _interface_inputs(capture, program, interface, text, inputs):
     layouts = lowering["normalized"]["weight_layouts"]
     if not layouts:
         return inputs
-    from merlin.compiler.frontend.prepare import prepare_program
     from merlin.compiler.normalize import normalize
+    from merlin.compiler.pipeline import round_sums
 
-    prepared = prepare_program(capture.program(program), capture.format, dialects=capture.dialects)
-    normalized = normalize(prepared)
+    designs = [design] if manifest.outlined_dispatches else []
+    supported = partial(supports_region, manifest)
+    prepared, = prepare(replace(capture, programs=(capture.program(program),)), design=design)
+    prepared, *_ = round_sums(prepared, capture, designs, supported, check_level="none", evaluate_bound=None)
+    normalized = normalize(prepared, elementwise_designs=designs, supports_region=supported)
     if (lowering["normalized"]["prepared_sha256"] != normalized.prepared_sha256
             or layouts != normalized.record()["weight_layouts"]):
         raise ValueError("weight layouts differ from the captured program")
     return normalized.bind(inputs)
 
 
-def run_interfaces(repo, bundle, program, variants, out, *, engine, sims=None, exact_float=False, timeout_s=300):
+def run_interfaces(repo, bundle, program, variants, out, *, engine, design=None, sims=None, exact_float=False, timeout_s=300):
     """Compile and execute named interfaces on the same captured inputs and goldens."""
     repo, out = Path(repo), Path(out)
     if not variants or any(name in ("", ".", "..") or Path(name).name != name for name in variants):
@@ -159,11 +165,12 @@ def run_interfaces(repo, bundle, program, variants, out, *, engine, sims=None, e
     chain = resolve(repo)
     target = chain.manifest.target
     choice = select(target, engine=engine, tools=tools, sims=sims)
+    design = load_design(design_path(target, design))
     arms = {}
     out.mkdir(parents=True, exist_ok=False)
     for name, interface in variants.items():
         text = Path(interface).read_text()
-        inputs = _interface_inputs(capture, program, interface, text, tensors.arguments)
+        inputs = _interface_inputs(capture, program, interface, text, tensors.arguments, design, chain.manifest)
         case = Program(program, text, {}, bundle=capture, interface=True, exact_float=exact_float)
         result = _one(repo, chain.manifest.compile, chain, case, 0, 0, out / name,
                       tools=tools, engine=choice.engine, target=target, timeout_s=timeout_s, jail=None,

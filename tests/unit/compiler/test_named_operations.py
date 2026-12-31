@@ -11,7 +11,7 @@ import pytest
 from merlin.compiler.frontend import FrontendProgram, ir
 from merlin.compiler.normalize import normalize
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
-from merlin.compiler.pipeline import _rounded, check, lower_prepared
+from merlin.compiler.pipeline import check, lower_prepared, round_sums
 from merlin.compiler.placement import outlined
 from merlin.contracts import load_design
 from merlin.oot.repository.forms import forms_of, region_form
@@ -180,7 +180,7 @@ def test_a_program_with_rounded_sums_has_to_stay_close_to_pytorch(monkeypatch):
         data = numerical.ProgramData(inputs, [golden * golden.dtype.type(scale)], None, None)
         monkeypatch.setattr(numerical, "load_program", lambda *_, data=data, **__: data)
         with refusal:
-            rounded, outputs, _ = _rounded(source, SimpleNamespace(path=None), designs, None, **options)
+            rounded, outputs, _ = round_sums(source, SimpleNamespace(path=None), designs, None, **options)
     normalized = normalize(rounded, elementwise_designs=designs)
     assert check(None, rounded, normalized, normalized.text, before=outputs, evaluate_bound=evaluator(designs), rounded=True)["ok"]
 

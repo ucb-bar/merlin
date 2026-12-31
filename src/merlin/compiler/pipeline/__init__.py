@@ -486,7 +486,7 @@ def _drop_argument_identities(function):
     function.arg_attrs = ArrayAttr([DictionaryAttr(entry) for entry in kept]) if any(kept) else None
 
 
-def _rounded(prepared, bundle, designs, supports_region, *, check_level, evaluate_bound):
+def round_sums(prepared, bundle, designs, supports_region, *, check_level, evaluate_bound):
     """The program that the later phases keep bit for bit, its outputs if they were computed, and a record of what was rounded."""
     from merlin.compiler.interface.tiles import product_formats
     from merlin.compiler.normalize.narrowing import round_before_bias
@@ -542,8 +542,8 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         elementwise_designs = [design for design in designs if outlined and design.name in units]
         # A plan may ask that a fused or shared operation names every site that came into it.
         trace_origins = plan["placement"].get("trace_origins", False)
-        prepared, reference, rounded = _rounded(prepared, bundle, elementwise_designs, supports_region,
-                                                check_level=check_level, evaluate_bound=evaluate_bound)
+        prepared, reference, rounded = round_sums(prepared, bundle, elementwise_designs, supports_region,
+                                                  check_level=check_level, evaluate_bound=evaluate_bound)
         lap("round")
         normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs,
                                supports_region=supports_region)

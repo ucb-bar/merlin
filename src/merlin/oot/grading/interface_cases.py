@@ -44,7 +44,8 @@ def check_interfaces(repository, bundle, program, variants, out, *, mode, design
         if design is not None and load(repository).target != load_design(design).name:
             raise ValueError("OOT and selected design targets differ")
         choice, arms, count = run_interfaces(repository, capture, program, variants, out,
-                                            engine=engine, sims=sims, exact_float=exact_float, timeout_s=timeout_s)
+                                            engine=engine, design=design, sims=sims, exact_float=exact_float,
+                                            timeout_s=timeout_s)
         counts = {"output_elements_checked": count}
         if selected_program.results and all(result.tensor.dtype == "bf16" for result in selected_program.results):
             counts["bf16_words_checked"] = count

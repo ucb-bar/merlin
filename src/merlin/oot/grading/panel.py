@@ -462,15 +462,15 @@ def transfer_probes(record, spec):
     return sorted({rank[-1] for rank in groups.values()})
 
 
-def load_cases(panel, kind, *, dense=None, names=None, family=None, all_functional=False):
-    """Yield checked programs and a per-job reader for their captured inputs and outputs."""
+def load_cases(panel, kind, *, design=None, dense=None, names=None, family=None, all_functional=False):
+    """Yield checked programs for a loaded design and a per-job reader for their captured inputs and outputs."""
     record = json.loads(panel.read_text())
     bundles, prepared = {}, {}
 
     def capture(manifest, name, *, exact_float=False):
         if manifest not in bundles:
             bundles[manifest] = load_bundle(manifest.parent)
-            prepared[manifest] = {item.name: item for item in prepare(bundles[manifest])}
+            prepared[manifest] = {item.name: item for item in prepare(bundles[manifest], design=design)}
         bundle, item = bundles[manifest], prepared[manifest][name]
         program = Program("forward", phase._forward(item), {}, kind, bundle=bundle, captured=item,
                           exact_float=exact_float)
@@ -726,7 +726,8 @@ def grade(repo, panel, kind, out, *, dense=None, captures=None, main_only=False,
         private.append(captures)
         cases = list(historical_cases(panel, captures, names=names, main_only=main_only))
     else:
-        cases = list(load_cases(catalog, kind, dense=dense, names=names, family=family, all_functional=all_functional))
+        cases = list(load_cases(catalog, kind, design=load_design(design_path(target, design)), dense=dense, names=names,
+                                family=family, all_functional=all_functional))
     if not cases or (names and set(names) != {row[0] for row in cases}):
         raise ValueError("no cases found or requested case is outside the fixed panel")
     counts = application_counts(record, (row[0] for row in cases)) if kind == "dense" else {}

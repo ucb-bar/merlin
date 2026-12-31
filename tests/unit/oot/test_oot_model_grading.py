@@ -506,7 +506,7 @@ def phases(monkeypatch):
     """The fixture bundle's phase, three times under three names (one captured phase stands in for each)."""
     (real,) = phase.prepare(phase.load_bundle(BUNDLE))
     copies = [real, *(SimpleNamespace(**{**vars(real), "name": f"forward_{c}"}) for c in "bc")]
-    monkeypatch.setattr(phase, "prepare", lambda admitted: list(copies))
+    monkeypatch.setattr(phase, "prepare", lambda admitted, design: list(copies))
     load = phase.load_program
 
     def load_program(path, name, *, io_only=False):  # each phase's capture is told apart by its first input's length
@@ -547,11 +547,11 @@ def test_one_phase_or_a_set_of_phases_is_chosen_by_name(tmp_path, fake, phases):
 
 def test_only_the_chosen_phases_are_prepared(tmp_path, fake, phases, monkeypatch):
     prepared, prepare = [], phase.prepare
-    monkeypatch.setattr(phase, "prepare", lambda bundle: prepared.append(len(bundle.programs)) or prepare(bundle))
+    monkeypatch.setattr(phase, "prepare", lambda bundle, design: prepared.append((len(bundle.programs), design.name)) or prepare(bundle, design))
     for name in ("forward", "forward_b"):  # the bundle itself holds only the first
         phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / name, sims=fake["sims"], tools=_tools(),
                             program=name)
-    assert prepared == [1, 0]
+    assert prepared == [(1, "gemmini"), (0, "gemmini")]
 
 
 def test_a_work_limit_runs_every_smaller_phase_and_names_the_others(tmp_path, fake, phases, monkeypatch):
@@ -585,9 +585,9 @@ def test_the_work_of_a_phase_counts_the_loops_between_its_input_and_its_result()
 
 
 def test_a_work_limit_leaves_out_a_phase_that_the_bundle_marks_slow(tmp_path, fake, phases, monkeypatch):
-    prepared = phase.prepare(None)
+    prepared = phase.prepare(None, None)
     prepared[1].program = replace(prepared[1].program, record=prepared[1].program.record | {"slow": True})
-    monkeypatch.setattr(phase, "prepare", lambda admitted: prepared)
+    monkeypatch.setattr(phase, "prepare", lambda admitted, design: prepared)
     monkeypatch.setattr(phase, "_cost", lambda _: 1)
     for limit, left_out in ((None, None), (20, [phases[1]])):
         report = phase.qualify_phase(fake["repos"]["fast"], BUNDLE, out=tmp_path / str(limit), sims=fake["sims"],
@@ -642,10 +642,10 @@ def test_a_designs_own_host_work_limits_decide_the_grade(atlas, monkeypatch):
 
 
 def test_only_a_program_that_the_graded_bundle_marks_has_no_limit(atlas, monkeypatch):
-    prepared = phase.prepare(None)
+    prepared = phase.prepare(None, None)
     mapped, marked = prepared[0], prepared[1]
     marked.program = replace(marked.program, record=marked.program.record | {"host_only": "region_refused:not_linear"})
-    monkeypatch.setattr(phase, "prepare", lambda admitted: [mapped, marked])
+    monkeypatch.setattr(phase, "prepare", lambda admitted, design: [mapped, marked])
     monkeypatch.setattr(host_work, "measure", lambda *_, **__: host_work.HostWork(arithmetic=6))
     result = atlas("marked")
     assert [check["passed"] for check in result["checks"]] == [False, True] and not result["passed"]

@@ -315,14 +315,15 @@ def _witness(args):
         assignment = json.loads(args.assignment.read_text())
         timing = _timing_case(args, assignment)
         functional = functional_case(assignment, args.case)
-        if functional:
-            (_, program, _), = load_cases(functional[0], "functional", names=[args.case])
-        elif timing:
-            (_, program, _), = load_cases(args.timing, "performance", family=timing["family"], names=[args.case])
-        else:
-            raise ValueError("choose a public witness from this worker's assignment")
         manifest = load(args.repo)
         design = load_design(design_path(manifest.target))
+        if functional:
+            (_, program, _), = load_cases(functional[0], "functional", design=design, names=[args.case])
+        elif timing:
+            (_, program, _), = load_cases(args.timing, "performance", design=design, family=timing["family"],
+                                          names=[args.case])
+        else:
+            raise ValueError("choose a public witness from this worker's assignment")
         prepared = FrontendProgram.from_prepared_ir(program.name, program.text, captured=program.captured)
         controls = hooks.load(args.repo, manifest)
         if controls.problems:
