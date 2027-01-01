@@ -9,7 +9,14 @@ from the host, move and mesh layouts. Each command names a function code, a
 register layout and an optional RTL alias.
 
 ```python
-base = layout.TileRegisters(host=whole("host_address"), move=move, mesh=mesh, absent=0xFFFFFFFF)
+base = layout.TileRegisters(
+    host=whole("host_address"), move=TransferTile.fields(), mesh=MeshTile.fields(), absent=0xFFFFFFFF,
+)
+# The comparator ignores the normalization command.
+local = base.compare(row="row", select="is_accumulator", tags=("garbage", "read_full", "accumulate"))
+rocc = layout.word(ROCC_OPCODE, xlen=XLEN, local=local)
+
+CONFIG = Command(0, rtl="CONFIG_CMD")
 
 MVIN2      = Command(1, base.move_in, rtl="LOAD2_CMD")
 MVIN       = Command(2, base.move_in, rtl="LOAD_CMD")
@@ -31,16 +38,30 @@ Read the local address from low to high. The two ends of each bit range
 are inclusive. A flag needs only its bit index.
 
 ```python
-address = (
-    bits("row", ROW_BITS - 1, 0), bits("garbage", ROW_BITS),
-    bits("norm_command", 28, 26), bits("read_full", 29),
-    bits("accumulate", 30), bits("is_accumulator", 31),
-)
-rows = layout.OperandField("rows", offset=48, width=COUNT_BITS, maximum=cfg.mesh_dim)
+class LocalAddress(BitLayout):
+    row            = bits(0, width=ROW_BITS)
+    garbage        = bits(ROW_BITS)
+    norm_command   = bits(28, 26)
+    read_full      = bits(29)
+    accumulate     = bits(30)
+    is_accumulator = bits(31)
+
+
+class MeshTile(LocalAddress):
+    columns = bits(32, width=COUNT_BITS, maximum=cfg.mesh_dim)
+    rows    = bits(48, width=COUNT_BITS, maximum=cfg.mesh_dim)
+
+
+class TransferTile(LocalAddress):
+    columns = bits(32, width=MOVE_COL_BITS)
+    rows    = MeshTile.rows
 ```
 
-`maximum=cfg.mesh_dim` limits the tile height. A command can use a different
-row or column width when it moves several tiles.
+With `width=`, the position is the low bit. The mesh dimensions start
+at bits 32 and 48. Each can reach `cfg.mesh_dim`. A transfer may span more
+columns. Use `fixed=` for a single legal value. MX requires
+`bits("a_stride", 30, 16, fixed=1)` because the array always advances by
+one row and the reservation station uses the encoded stride.
 
 ## One command with several layouts
 
@@ -53,13 +74,12 @@ selector = bits("config_type", 1, 0)
 ```
 
 ```python
-load = SourceRegisters.selected(
-    selector, 1,
+load = SourceRegisters.selected(selector, 1,
     rs1=(
         bits("shrink", 2),
         bits("state", 4, 3, maximum=2),
-        layout.OperandField("pixel_repeats", offset=8, width=COUNT_BITS),
-        layout.OperandField("block_stride", offset=16, width=ROW_BITS),
+        bits("pixel_repeats", 8, width=COUNT_BITS),
+        bits("block_stride", 16, width=ROW_BITS),
         bits("scale_bits", 63, 32),
     ),
     rs2=whole("host_stride_bytes"),
@@ -74,7 +94,9 @@ The exception belongs to the mesh layout. It follows `compute` and
 `preload` through extensions and leaves **transfer** descriptors unchanged.
 
 ```python
-base = layout.TileRegisters(host=whole("host_address"), move=move, mesh=mesh, absent=0xFFFFFFFF)
+base = layout.TileRegisters(
+    host=whole("host_address"), move=TransferTile.fields(), mesh=MeshTile.fields(), absent=0xFFFFFFFF,
+)
 ```
 
 Only the complete low 32-bit sentinel permits nonzero padding in that
@@ -85,9 +107,8 @@ only the row, memory selector and three tags. The row width follows the
 configured memories. The normalization bits do not participate.
 
 ```python
-LOCAL = LocalAddress.from_tiles(
-    GemminiEncoding.Tiles.base, row="row", select="is_accumulator", tags=("garbage", "read_full", "accumulate"),
-)
+local = base.compare(row="row", select="is_accumulator", tags=("garbage", "read_full", "accumulate"))
+rocc = layout.word(ROCC_OPCODE, xlen=XLEN, local=local)
 ```
 
 See [a design with one transfer](example-design-with-one-transfer.md#isa_encodingpy) for a complete example using `RV32I.custom` and `select`.

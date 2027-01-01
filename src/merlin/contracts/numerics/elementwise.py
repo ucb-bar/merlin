@@ -13,9 +13,14 @@ from merlin.contracts.numerics.arithmetic import floating, signed
 from merlin.contracts.numerics.declarations import BF16_LUT
 
 PREDICATES = {"add": "arith.addf", "multiply": "arith.mulf"}
+# The equation operator is independent of the software mapping name.
+OPERATORS = {
+    "add": "add", "subtract": "sub", "multiply": "mul", "minimum": "minimum", "maximum": "maximum",
+    "row_sum_f32_tree_broadcast": "row_sum", "row_max_total_broadcast": "row_max",
+}
 ROWS = frozenset({"row_sum_f32_tree_broadcast", "row_max_total_broadcast"})
-ROUNDED = {"add", "subtract", "multiply"}
-BINARY = ROUNDED | {"maximum", "minimum"}
+BINARY = OPERATORS.keys() - ROWS
+ROUNDED = BINARY - {"maximum", "minimum"}
 UNARY = ROWS | {"transpose_e4m3"}
 EXACT = {"row_max_total_broadcast", "maximum", "minimum", "transpose_e4m3"}
 #: clamp(a + b + c) of two signed tensors of one format, for a constant c. It has no tile: any shape and layout will do.

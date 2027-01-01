@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from merlin.contracts.isa import pool_store
-from merlin.contracts.isa.operands import references
+from merlin.contracts.isa.operands import InstructionCase, Tile, Value, references
 
 
 def _expand(value, bank):
@@ -188,38 +190,45 @@ def controller_binding(doc, design, layouts):
                 roles=roles, command_effects=effects, memory_reads=reads, memory_writes=writes)
 
 
-def immediate_rows(cases: list[dict], *, memories: dict, row_width: str, selector: str, disabled: str,
-                   formats: set[str], operations: set[str]) -> tuple[dict, dict, str]:
+@dataclass(frozen=True)
+class ImmediateScan:
+    selector: str
+    immediate: str
+    count: str
+    addresses: tuple[str, str]
+    effect: dict
+    guards: dict
+
+
+def immediate_rows(cases: list[InstructionCase], *, memories: dict, row_width: str, selector: str, disabled: str,
+                   formats: set[str], operations: set[str]) -> ImmediateScan:
     """Derive row effects and selector values for scalar-immediate vector instructions.
 
     Accept an ISA case only when its positive selector implies every other
     selector test, the mode is disabled, and all cases use the same row ports.
     """
-    def field(expr):
-        if not isinstance(expr, list) or len(expr) != 2 or expr[0] != "this":
-            raise ValueError("expected a direct instruction field")
-        return expr[1]
-
     def region(tile):
-        if (tile["format"] not in formats or tile["memory"] not in memories
-                or any(tile.get(k) for k in ("transposed", "accumulate", "aligned", "null_is_zero"))
-                or any(tile.get(k) is not None for k in ("columns", "stride", "block_stride", "copy", "through"))):
+        if (not isinstance(tile, Tile) or tile.format not in formats or tile.memory not in memories
+                or any(x is not False for x in (tile.transposed, tile.accumulate, tile.aligned, tile.null_is_zero))
+                or any(x is not None for x in (tile.columns, tile.stride, tile.block_stride, tile.copy, tile.through))
+                or not isinstance(tile.at, Value) or not isinstance(tile.rows, Value)):
             raise ValueError("unsupported immediate row layout")
-        return dict(memory=memories[tile["memory"]], row=field(tile["at"]), rows=field(tile["rows"]),
-                    columns=row_width)
+        return dict(memory=memories[tile.memory], row=tile.at.field(), rows=tile.rows.field(), columns=row_width)
 
     choices, signatures = [], []
     for case in cases:
-        if case["op"] not in operations:
+        (op, operands, dest), = case.writes
+        source, scalar = operands
+        if op not in operations or not isinstance(source, Tile) or not isinstance(scalar, Value):
             raise ValueError("unsupported immediate operation")
-        source, scalar = case["reads"]
-        dest, = case["writes"]
+        read, write = region(source), region(dest)
+        scan = ["forward_rows", ["this", read["row"]], ["this", write["row"]], ["this", read["rows"]]]
         tests, guarded = [], False
         capacity = None
-        for expr, truth in case["when"]:
+        for expr, truth in case.tests:
             if expr == ["this", disabled] and truth is False:
                 guarded = True
-            elif (len(expr) == 5 and expr[:4] == ["forward_rows", source["at"], dest["at"], source["rows"]]
+            elif (len(expr) == 5 and expr[:4] == scan
                   and type(expr[4]) is int and expr[4] > 0 and truth is True and capacity is None):
                 capacity = expr[4]
             elif (len(expr) == 3 and expr[0] == "==" and expr[1] == ["this", selector]
@@ -231,9 +240,9 @@ def immediate_rows(cases: list[dict], *, memories: dict, row_width: str, selecto
         if not guarded or code in choices or (code, False) in tests:
             raise ValueError("ambiguous or missing immediate guard")
         choices.append(code)
-        if source["format"] != dest["format"] or source["rows"] != dest["rows"]:
+        if source.format != dest.format or read["rows"] != write["rows"]:
             raise ValueError("inconsistent immediate row transfer")
-        signatures.append((region(source), region(dest), field(scalar), capacity))
+        signatures.append((read, write, scalar.field(), capacity))
     if not choices:
         raise ValueError("missing immediate operation")
     read, write, immediate, capacity = _unique(signatures, "immediate row operands")
@@ -242,4 +251,5 @@ def immediate_rows(cases: list[dict], *, memories: dict, row_width: str, selecto
     if capacity is not None:
         requires += f" and forward_rows({read['row']}, {write['row']}, {read['rows']}, {capacity})"
     effect = dict(requires=requires, reads=[read], writes=[write])
-    return effect, {selector: choices, disabled: [0]}, immediate
+    return ImmediateScan(selector, immediate, read["rows"], (read["row"], write["row"]), effect,
+                         {selector: choices, disabled: [0]})

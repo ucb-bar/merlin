@@ -4,18 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from ..hardware.families import read_family
 from ..hardware.lanes import ScalableVector
 from ..numerics.words import Extend, Saturating, WordOp
 from ..views import Record
 from .fields import OperandField
-from .lane_ops import PortEffect, RegisterPorts, register_layout
-from .vector_memory import TransferBinding
+from .lane_ops import PortEffect, RegisterPorts, register_fields
+from .vector_memory import StripTransfer, TransferBinding
 
 if TYPE_CHECKING:
-    from .rv32 import RegisterOperand
+    from .rv32 import Operand, RegisterOperand
 
 
 class FloatOp(StrEnum):
@@ -53,26 +53,16 @@ class LaneExpression:
 
 
 @dataclass(frozen=True)
-class LaneWrite:
-    destination: RegisterOperand
-    value: LaneExpression
-
-    def bind(self, registers: tuple[RegisterOperand, ...]) -> Operation:
-        """MapLanes evaluates in read-port order. Reject any different equation."""
-        reads = tuple(port for port in registers if port.access == "read")
-        writes = tuple(port for port in registers if port.access == "write")
-        if writes != (self.destination,) or reads != self.value.sources or len(reads) + 1 != len(registers):
-            raise ValueError("lane equation disagrees with encoded destination or source order")
-        return self.value.operation
-
-
-@dataclass(frozen=True)
 class Lane:
     """One active element of a register operand, at the current element width."""
     port: RegisterOperand
 
-    def write(self, value: LaneExpression) -> LaneWrite:
-        return LaneWrite(self.port, value)
+    def write(self, value: LaneExpression | VectorLoad) -> PortEffect:
+        if isinstance(value, VectorLoad):
+            return value.bind(self.port, "write")
+        if self.port.access != "write" or any(p.access != "read" for p in value.sources):
+            raise ValueError("expected a writable destination and readable vector sources")
+        return PortEffect(value, (self.port, *value.sources))
 
     def apply(self, op: WordOp | FloatOp, other: Lane) -> LaneExpression:
         return LaneExpression(op, (self.port, other.port))
@@ -112,6 +102,51 @@ class Lane:
 
     def __lshift__(self, other: Lane) -> LaneExpression:
         return self.apply(WordOp.SLL, other)
+
+
+@dataclass(frozen=True)
+class VectorLoad:
+    rule: StripTransfer
+    address: tuple[Operand, ...]
+
+    def bind(self, data: RegisterOperand, access: str) -> PortEffect:
+        if data.access != access or data.hardwired_zero:
+            raise ValueError(f"expected a vector {access} port")
+        return PortEffect(self.rule, (data, *self.address))
+
+
+@dataclass(frozen=True)
+class VectorMemory:
+    """Naturally aligned records. Ordered byte offsets leave the data width in the live mode."""
+
+    segments_minus_one: OperandField
+    mask: OperandField
+    max_registers: int
+    restart: bool
+    byteorder: Literal["little", "big"]
+
+    def _access(self, base: RegisterOperand, bits: int, extra: RegisterOperand | None, *, indexed: bool) -> VectorLoad:
+        if base.access != "read" or not base.hardwired_zero or self.mask.width != 1:
+            raise ValueError("expected a scalar base and a one-bit mask bypass")
+        if extra and (extra.access != "read" or extra.hardwired_zero == indexed):
+            raise ValueError("expected a vector index or scalar byte stride")
+        rule = StripTransfer(bits, self.segments_minus_one.name, self.mask.name, self.max_registers, bits // 8,
+                             self.restart, self.byteorder, ordered_index=extra.name if extra and indexed else None,
+                             byte_stride=extra.name if extra and not indexed else None)
+        address = (base, extra) if extra else (base,)
+        return VectorLoad(rule, (*address, self.segments_minus_one, self.mask))
+
+    def load(self, base: RegisterOperand, bits: int, *, stride: RegisterOperand | None = None) -> VectorLoad:
+        return self._access(base, bits, stride, indexed=False)
+
+    def store(self, base: RegisterOperand, src: RegisterOperand, bits: int, *, stride: RegisterOperand | None = None) -> PortEffect:
+        return self.load(base, bits, stride=stride).bind(src, "read")
+
+    def ordered_gather(self, base: RegisterOperand, index: Lane, *, index_bits: int) -> VectorLoad:
+        return self._access(base, index_bits, index.port, indexed=True)
+
+    def ordered_scatter(self, base: RegisterOperand, src: RegisterOperand, index: Lane, *, index_bits: int) -> PortEffect:
+        return self.ordered_gather(base, index, index_bits=index_bits).bind(src, "read")
 
 
 @dataclass(frozen=True)
@@ -164,6 +199,12 @@ class MapLanes:
     operation: Operation
     bypass: str
 
+    def check(self, ports: RegisterPorts, bypass: OperandField) -> None:
+        if (ports.hardwired_zero or len(ports.sources) != (1 if isinstance(self.operation, Extend) else 2)
+                or bypass.name != self.bypass or bypass.bit_width != 1
+                or self.bypass in (*ports.sources, ports.destination)):
+            raise ValueError("expected vector register ports and a predicate bypass bit")
+
     def record(self) -> Record:
         op = self.operation
         function: Record
@@ -213,22 +254,15 @@ class VectorBinding:
 
     @classmethod
     def _bind(cls, mode: Record) -> VectorBinding:
-        if mode.get("payloads") or mode.get("operand_domains") or any(
-                k in mode for k in ("mask_control", "lane_operation", "scalar")):
+        if mode.get("operand_domains"):
             raise ValueError("vector forms need direct, unambiguous fields")
         row = mode["vector_operation"]
-        fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
-        registers = mode["register_operands"]
-        bank, zero = register_layout(registers, fields)
-        inputs = tuple(p["field"] for p in registers if p["access"] == "read")
-        destination, = (p["field"] for p in registers if p["access"] == "write")
-        if len({*inputs, destination}) != len(registers):
-            raise ValueError("expected distinct read ports and one output")
-        ports = RegisterPorts(inputs, destination, bank, zero)
+        fields = register_fields(mode)
+        ports = RegisterPorts.decode(mode, fields)
         rule: SetLength | MapLanes
         if row["kind"] == "set_length":
             rule = SetLength(row["request"], row["mode"])
-            if (not zero or len(fields) != 3 or {rule.request, rule.mode, destination} != fields.keys()):
+            if not ports.hardwired_zero or len(fields) != 3 or {rule.request, rule.mode, ports.destination} != fields.keys():
                 raise ValueError("expected a count, type and zero-aware scalar destination")
         elif row["kind"] == "map":
             function = row["function"]
@@ -244,9 +278,8 @@ class VectorBinding:
             else:
                 op = WordOp(function["word"])
             rule = MapLanes(op, row["bypass"])
-            if (zero or len(inputs) != (1 if isinstance(op, Extend) else 2)
-                    or len(fields) != len(registers) + 1 or fields[rule.bypass].bit_width != 1
-                    or {*inputs, destination, rule.bypass} != fields.keys()):
+            rule.check(ports, fields[rule.bypass])
+            if {*ports.sources, ports.destination, rule.bypass} != fields.keys():
                 raise ValueError("expected vector register ports and a predicate bypass bit")
         else:
             raise ValueError("unknown vector effect")

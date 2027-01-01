@@ -6,7 +6,6 @@ from merlin.contracts.architecture import Execution, Halt, IssueSelectors
 from merlin.contracts.hardware.schedule import Issue, place
 from merlin.contracts.isa.fields import bits
 from merlin.contracts.isa.rv32 import RV32I, Commands, InstructionCatalog
-from merlin.contracts.isa.transitions import wait
 
 
 def test_selector_contention_and_dependency_are_separate_checks():
@@ -30,7 +29,7 @@ def test_scalar_instruction_cannot_become_a_completion_event():
     op("SEND", "Send a transfer", operands=(tag,))
     op("DRAIN", "Wait for a tag", operands=(tag,))
     op("NOP", "Retire a scalar instruction")
-    isa.issue.controller("DRAIN", wait(["SEND"], channel="tag"))
+    isa.issue.wait(isa["DRAIN"], ["SEND"], channel="tag")
 
     def execution(command):
         return Execution.tagged(

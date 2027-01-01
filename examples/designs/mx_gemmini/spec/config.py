@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from merlin.contracts.formulas import Formula, maximum
+from merlin.contracts.formulas import maximum
 from merlin.contracts.hardware.bank_ports import RowWriters
 from merlin.contracts.hardware.configuration import DMA, RTL
 from merlin.contracts.hardware.geometry import Geometry
@@ -14,7 +14,7 @@ from merlin.contracts.hardware.qualification import (
     Sources,
     lines,
 )
-from merlin.contracts.hardware.storage import BankedMemory, KiB
+from merlin.contracts.hardware.storage import BankedMemory, KiB, TileEntry
 from merlin.contracts.hardware.windows import ProductWindows, ResultPanels
 from merlin.contracts.isa.ports import HostPort
 from merlin.contracts.numerics.blocks import Index
@@ -28,12 +28,6 @@ PROJECTION = "fp8"
 
 # The scale block counts elements. DMA widths and alignments count bytes.
 SCALE_BLOCK = 32
-RESULT_BITS = BF16.bits
-# Each accumulator entry holds a 2 × 2 tile of BF16.
-ACCUMULATOR_GROUP = 2
-RESULTS_PER_ENTRY = ACCUMULATOR_GROUP ** 2
-ACCUMULATOR_BITS = RESULTS_PER_ENTRY * RESULT_BITS
-ACCUMULATOR_LANE_BYTES = ACCUMULATOR_BITS // 8
 CONV_SLOTS = 2
 SCALE_DMA_BYTES = 32
 HOST_DMA = DMA(max_bytes=64, address_bits=40, beat_bytes=64, aligned_to=1)
@@ -68,10 +62,21 @@ IMAGE = BlockImage(
 )
 
 
-def entries_per_row(dim: Index, block: Index) -> Index:
-    """MxGeom.R keeps at least half a scale block of entries in an accumulator row."""
-    half = block // 2
-    return maximum(dim, half) if isinstance(dim, Formula) else max(dim, half)
+class Accumulator(BankedMemory):
+    """MxGeom.R keeps at least half a scale block of entries per row."""
+    entry = TileEntry(2, 2, BF16)
+
+    @staticmethod
+    def width(dim: Index, block: Index) -> Index:
+        return maximum(dim, block // 2)
+
+    @property
+    def entries_per_row(self) -> int:
+        return self.lanes(8 * self.entry.bytes)
+
+    @property
+    def columns(self) -> int:
+        return self.entries_per_row * self.entry.columns
 
 
 @dataclass(frozen=True)
@@ -90,18 +95,11 @@ class MxGemminiConfig:
         return BankedMemory(capacity, banks=4, row_bytes=self.dim, rtl="storage.ScratchpadBank.mem")
 
     @property
-    def accumulator_entries(self) -> int:
-        return entries_per_row(self.dim, SCALE_BLOCK)
-
-    @property
-    def result_columns(self) -> int:
-        return ACCUMULATOR_GROUP * self.accumulator_entries
-
-    @property
-    def accumulator(self) -> BankedMemory:
-        # The standalone build uses two banks. ConfigsMx.mesh selects one for the resized arrays.
-        return BankedMemory(
-            64 * KiB, banks=2 if self.dim == 16 else 1, row_bytes=ACCUMULATOR_LANE_BYTES * self.accumulator_entries,
+    def accumulator(self) -> Accumulator:
+        # Standalone uses two banks. ConfigsMx.mesh selects one for the resized arrays.
+        return Accumulator(
+            64 * KiB, banks=2 if self.dim == 16 else 1,
+            row_bytes=Accumulator.width(self.dim, SCALE_BLOCK) * Accumulator.entry.bytes,
             rtl="storage.AsymmetricTwoPortSyncMem.banks",
         )
 
@@ -135,13 +133,13 @@ class MxGemminiConfig:
     @property
     def windows(self) -> ProductWindows:
         # LoopMatmul and ExecuteController share four quadrants of each result panel.
+        acc = self.accumulator
         panels = ResultPanels(
-            rows=ACCUMULATOR_GROUP * self.dim, columns=self.result_columns,
-            rows_per_word=ACCUMULATOR_GROUP,
-            full_column_groups=self.dim < self.accumulator_entries,
+            rows=acc.entry.rows * self.dim, columns=acc.columns, rows_per_word=acc.entry.rows,
+            full_column_groups=self.dim < acc.entries_per_row,
         )
         return ProductWindows(
-            group=SCALE_BLOCK, alignment=IMAGE.scale_word_bytes, result="bf16", result_bytes=RESULT_BITS // 8,
+            group=SCALE_BLOCK, alignment=IMAGE.scale_word_bytes, result="bf16", result_bytes=acc.entry.element.bits // 8,
             scale_elements_per_half=self.scale_elements_per_half, codebook_tables=self.codebook_tables,
             panels=panels, scale_count_bits=8,
         )
@@ -164,7 +162,7 @@ def configuration(cfg: MxGemminiConfig) -> Configuration:
     return geometry.export(
         IMAGE.namespace, platform={"native_projection": native_projection}, domains={"mesh_dim": MESHES},
         xlen=XLEN, rocc_opcode=ROCC_OPCODE, dma=cfg.dma,
-        vector_lanes=cfg.scratchpad.lanes(RESULT_BITS), bf16_results_per_row=cfg.accumulator.lanes(RESULT_BITS),
+        vector_lanes=cfg.scratchpad.lanes(BF16.bits), bf16_results_per_row=cfg.accumulator.lanes(BF16.bits),
         codebook_tables=cfg.codebook_tables, codebooks_per_half=cfg.codebooks_per_half,
         mixed_products=cfg.mixed_products, significand_fragment_bits=cfg.significand_fragment_bits,
         unresolved=(("Instruction field widths describe this selected snapshot. "
@@ -223,7 +221,7 @@ def select_vpu(cfg: MxGemminiConfig, profile: Record) -> Selection:
     )
     units = resources.resource_count("vpu_config", "units")
     lanes = resources.resource_count("vpu_config", "lanes")
-    if units != VPU_WRITERS.units or lanes != scratchpad.lanes(RESULT_BITS) or not storage:
+    if units != VPU_WRITERS.units or lanes != scratchpad.lanes(BF16.bits) or not storage:
         raise ValueError("MX VPU profile and selected design disagree on storage or VPU resources")
     return selected
 

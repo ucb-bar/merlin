@@ -12,7 +12,7 @@ from merlin.contracts.decoders import Context, DecoderLayer, DecoderStudy, Route
 from merlin.contracts.views import Application
 
 from .config import IMAGE
-from .nums import DOT, FP4_QUAD, FP8_SINGLE
+from .nums import FP4_QUAD, FP8_SINGLE, dot
 
 WINDOW = Context(tokens=64, past=2048, head_size=128)
 TINY = DecoderLayer(
@@ -59,7 +59,7 @@ def application() -> Application:
     )
     return workloads(
         IMAGE.namespace,
-        evaluation=STUDY.record(DOT),
+        evaluation=STUDY.record(dot),
         matmuls=(query,),
         probes=(*layers, EXPERTS.probe(), *Capture.standard()),
         acceptance=pending_accuracy(

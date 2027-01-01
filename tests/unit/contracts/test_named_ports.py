@@ -7,29 +7,31 @@ from merlin.contracts.isa.rocc import (
     InstructionCatalog,
     SourceRegisters,
     bits,
-    sequencer,
+    family,
     word,
 )
 
 
-class Stream:
-    rocc = word(0x0B)
-    LEFT = Command(3, rs1=(bits("size", 5, 0),), description="Load width.", rtl="WIDE")
-    RIGHT = Command(4, rs1=(bits("size", 5, 0),), description="Load depth.")
-    UNUSED = Command(5, SourceRegisters(), description="Ignore.", reserved="Unused")
-    GO = Command(6, SourceRegisters(), description="Run.")
+def catalog(*, left="width", right="depth", unused=None, launch=None, foreign=None):
+    class Stream:
+        rocc = word(0x0B)
+        LEFT = Command(3, rs1=(bits("size", 5, 0),), description="Load width.", rtl="WIDE", port=left)
+        RIGHT = Command(4, rs1=(bits("size", 5, 0),), description="Load depth.", port=right)
+        UNUSED = Command(5, SourceRegisters(), description="Ignore.", reserved="Unused", port=unused)
+        GO = Command(6, SourceRegisters(), description="Run.", port=launch)
 
-
-def catalog(**ports):
-    class Pipeline(InstructionCatalog):
-        encoding = Stream()
-        scan = sequencer(Stream, launch=Stream.GO, slots=3, **ports)
+    class Pipeline(InstructionCatalog, encoding=Stream):
+        @family
+        def scan(self, layout):
+            loop = self.sequencer(type(layout), launch=layout.GO, slots=3, fields_only=True)
+            if foreign is not None:
+                loop.latch(foreign)
 
     return Pipeline()
 
 
 def test_named_settings_keep_command_identity_and_physical_scope():
-    isa = catalog(depth=Stream.RIGHT, width=Stream.LEFT)
+    isa = catalog()
     registers = isa.registers("GO")
     assert isa.controllers["GO"]["configured_by"] == ["LEFT", "RIGHT"]
     assert str(registers.depth.size) == "RIGHT.size"
@@ -42,13 +44,13 @@ def test_named_settings_keep_command_identity_and_physical_scope():
 
 def test_named_settings_reject_unrelated_or_inactive_commands():
     class Foreign:
-        LEFT = Command(3, rs1=(bits("size", 5, 0),), description="Load width.")
+        LEFT = Command(3, rs1=(bits("size", 5, 0),), description="Load width.", port="width")
 
     with pytest.raises(ValueError, match="outside"):
-        catalog(width=Foreign.LEFT)
+        catalog(left=None, foreign=Foreign.LEFT)
     with pytest.raises(ValueError, match="duplicate"):
-        catalog(width=Stream.LEFT, depth=Stream.LEFT)
+        catalog(right="width")
     with pytest.raises(ValueError, match="active setup"):
-        catalog(width=Stream.UNUSED)
+        catalog(unused="size")
     with pytest.raises(ValueError, match="active setup"):
-        catalog(width=Stream.GO).registers("GO")
+        catalog(launch="size").registers("GO")

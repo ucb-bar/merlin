@@ -1,6 +1,7 @@
 """Check language rules against renamed packages, symbolic programs and physical holes."""
 
 import json
+from dataclasses import replace
 from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
@@ -12,16 +13,32 @@ import pytest
 from merlin.contracts.formulas import Symbols
 from merlin.contracts.hardware.placement import RowLayout
 from merlin.contracts.hardware.profile import Profile
+from merlin.contracts.isa.controller import ImmediateScan
 from merlin.contracts.isa.effects import action, hardware_loop, requires
-from merlin.contracts.isa.operands import Operand, describe
-from merlin.contracts.isa.rocc import Command, ConfiguredEncoding
+from merlin.contracts.isa.equations import Bytes, LoopInputs, Rows
+from merlin.contracts.isa.operands import InstructionCase, Operand, trace
+from merlin.contracts.isa.rocc import (
+    Command,
+    ConfiguredEncoding,
+    Form,
+    Instruction,
+    SourceRegisters,
+    packed,
+    word,
+)
 from merlin.contracts.isa.rocc_binding import RoCCBinding
+from merlin.contracts.isa.row_port import RowBuffer, ScalarPort
 from merlin.contracts.isa.rv32 import InstructionCatalog, RV32Arithmetic
+from merlin.contracts.isa.traversal import Launch, ProductStages
 from merlin.contracts.lint import check_python
-from merlin.contracts.numerics.arithmetic import evaluate_scalar, unsigned, word_equation
+from merlin.contracts.numerics.arithmetic import (
+    evaluate_scalar,
+    unsigned,
+    word_equation,
+)
 from merlin.contracts.numerics.declarations import BinaryFloat, ScalarArithmetic
 from merlin.contracts.numerics.integer import equation
-from merlin.contracts.programming import ImmediateRows, Memory
+from merlin.contracts.programming import Memory
 from merlin.contracts.structure import ENTRY_POINTS, check_structure
 
 ROOT = Path(__file__).parents[3]
@@ -105,16 +122,21 @@ def test_annotated_ports_and_invalid_metadata():
         pass
 
     with pytest.raises(ValueError, match="command setting"):
-        describe(wrong_setting)
+        trace(wrong_setting)
 
 
 def test_command_names_and_integer_subset():
     class Encoding(ConfiguredEncoding):
+        SET = Command(0, rtl="LATCH")
+
         def __init__(self):
             self.SHIFT = Command(1)
 
     encoding = Encoding()
     assert encoding.SHIFT.name == "SHIFT"
+    assert str(encoding.SET.state.mode) == "LATCH.mode"
+    with pytest.raises(ValueError, match="duplicate command"):
+        encoding.SET = Command(2)
     with pytest.raises(ValueError, match="duplicate command"):
         encoding.SHIFT = Command(3)
     catalog = InstructionCatalog()
@@ -189,26 +211,30 @@ def test_scalar_binding_checks_encoded_fields_and_live_rows():
     with pytest.raises(ValueError, match="named operations"):
         ScalarArithmetic(fmt, "rne", ())
 
-    registers = [
-        dict(register="a", fields=[dict(name=name, width=4) for name in ("src", "dst", "length")]),
-        dict(register="b", fields=[dict(name="func", width=1), dict(name="const", width=8)]),
-    ]
-    command = dict(id="apply", payloads=[dict(name="scalar", registers=registers)])
+    registers = SourceRegisters(packed(src=4, dst=4, length=4), packed(func=1, const=8))
+    form = Form("scalar", "Apply a scalar.", registers, cases=(InstructionCase([]),))
+    command = Instruction("apply", word(0x0b), 0, [form])
     memory = dict(bytes=64, banks=2, address_unit={"bytes": 4})
-    record = {"isa": {"instructions": [command]}, "sw": {"memories": {"local": memory}}, "nums": {}}
-    fields = dict(command="apply", payload="scalar", register="b", selector="func", immediate="const",
-                  row_count=("a", "length"), addresses=("src", "dst"), opcodes={"plus": 1}, live_buffers=2)
+    record = {"isa": {"instructions": [command.record(0)]}, "sw": {"memories": {"local": memory}}, "nums": {}}
+    scan = ImmediateScan("func", "const", "length", ("src", "dst"), {}, {})
+    fields = dict(instruction=command, scan=scan,
+                  opcodes={"plus": 1}, live_buffers=2, format=fmt.name,
+                  arithmetic=arithmetic, buffer=RowBuffer("window", "local", Rows(16), Bytes(4)))
 
     def bind(**changes):
-        ImmediateRows(**(fields | changes)).bind(record, mapping="offset", semantics="add", arithmetic=arithmetic,
-                                                format_name=fmt.name, memory="local", columns=4, tile_rows=2)
+        ScalarPort(**(fields | changes)).mapping("offset", semantics="add", tile_rows=2).bind(record)
 
     with pytest.raises(ValueError, match="selector"):
         bind(opcodes={"plus": 2})
     with pytest.raises(ValueError, match="widths"):
-        bind(immediate="func")
-    with pytest.raises(ValueError, match="has no"):
-        bind(addresses=("absent",))
+        bind(scan=replace(scan, immediate="func"))
+    with pytest.raises(ValueError, match="no such field"):
+        bind(scan=replace(scan, addresses=("absent", "dst")))
+    encoding = record["isa"]["instructions"][0]["payloads"][0]["registers"][0]["fields"][0]
+    with pytest.raises(ValueError, match="layout disagree"):
+        encoding["width"] += 1
+        bind()
+    encoding["width"] -= 1
     assert record["nums"] == {}
     bind()
     assert record["sw"]["elementwise_mappings"]["offset"]["max_rows"] == 8
@@ -219,12 +245,18 @@ def test_loop_transfer_binding_preserves_explicit_setup_effects():
     word = SimpleNamespace(selector=SimpleNamespace(offset=25, width=7))
     bus = RoCCBinding(word, "bus", "i", 0, (), ())
     bus.command("configure", requires="enabled")
-    controller = {"launch": {"configured_by": ["configure", "dimensions"]}}
-    counts = {"launch": {"steps": Symbols().height}}
-    with pytest.raises(ValueError, match="must agree"):
-        bus.with_loops(controllers=controller, counts=counts, transfers={})
-    result = bus.with_loops(controllers=controller, counts=counts, transfers={"launch": ({"in": 1}, {"out": 2})})
-    assert result["hardware_loops"]["launch"]["steps"] == "height"
+    controller = {"launch": {"kind": "launch", "configured_by": ["configure", "dimensions"], "slots": 1, "resets": {}}}
+    stages = ProductStages("INIT", "COMPUTE", "AGAIN")
+    height = Symbols().height
+    loop = Launch(
+        source="test", inputs=LoopInputs(shape={"n": height}), when=height > 0, overwrites={},
+        counts={"INIT": height, "COMPUTE": 1, "AGAIN": height - 1}, reads={"in": 1}, writes={"out": 2},
+    )
+    with pytest.raises(ValueError, match="one expansion"):
+        bus.products(controller, stages)
+    result = bus.products(controller, stages, launch=loop)
+    assert result["hardware_loops"]["launch"]["unrolls_to"]["INIT"] == "height"
+    assert result["memory_reads"]["launch"] == {"in": 1}
     assert result["command_effects"] == {"configure": {"requires": "enabled"}, "dimensions": {}}
     assert result["memory_writes"]["launch"] == {"out": 2}
     assert "dimensions" not in bus.record()["command_effects"]

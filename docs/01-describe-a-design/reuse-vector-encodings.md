@@ -51,21 +51,33 @@ Muon's floating-point rows list `(funct3, funct7)`. The two **multiply-add**
 instructions differ only in their rounding selector.
 
 ```python
-FP  = word(0x53, rd, rs1, rs2, selectors=(f3, f7))
-FMA = word(0x43, rd, rs1, rs2, rs3, selectors=(f3, f7))
-fp    = FP.table(FADD_S=(0, 0), FSUB_S=(0, 4), FMUL_S=(0, 8))
-fused = FMA.table(FMADD_S=(0, 0), FMADD_S_DYN=(7, 0))
+fp = word(0x53, rd, rs1, rs2, selectors=(f3, f7)).table(FADD_S=(0, 0), FSUB_S=(0, 4), FMUL_S=(0, 8))
+fused = word(0x43, rd, rs1, rs2, rs3, selectors=(f3, f7)).table(FMADD_S=(0, 0), FMADD_S_DYN=(7, 0))
 ```
 
-For a layout with a single selector, list only the mnemonics.
+Use the standard RISC-V load and store encodings for ordinary byte displacements.
 [Atlas](../../examples/designs/atlas/spec/isa_encoding.py) adds a scale load
 to its integer loads.
 
 ```python
-I_TYPE = RV32I.load_word.with_operands(RV32I.rd, RV32I.rs1, byte_offset)
-S_TYPE = RV32I.store_word.with_operands(RV32I.rs1, RV32I.rs2, store_offset)
-load  = I_TYPE.select(LB=0, LH=1, LW=2, LBU=4, LHU=5, SELD=6)
-store = S_TYPE.select(SB=0, SH=1, SW=2)
+byte_offset = signed("offset", RV32I.imm, unit="vmem_byte")
+store_offset = signed("offset", *RV32I.store_bits, unit="vmem_byte")
+store = RV32I.stores(store_offset)
+
+# SELD uses the ordinary byte offset but writes the same scale file as SELI.
+scale_dst = scale_register.write(11, 7)
+scale_bits = bits("scale_bits", 27, 20, unit="e8m0_bits")
+load = RV32I.loads(byte_offset, SELD=(6, scale_dst, RV32I.rs1, byte_offset))
+scale_immediate = load.form.with_operands(scale_dst, scale_bits).select(SELI=7)
+```
+
+The corresponding [Atlas ISA](../../examples/designs/atlas/spec/isa.py)
+takes standard behavior from the base ISA. A custom word in the same
+group needs its own description.
+
+```python
+self.riscv(encoding.branch)
+self.riscv(encoding.jump, extensions={"DELAY": "Delay the next scalar instruction by the encoded cycle count."})
 ```
 
 Next → [Declare instructions](declare-instructions.md)

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, TypeVar
 
 from ..indexed import Axis, Equation, Tensor, accumulate, outer_product, sum_over
-from ..isa.tile_words import TileEncoding
+from ..isa.fields import OperandField
+from ..isa.tile_words import TileEncoding, TileOp, TileSetters, TileWord
 from ..views import Record
 from .lanes import VectorMode
 
@@ -96,6 +98,13 @@ class GroupRead:
         return range(self.protected_through + 1, self.last + 1)
 
 
+_T = TypeVar("_T")
+
+
+def _setters(values: dict[str, _T]) -> tuple[_T, _T, _T, _T]:
+    return values.pop("precision"), values.pop("rows"), values.pop("columns"), values.pop("depth")
+
+
 @dataclass(frozen=True)
 class OuterAccumulator:
     """Column and row vectors occupy one register each. An accumulator row spans several."""
@@ -117,6 +126,36 @@ class OuterAccumulator:
     encoding: TileEncoding | None = None
     panel_reads: PanelReads | None = None
     row_writes: RowWrites | None = None
+
+    @classmethod
+    def encoded(cls, isa: type, *, mnemonic: Callable[[str], str] = str,
+                selector_slot: OperandField | None = None, signed: tuple[int, int] | None = None,
+                readout: tuple[int, int] | None = None, writes_on_width_change: int | None = None, **geometry) -> OuterAccumulator:
+        """Bind each physical word and its software name to the same effect, once."""
+        names: dict[str, str] = {}
+        words: dict[str, TileWord] = {}
+        for name, declaration in vars(isa).items():
+            if name.startswith("_"):
+                continue
+            if not isinstance(declaration, tuple) or len(declaration) != 2:
+                raise TypeError(f"{name}: expected a tile instruction")
+            op, word = declaration
+            if not isinstance(op, TileOp) or not isinstance(word, TileWord) or op.value in names:
+                raise ValueError(f"{name}: expected a distinct tile effect and word")
+            names[op.value], words[op.value] = mnemonic(name), word
+        control = setup = None
+        setters = {"precision", "rows", "columns", "depth"}
+        if signed is not None or readout is not None or writes_on_width_change is not None or setters.intersection(words):
+            if signed is None or readout is None or not setters.issubset(words):
+                raise ValueError("expected all tile setters and both precision modes")
+            control = TileControl(*_setters(names), 1 if writes_on_width_change is None else writes_on_width_change)
+            setup = TileSetters(*_setters(words), signed, readout)
+        if not {"update", "read_row"}.issubset(words):
+            raise ValueError("expected a signed outer product and a row read")
+        encoding = TileEncoding(**words, setup=setup, selector_slot=selector_slot)
+        return cls(**geometry, update=names["update"], read_row=names["read_row"],
+                   zero=names.get("zero"), write_row=names.get("write_row"), broadcast=names.get("broadcast"),
+                   discard=names.get("discard"), control=control, encoding=encoding)
 
     def __post_init__(self) -> None:
         if not isinstance(self.issue, TileIssue):
@@ -301,5 +340,7 @@ class TileGeometry:
         return Equation(out[i, j], accumulate(seed[i, j], sum_over(k, a[k, i] * b[k, j])), "wrap")
 
     def record(self) -> Record:
+        # Preserve the protocol of unlabelled fields when exporting nested encodings.
+        protocol = asdict(self.unit, dict_factory=lambda items: dict(item for item in items if item != ("choices", ())))
         return {"vector_role": self.role, "engine": self.engine, "edge": self.edge,
-                "protocol": asdict(self.unit), "update": self.equation(self.edge, self.edge, self.unit.depth).record()}
+                "protocol": protocol, "update": self.equation(self.edge, self.edge, self.unit.depth).record()}

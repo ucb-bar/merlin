@@ -9,7 +9,7 @@ from merlin.contracts.hardware.tiles import (
     TileIssue,
 )
 from merlin.contracts.isa.fields import bits
-from merlin.contracts.isa.tile_words import TileEncoding, TileWord
+from merlin.contracts.isa.tile_words import TileOp as tile
 
 PARENT = "saturn"
 
@@ -19,22 +19,21 @@ source = bits("vector", 24, 20)
 destination = bits("vector", 10, 7)
 lhs, rhs = index.renamed("lhs"), source.renamed("rhs")
 
-OPMACC      = TileWord(0xA2002057, (slot, lhs, rhs))
-OPMVIN      = TileWord(0xAA006057, (slot, index, source))
-# Row broadcast ignores the scalar index.
-OPMVINBCAST = TileWord(0xB2006057, (slot, source), ignored=(index,))
-OPMVOUT     = TileWord(0xBA006057, (destination, index, source.renamed("slot")))
 
-words = TileEncoding(update=OPMACC, write_row=OPMVIN, broadcast=OPMVINBCAST, read_row=OPMVOUT)
+class Instructions:
+    OPMACC      = tile.accumulate_outer(0xA2002057, slot, lhs, rhs)
+    OPMVIN      = tile.write_row(0xAA006057, slot, index, source)
+    OPMVINBCAST = tile.broadcast(0xB2006057, slot, source, ignored=(index,))
+    OPMVOUT     = tile.read_row(0xBA006057, destination, index, source.renamed("slot"))
 
-OPU = OuterAccumulator(
-    encoding=words,
+
+OPU = OuterAccumulator.encoded(
+    Instructions,
     operand_bits=8, accumulator_bits=32, slots=(1,),
     issue=TileIssue.NONEMPTY_VECTOR,  # VL enables the whole panel. It does not select a row count.
     # OuterProductSequencer.scala at 6295920 clears the left group on its first issue.
     panel_reads=PanelReads(inner="rhs", lhs_release="first"),
     row_writes=RowWrites(return_stages=2, reserved_registers=1, track_last=False),
-    update="OPMACC", write_row="OPMVIN", broadcast="OPMVINBCAST", read_row="OPMVOUT",
     row_register_limit=1 << destination.bit_width,  # bit 4 selects column transfers
 )
 

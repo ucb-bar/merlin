@@ -38,6 +38,7 @@ from .traversal import ProductStages
 
 if TYPE_CHECKING:
     from .host_interface import InterleavedStore
+    from .stencil import ImageWrite
 
 
 def clipped_span(axis: WindowAxis, stride: Formula, dilation: Formula) -> Formula:
@@ -352,25 +353,22 @@ class ChannelsLast(RasterProduct):
     """NHWC activations and results, HWIO filters, and a bias per output channel.
 
     All intermediate names belong to the traversal. Register fields enter only
-    through bind(), in tensor order. Pixel and channel group sizes are independent.
+    through the declared operands. Pixel and channel group sizes are independent.
     """
 
+    dma: TileDMA
     pitches: tuple[Formula, Formula, Formula]
 
     @classmethod
     def square(cls, dma: TileDMA, *, pitches: tuple[Formula, Formula, Formula]) -> ChannelsLast:
         """Both operands and the output share the array width and address generator."""
-        v = Symbols()
-        return cls.tiled(
-            pitches=pitches, pixels=v.DIM, channels=v.DIM, element=Bytes(dma.element),
-            address_limit=dma.loop_end, offset_limit=dma.offset_limit,
-        )
+        width = Symbols().DIM
+        return cls.tiled(dma, pitches=pitches, pixels=width, channels=width)
 
     @classmethod
     def tiled(
-        cls, *, pixels: Formula, channels: Formula | tuple[Formula, Formula], element: Bytes,
+        cls, dma: TileDMA, *, pixels: Formula, channels: Formula | tuple[Formula, Formula],
         pitches: tuple[Formula, Formula, Formula],
-        address_limit: Formula, offset_limit: Formula,
     ) -> ChannelsLast:
         """Pitches for input, filter and result are counted in bytes."""
         if len(set(map(str, pitches))) != 3 or not all(str(p).isidentifier() for p in pitches):
@@ -382,50 +380,44 @@ class ChannelsLast(RasterProduct):
         raster = Raster(SpatialTile(v.batches, v.orows, v.ocols, v.pochs), (v.out_rows, v.out_cols),
                         Bytes(output), pixels=pixels, channels=columns)
         filters = FilterSweep(FilterTile(v.krows, v.kcols, v.kchs, v.pochs),
-                              (v.kernel_dim, v.in_channels, weights), element, lanes=depth)
-        return cls(raster, filters, v.input, v.weights, v.bias, v.output, address_limit, offset_limit, pitches)
-
-    def bind(
-        self, *, image: tuple[Formula, Formula, Formula, Formula], result: tuple[Formula, Formula, Formula],
-        tile: tuple[Formula, Formula, Formula, Formula], reduction: tuple[Formula, Formula, Formula],
-        kernel: Formula, stride: Formula, padding: Formula, pitches: tuple[Formula, Formula, Formula],
-        bias_activation: tuple[Formula, Formula], filter_output: tuple[Formula, Formula],
-    ) -> LoopInputs:
-        bias, activation = bias_activation
-        weights, output = filter_output
-        n, h, w, c = image
-        rows, cols, outputs = result
-        return self.inputs(
-            batch_size=n, in_rows=h, in_cols=w, in_channels=c,
-            out_rows=rows, out_cols=cols, out_channels=outputs,
-            kernel_dim=kernel, stride=stride, padding=padding, tile=tile, reduction=reduction,
-            activation=activation, weights=weights, bias=bias, output=output,
-            strides=dict(zip(map(str, self.pitches), pitches, strict=True)),
-        )
+                              (v.kernel_dim, v.in_channels, weights), Bytes(dma.element), lanes=depth)
+        return cls(raster, filters, v.input, v.weights, v.bias, v.output, dma.loop_end, dma.offset_limit, dma, pitches)
 
     def filter_stationary(
-        self, stages: ProductStages, *, taps: Formula, dilation: Formula,
-        vertical: tuple[Formula, Formula], horizontal: tuple[Formula, Formula],
-        commands: tuple[str, ...], contiguous: Formula, depthwise: Formula, use_bias: Formula,
-        output: InterleavedStore,
-    ) -> Stage:
+        self, product: ImageWrite, stages: ProductStages, *, batch: Formula, padding: Formula,
+        tile: tuple[Formula, Formula, Formula, Formula], reduction: tuple[Formula, Formula, Formula],
+        taps: Formula, commands: tuple[str, ...], output: InterleavedStore,
+    ) -> tuple[LoopInputs, Stage]:
         """Hold each filter group across the raster. Fetch and issue use the same burst widths."""
+        product.channels_last()
+        conv, bias, y = product.convolution, product.bias, product.output
+        if bias.element_bytes is not None and (type(bias.element_bytes) is not int
+                                               or bias.element_bytes != self.dma.accumulator.bytes):
+            raise ValueError("bias elements must match the accumulator width")
+        x, w = conv.inputs, conv.weights
+        inputs = self.inputs(
+            batch_size=batch, in_rows=x.shape[0], in_cols=x.shape[1], in_channels=x.channels,
+            out_rows=y.shape[0], out_cols=y.shape[1], out_channels=y.channels,
+            kernel_dim=w.side, stride=conv.stride, padding=padding, tile=tile, reduction=reduction,
+            activation=x.base, weights=w.base, bias=bias.base, output=y.base,
+            strides=dict(zip(map(str, self.pitches), (x.pitch, w.pitch, y.pitch), strict=True)),
+        )
         v = Symbols()
         name, seed, store, configure = commands
         columns, width = v.block_len * v.DIM, v.block_len_acc * v.DIM
-        window = self.window(stride=v.stride, dilation=dilation, vertical=vertical, horizontal=horizontal)
+        window = self.window(stride=v.stride, dilation=conv.dilation, vertical=conv.vertical, horizontal=conv.horizontal)
         visits, counts = self.stationary(
             stages, taps=(v.pixels_per_row_eff, taps),
             load=(name, v.weight_och_step, columns, v.weight_loads), seed=(seed, v.bias_och_step, width),
             groups=v.new_weights, products=v.matmuls, remainder=v.last_pixels, store=store, configure=configure,
         )
         reads = self.read(
-            window.shape, (v.in_rows, v.in_cols, self.pitches[0]), contiguous=contiguous,
-            depthwise=depthwise, outputs=columns, bias_bytes=Bytes(v.acc_bytes), use_bias=use_bias,
+            window.shape, (v.in_rows, v.in_cols, self.pitches[0]), contiguous=negate(conv.decimate),
+            depthwise=w.channelwise, outputs=columns, bias_bytes=Bytes(v.acc_bytes), use_bias=negate(bias.skip),
         )
         writes = self.write(
             output.rows.port(v.paired, v.apart), output.sideband.write(output.emit),
             remainder=v.last_pixels, requires=output.requires,
         )
-        return Stage(equations=Equations(output.direct, window.equations, output.dma.bursts, visits),
-                     counts=counts, reads=reads, writes=writes)
+        return inputs, Stage(equations=Equations(output.direct, window.equations, self.dma.bursts, visits),
+                             counts=counts, reads=reads, writes=writes)

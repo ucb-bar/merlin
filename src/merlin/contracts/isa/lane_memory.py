@@ -12,7 +12,7 @@ from .effect_expression import Expr
 from .effects import footprint, serialized
 from .equations import Address, Bytes, Transfer
 from .fields import OperandField
-from .lane_ops import PortEffect, register_layout
+from .lane_ops import PortEffect, register_bank, register_inputs
 
 if TYPE_CHECKING:
     from ..hardware.mailbox import RegisterPage
@@ -171,6 +171,12 @@ class LaneFence:
                 **({"invalidate_fetch": True} if self.invalidate_fetch else {}),
                 **({"coalesce": True} if self.coalesce else {})}
 
+    def check(self, fields: set[str], registers: bool) -> None:
+        if self.selector:
+            self.selector.expressions(fields)
+        if bool(fields) != bool(self.selector) or registers:
+            raise ValueError("invalid lane fence: expected fixed or immediate-selected ordering")
+
     @classmethod
     def read(cls, mode: Record) -> LaneFence:
         try:
@@ -180,13 +186,12 @@ class LaneFence:
                          invalidate_fetch=row.get("invalidate_fetch", False), coalesce=row.get("coalesce", False),
                          acquire=tuple(row.get("acquire", ())),
                          selector=FenceMask(**row["selector"]) if "selector" in row else None)
-            if result.selector:
-                result.selector.expressions({f["name"] for f in mode["operands"]})
-            if (result.record() != row or bool(mode.get("operands")) != bool(result.selector)
-                    or mode.get("register_operands")
-                    or any(k in mode for k in ("payloads", "lane_operation", "mask_control", "vector_operation",
-                                                "vector_transfer", "lane_transfer", "local_barrier", "scalar"))):
-                raise ValueError("expected a fixed or immediate-selected memory fence")
+            from .encoding import register_effects
+
+            register_effects(mode)
+            result.check({f["name"] for f in mode.get("operands", ())}, bool(mode.get("register_operands")))
+            if result.record() != row:
+                raise ValueError("invalid memory fence fields")
             return result
         except (TypeError, KeyError, ValueError) as error:
             raise ValueError(f"{mode['id']}: invalid lane fence ({error})") from error
@@ -334,28 +339,21 @@ class AccessBinding:
     displacement: tuple[OperandField, ...]
 
     @classmethod
+    def bind(cls, rule: LaneTransfer, ports: tuple[RegisterOperand, ...], parts: tuple[OperandField, ...]) -> AccessBinding:
+        bank, zero = register_bank(ports)
+        base = rule.space.base
+        data, = (p.name for p in ports if p.name != base)
+        direction = "read" if rule.direction == "store" else "write"
+        if len(ports) != 2 or {p.name: p.access for p in ports} != {base: "read", data: direction}:
+            raise ValueError("expected a base and one data port")
+        if not 1 <= sum(f.bit_width for f in parts) <= rule.space.bits:
+            raise ValueError("expected a signed byte displacement")
+        return cls(rule, data, bank, zero, parts)
+
+    @classmethod
     def read(cls, mode: Record) -> AccessBinding:
         try:
-            rule = LaneTransfer.read(mode["lane_transfer"])
-            fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
-            ports = mode["register_operands"]
-            bank, zero = register_layout(ports, fields)
-            base = rule.space.base
-            data, = (p["field"] for p in ports if p["field"] != base)
-            direction = "read" if rule.direction == "store" else "write"
-            if (len(ports) != 2 or {p["field"]: p["access"] for p in ports} != {base: "read", data: direction}
-                    or any(k in mode for k in ("payloads", "lane_operation", "vector_operation", "vector_transfer",
-                                               "scalar", "mask_control"))):
-                raise ValueError("expected a base and one data port")
-            domain, = mode["operand_domains"]
-            parts = tuple(fields[key] for key in domain["fields"])
-            width = sum(f.bit_width for f in parts)
-            names = [base, data, *domain["fields"]]
-            if (len(names) != len(fields) or set(names) != fields.keys() or not 1 <= width <= rule.space.bits
-                    or domain["signed"] is not True or type(domain["step"]) is not int or domain["step"] != 1
-                    or (domain["minimum"], domain["maximum"]) != (-(1 << (width - 1)), (1 << (width - 1)) - 1)):
-                raise ValueError("expected a signed byte displacement")
-            return cls(rule, data, bank, zero, parts)
+            return cls.bind(LaneTransfer.read(mode["lane_transfer"]), *register_inputs(mode))
         except (TypeError, IndexError, KeyError, ValueError) as error:
             raise ValueError(f"{mode['id']}: invalid lane transfer ({error})") from error
 

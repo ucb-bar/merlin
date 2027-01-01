@@ -42,57 +42,38 @@ class RvvEncoding:
 
     arithmetic = VV.select(
         funct3=0b000,
-        VADD_VV   = 0x00,
-        VSUB_VV   = 0x02,
-        VMINU_VV  = 0x04,
-        VMIN_VV   = 0x05,
-        VMAXU_VV  = 0x06,
-        VMAX_VV   = 0x07,
+        VADD_VV   = 0x00,  VSUB_VV   = 0x02,
+        VMINU_VV  = 0x04,  VMIN_VV   = 0x05,
+        VMAXU_VV  = 0x06,  VMAX_VV   = 0x07,
 
-        VAND_VV   = 0x09,
-        VOR_VV    = 0x0A,
+        VAND_VV   = 0x09,  VOR_VV    = 0x0A,
         VXOR_VV   = 0x0B,
-        VSLL_VV   = 0x25,
-        VSRL_VV   = 0x28,
+        VSLL_VV   = 0x25,  VSRL_VV   = 0x28,
         VSRA_VV   = 0x29,
 
-        VSADDU_VV = 0x20,
-        VSADD_VV  = 0x21,
-        VSSUBU_VV = 0x22,
-        VSSUB_VV  = 0x23,
+        VSADDU_VV = 0x20,  VSADD_VV  = 0x21,
+        VSSUBU_VV = 0x22,  VSSUB_VV  = 0x23,
     )
 
     reductions = VV.select(
         funct3=0b010,
         VREDSUM_VS  = 0x00,
-        VREDAND_VS  = 0x01,
-        VREDOR_VS   = 0x02,
+        VREDAND_VS  = 0x01,  VREDOR_VS   = 0x02,
         VREDXOR_VS  = 0x03,
-        VREDMINU_VS = 0x04,
-        VREDMIN_VS  = 0x05,
-        VREDMAXU_VS = 0x06,
-        VREDMAX_VS  = 0x07,
+        VREDMINU_VS = 0x04,  VREDMIN_VS  = 0x05,
+        VREDMAXU_VS = 0x06,  VREDMAX_VS  = 0x07,
     )
 
-    floating = VV.select(
-        funct3=0b001,
-        VFADD_VV = 0x00,
-        VFSUB_VV = 0x02,
-        VFMUL_VV = 0x24,
-    )
-
+    floating = VV.select(funct3=0b001, VFADD_VV=0x00, VFSUB_VV=0x02, VFMUL_VV=0x24)
     multiply = VV.select(funct3=0b010, VMUL_VV=0x25)
 
     # Extension uses the vs1 position to select width and signedness.
     EXT = InstructionForm(OP_V, (vd, vs2, vm), (f3, f6, vs1.slot("source")))
     extend = EXT.select(
         funct3=0b010, funct6=0x12,
-        VZEXT_VF8 = 2,
-        VSEXT_VF8 = 3,
-        VZEXT_VF4 = 4,
-        VSEXT_VF4 = 5,
-        VZEXT_VF2 = 6,
-        VSEXT_VF2 = 7,
+        VZEXT_VF8 = 2,  VSEXT_VF8 = 3,
+        VZEXT_VF4 = 4,  VSEXT_VF4 = 5,
+        VZEXT_VF2 = 6,  VSEXT_VF2 = 7,
     )
 
     # Memory funct3 encodes element width. Values 1 through 4 are unused here.

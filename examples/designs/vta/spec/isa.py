@@ -1,7 +1,7 @@
-"""The Xilinx fetch, load, compute and store pipeline wired by vivado.tcl."""
+"""Packet issue order, queue selection and DMA effects of the Xilinx interface."""
 
 from merlin.contracts.isa.packets import InstructionCatalog
-from merlin.contracts.isa.pipeline import Pipeline, Route, TileDMA
+from merlin.contracts.isa.pipeline import Pipeline, Queue, TileDMA
 
 from .config import CONFIG
 from .isa_encoding import SIGNALS, WAITS, VtaEncoding
@@ -12,8 +12,9 @@ class VtaISA(InstructionCatalog):
     encoding = VtaEncoding
     port = encoding.port
 
+    load, compute, store = Queue("load"), Queue("compute"), Queue("store")
     pipeline = Pipeline(
-        engines=("load", "compute", "store"),
+        engines=(load.name, compute.name, store.name),
         queue_depth=CONFIG.queue_depth, token_depth=CONFIG.token_depth,
         waits=WAITS, signals=SIGNALS,
         dma=TileDMA(
@@ -21,23 +22,19 @@ class VtaISA(InstructionCatalog):
             byteorder="little", padding=("top", "bottom", "left", "right"),
         ),
         routes=(
-            # LOAD of microcode or accumulator data goes through the compute queue.
-            Route("LOAD", "load",    "read", "input",     select=encoding.inputs, layout="padded"),
-            Route("LOAD", "load",    "read", "weight",    select=encoding.weights),
-            Route("LOAD", "compute", "read", "microcode", select=encoding.microcode, layout="linear"),
-            Route("LOAD", "compute", "read", "acc",       select=encoding.sums, layout="padded"),
+            load.read("LOAD", "input", select=encoding.inputs, layout="padded"),
+            load.read("LOAD", "weight", select=encoding.weights),
+            compute.read("LOAD", "microcode", select=encoding.microcode, layout="linear"),
+            compute.read("LOAD", "acc", select=encoding.sums, layout="padded"),
 
-            Route("GEMM", "compute", "execute"),
-            Route("ALU",  "compute", "execute"),
-
-            Route("STORE", "store", "write", "output"),
-            Route("FINISH", "compute", "complete"),
+            compute.execute("GEMM"),
+            compute.execute("ALU"),
+            store.write("STORE", "output"),
+            compute.complete("FINISH"),
         ),
     )
 
 
-CATALOG = VtaISA()
-ISA = CATALOG.build()
 UNRESOLVED = (
     "GEMM follows the Xilinx implementation. The C++ simulator uses different reset readout semantics.",
     "Select only min, max, add and signed shift. Fetch stalls and physical timing are unqualified.",

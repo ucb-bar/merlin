@@ -75,10 +75,5 @@ class InstructionCatalog:
     def dependencies(cls, packet: bytes) -> Handshake:
         return cls.pipeline.route(*cls.port.unpack(packet))[1]
 
-    def family(self, port: PacketPort) -> None:
-        if hasattr(self, "port"):
-            raise ValueError("packet layout already bound")
-        self.port = port
-
     def build(self) -> list[Record]:
         return [dict(mode, byteorder=self.port.byteorder, operand_domains=[]) for mode in self.port.modes()]

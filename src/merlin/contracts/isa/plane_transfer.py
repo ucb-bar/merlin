@@ -9,6 +9,7 @@ from functools import lru_cache
 from ..formulas import Formula, all_of, implies, maximum, select
 from ..views import Record
 from .effect_expression import Expr
+from .issue_rules import LoadPlane
 
 _FIELDS = ("selector", "base", "start", "rows", "width", "pitch", "gated")
 
@@ -26,10 +27,9 @@ class PlaneGeometry:
     bank: Formula
 
     @classmethod
-    def bind(cls, rule: Record) -> PlaneGeometry:
-        values = tuple(rule[name] for name in _FIELDS)
-        return _geometry(values, len(rule["planes"]), rule["alignment"], rule["capacity"], rule["banks"],
-                         rule["address_bits"])
+    def bind(cls, rule: LoadPlane) -> PlaneGeometry:
+        names = (rule.selector, rule.base, rule.start, rule.rows, rule.width, rule.pitch, rule.gated)
+        return _geometry(names, len(rule.planes), rule.alignment, rule.capacity, rule.banks, rule.address_bits)
 
 
 @lru_cache(maxsize=128)

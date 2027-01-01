@@ -42,6 +42,7 @@ class PitchedPlane:
     pitch: OperandField
     count: OperandField
     address_bits: int | None = None
+    beat_bytes: int | None = None
 
     def __post_init__(self) -> None:
         fields = (self.address, self.pitch, self.count)

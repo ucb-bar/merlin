@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ..formulas import Formula, all_of, bits, sext
@@ -13,114 +12,102 @@ from ..programming import (
     MatrixOperands,
     RegisterFile,
     Step,
+    register_state,
 )
 from ..views import Record
-from .rv32 import InstructionCatalog, RegisterBankEncoding, SignedOperand
+from .operands import Value
+from .rv32 import (
+    Commands,
+    Instruction,
+    InstructionCatalog,
+    SignedOperand,
+)
 
 
-@dataclass(frozen=True, kw_only=True)
 class RegisterProducts:
-    """A family of matrix engines with a common register interface."""
+    """Bind a register product once, then use the same equations for placement and traffic."""
 
-    activation: RegisterBankEncoding
-    weights: RegisterBankEncoding
-    sums: RegisterBankEncoding
-    push: str
-    first: str
-    accumulate: str
-    pop: str
-    seed: str | None = None
-    transpose_weights: bool = False
-
-    def unit(
-        self,
-        isa: InstructionCatalog,
-        name: str,
-        *,
-        suffix: str,
-        product: MatrixProduct,
-        result: Record,
-        timing: IssueTiming,
-    ) -> MatrixCapability:
-        def file(bank: RegisterBankEncoding) -> RegisterFile:
-            return RegisterFile(bank.register_file, bank.storage)
-
-        weights, sums = file(self.weights), file(self.sums)
-
-        def step(command: str) -> Step:
-            return Step.selecting(isa[command + suffix], weights, sums)
-
-        return MatrixCapability(
-            name,
-            product.tile,
-            MatrixOperands(file(self.activation), weights, sums),
-            product.arithmetic,
-            result,
-            family=product.family,
-            load_weights=step(self.push),
-            load_seed=step(self.seed) if self.seed else None,
-            first_product=step(self.first),
-            next_product=step(self.accumulate),
-            readout=step(self.pop),
-            tracker=timing,
-            transpose_weights=self.transpose_weights,
-        )
-
-    def commands(
-        self,
-        instructions: Record,
-        *,
-        selector: str,
-        engines: Mapping[str, int],
-        variants: Mapping[str, object],
-        conversions: tuple[str, ...] = (),
-    ) -> ProductCommands:
-        """Check the encoded selector, mathematical operation and slot access for every engine."""
-        if not engines or len(set(engines.values())) != len(engines):
-            raise ValueError("expected distinct matrix engine selectors")
-        products = {self.first, self.accumulate}
-        required = {self.push, self.pop, *products, *((self.seed,) if self.seed else ())}
-        if required - variants.keys() or not self.weights.name:
+    def __init__(self, isa: InstructionCatalog, layout: Commands, *, conversions: tuple[str, ...] = ()) -> None:
+        if layout.variants is None:
+            raise ValueError("expected a replicated matrix register interface")
+        selector, engines = layout.variants
+        self.engines = dict(engines)
+        # Infer register roles from the first copy. Check every copy against it below.
+        suffix = next(iter(engines))
+        commands = {base: isa[base + suffix] for base in layout.selectors}
+        product = next((op.tile for op in commands.values() if op.tile.operation == "matmul"), None)
+        if product is None or len(product.sources) != 2 or not isinstance(product.sources[1].at, Value):
+            raise ValueError("expected a two-input matrix product with a weight slot")
+        self.slot = product.sources[1].at.field()
+        a, b, c = (tile.memory for tile in (*product.sources, product.destination))
+        state = register_state(isa)
+        if len({a, b, c}) != 3 or not {a, b, c} <= state.keys():
+            raise ValueError("expected three distinct declared matrix register files")
+        self.activation, self.weights, self.sums = (RegisterFile(name, state[name]) for name in (a, b, c))
+        transfers = {(a, b): "weights", (a, c): "seed", (c, a): "readout"}
+        self.roles: dict[str, str] = {}
+        if type(product.sources[1].transposed) is not bool:
+            raise ValueError("expected a fixed weight orientation")
+        self.transpose = product.sources[1].transposed
+        for base, op in commands.items():
+            eq = op.tile
+            dst, sources = eq.destination, eq.sources
+            if dst.transposed is not False:
+                raise ValueError(f"{op.name}: expected a direct destination")
+            if eq.operation == "matmul":
+                if (len(eq.value.reads) != 2 or [x.memory for x in sources] != [a, b] or dst.memory != c
+                        or sources[0].transposed is not False
+                        or sources[1].transposed is not self.transpose or type(dst.accumulate) is not bool):
+                    raise ValueError(f"{op.name}: inconsistent matrix product")
+                role = "next" if dst.accumulate else "first"
+            else:
+                if len(sources) != 1 or dst.accumulate is not False or sources[0].transposed is not False:
+                    raise ValueError(f"{op.name}: expected a matrix transfer")
+                role = transfers.get((sources[0].memory, dst.memory), "")
+                if eq.operation in conversions and eq.operation != "move" and role in ("seed", "readout"):
+                    continue
+                if not role or eq.operation != "move" or len(eq.value.reads) != 1:
+                    raise ValueError(f"{op.name}: unexpected matrix transfer")
+            if role in self.roles:
+                raise ValueError(f"{op.name}: ambiguous {role} command")
+            self.roles[role] = base
+        if not {"weights", "first", "next", "readout"} <= self.roles.keys():
             raise ValueError("incomplete register product interface")
-        result = ProductCommands(self.weights.name, [], [], {}, {})
-        for base in variants:
+
+        # The traffic view follows selector order, even if decode groups commands by engine.
+        self.instructions: dict[str, Instruction] = {}
+        self.products: list[str] = []
+        self.moves: list[str] = []
+        self.reads: dict[str, int] = {}
+        self.writes: dict[str, int] = {}
+        for base, op in commands.items():
+            multiply = op.tile.operation == "matmul"
+            access = "write" if base == self.roles["weights"] else "read" if multiply else None
+            slots = [(p.name, p.access) for p in op.registers if p.register_file == b]
+            if slots != ([(self.slot, access)] if access else []):
+                raise ValueError(f"{op.name} has an inconsistent weight slot")
             for suffix, number in engines.items():
                 key = base + suffix
-                command = instructions[key]
-                if command["fixed"].get(selector) != number:
-                    raise ValueError(f"{key} disagrees with the engine selector")
-                meaning = {case.get("identity") or case["op"] for case in command["cases"]}
-                if base in products and meaning == {"matmul"}:
-                    result.products.append(key)
-                elif base not in products and len(meaning) == 1 and meaning <= {"move", *conversions}:
-                    result.moves.append(key)
-                else:
-                    raise ValueError(f"{key} has an unexpected matrix operation")
-                slots = [
-                    operand
-                    for operand in command.get("register_operands", ())
-                    if operand["register_file"] == self.weights.register_file
-                ]
-                expected = "write" if base == self.push else "read" if base in products else None
-                if slots or expected:
-                    if (
-                        len(slots) != 1
-                        or slots[0]["field"] != result.slot
-                        or slots[0]["access"] != expected
-                        or expected is None
-                    ):
-                        raise ValueError(f"{key} has an inconsistent weight slot")
-                    (result.writes if expected == "write" else result.reads)[key] = number
-        return result
+                member = isa[key]
+                if (member.form != layout.form or member.operands != layout.ports(base) or member.tile is not op.tile
+                        or member.selectors != {**layout.selectors[base], selector.name: number}):
+                    raise ValueError(f"{key} disagrees with the replicated instruction")
+                self.instructions[key] = member
+                (self.products if multiply else self.moves).append(key)
+                if access:
+                    (self.writes if access == "write" else self.reads)[key] = number
 
-
-@dataclass(frozen=True)
-class ProductCommands:
-    slot: str
-    products: list[str]
-    moves: list[str]
-    reads: dict[str, int]
-    writes: dict[str, int]
+    def unit(self, name: str, *, suffix: str, product: MatrixProduct, result: Record, timing: IssueTiming) -> MatrixCapability:
+        if suffix not in self.engines:
+            raise ValueError(f"unknown matrix engine {suffix}")
+        steps = {role: Step.selecting(self.instructions[base + suffix], self.weights, self.sums)
+                 for role, base in self.roles.items()}
+        return MatrixCapability(
+            name, product.tile, MatrixOperands(self.activation, self.weights, self.sums), product.arithmetic, result,
+            family=product.family, load_weights=steps["weights"], load_seed=steps.get("seed"),
+            first_product=steps["first"], next_product=steps["next"], readout=steps["readout"],
+            tracker=timing, transpose_weights=self.transpose,
+        )
 
 
 @dataclass(frozen=True, kw_only=True)

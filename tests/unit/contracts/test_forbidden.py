@@ -6,11 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from tests.assertions import raises
-
 from merlin.contracts import load_design
-from merlin.contracts.isa.policy import ForbiddenInstruction, forbidden, instruction_uses, refuse, violations
 from merlin.contracts.dialects.machine import isa_digest, machine_files, operations
+from merlin.contracts.isa.policy import (
+    ForbiddenInstruction,
+    forbidden,
+    instruction_uses,
+    refuse,
+    violations,
+)
+from tests.assertions import raises
 
 DESIGNS = Path(__file__).resolve().parents[3] / "examples" / "designs"
 LOOPS = {"LOOP_WS", "LOOP_WS_CONFIG_BOUNDS", "LOOP_WS_CONFIG_ADDRS_AB", "LOOP_WS_CONFIG_ADDRS_DC",
@@ -115,21 +120,31 @@ def test_the_generated_machine_carries_the_policy_and_its_hash_covers_it():
 
 
 def test_controller_class_follows_decorated_instructions_and_preserves_decode_order():
-    from merlin.contracts.isa.rocc import InstructionCatalog, SourceRegisters, word
+    from merlin.contracts.isa.rocc import (
+        Command,
+        InstructionCatalog,
+        SourceRegisters,
+        word,
+    )
+
+    class Codes:
+        START = Command(1, SourceRegisters())
+        LOOP_COUNTER = Command(2, SourceRegisters())
+        WRONG = Command(3, SourceRegisters())
 
     catalog = InstructionCatalog()
-    command = catalog.family(word(0x7B))
 
-    @command("START", funct=1, operands=SourceRegisters(), hw_ctrl=True)
-    def launch():
+    @catalog.family(word(0x7B), hw_ctrl=True).instruction(Codes)
+    def START():
         """Start the engine."""
 
-    command("LOOP_COUNTER", "Read a counter.", funct=2, operands=SourceRegisters())
+    command = catalog.family(word(0x7B))
+    command(Codes.LOOP_COUNTER, "Read a counter.")
     first, second = catalog.build()
     assert first["hw_ctrl"] and "hw_ctrl" not in second
     assert (first["priority"], second["priority"]) == (0, 1)
     with pytest.raises(ValueError, match="hw_ctrl"):
-        command("WRONG", funct=3, hw_ctrl="false")
+        command(Codes.WRONG, "Test.", hw_ctrl="false")
 
 
 def test_study_veto_tightens_the_design_only(monkeypatch):

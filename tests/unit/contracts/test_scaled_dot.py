@@ -11,16 +11,7 @@ from merlin.contracts.numerics.blocks import (
     PackedLayout,
 )
 from merlin.contracts.numerics.declarations import BinaryFloat, Float
-from merlin.contracts.numerics.scaled import (
-    BlockProduct,
-    LanePrecision,
-    LaneSchedule,
-    ScaledDot,
-    Truncate,
-    first,
-    next_,
-    remaining,
-)
+from merlin.contracts.numerics.scaled import BlockProduct, ScaledDot, Truncate
 
 
 def test_unequal_lane_groups_and_unavailable_modes():
@@ -28,17 +19,37 @@ def test_unequal_lane_groups_and_unavailable_modes():
     result = BinaryFloat("fp16.raw", 5, 10, 15)
     layout = PackedLayout(activation="columns", weight="rows")
     source = PackedFormat("byte", byte, 5, 1, (6,), layout)
-    product = BlockProduct("dot", source, Truncate(2, flush_below_exp=-8), "example_dot", "External reference")
+    product = BlockProduct("dot", source, Truncate(2, flush_below_exp=-8))
     scales = BlockScale(elements=12, bias=127, minimum_absmax=2.0**-16, nonfinite_code=255)
-    lanes = LaneSchedule((6,), ((2, 4, 3), (3, 5, 6)))
-    precision = LanePrecision(first(2, Float(e=4, m=3)), next_(3, Float(e=5, m=6)), remaining(result))
-    assert precision.schedule(6, accumulator=result) == lanes
+    lanes = (Float(e=4, m=3),) * 2 + (Float(e=5, m=6),) * 3 + (result,)
+
+    def dot(a, b, scale_a, scale_b, old, clip):
+        total = 0
+        for i, fmt in enumerate(lanes):
+            term = clip(a[i] * b[i])
+            total = fmt.round(fmt.round(total) + fmt.round(term))
+        return result.round(old + result.round(total * scale_a * scale_b))
+
+    arithmetic = ScaledDot(accumulator=result, scale=scales, direct=product, accumulate=dot)
+    from merlin.contracts.isa.operands import Tile, own
+
+    x, y = Tile("line"), Tile("filter")
+    indices = own.j, own.n, own.channel
+    with pytest.raises(ValueError, match="name the scaled product"):
+        arithmetic(x, y, scales=indices)
+    weighted = replace(arithmetic, operation="weighted")
+    result_op = weighted(x, y, scales=indices)
+    assert result_op.identity == "weighted" and result_op.reads == (x, y, *indices)
+    with pytest.raises(ValueError, match="three scale indices"):
+        weighted(x, y, scales=indices[:2])
+    valid = lanes
+    lanes = (replace(byte, bias=0),) + valid[1:]
     with pytest.raises(ValueError, match="bias"):
-        LanePrecision(first(1, replace(byte, bias=0)), remaining(result))
+        replace(arithmetic)
+    lanes = valid
     assert E8M0(block=12, minimum_absmax=2.0**-16) == scales
-    with pytest.raises(ValueError, match="remaining"):
-        precision.schedule(6, accumulator=byte)
-    arithmetic = ScaledDot(accumulator=result, scale=scales, direct=product, lanes=(lanes,))
+    with pytest.raises(ValueError, match="expected"):
+        replace(arithmetic, accumulator=byte)
     assert replace(arithmetic, intermediate=byte).intermediate == byte
     with pytest.raises(ValueError, match="bias"):
         replace(arithmetic, intermediate=replace(byte, bias=0))
@@ -69,10 +80,14 @@ def test_unequal_lane_groups_and_unavailable_modes():
     )
     with pytest.raises(ValueError, match="mesh"):
         arithmetic.policy(8, source, vector=result)
+    lanes = (byte,) * 6
     with pytest.raises(ValueError, match="last lane"):
-        replace(arithmetic, lanes=(LaneSchedule((6,), ((6, 4, 3),)),))
-    with pytest.raises(ValueError, match="one lane schedule"):
-        replace(arithmetic, lanes=(lanes, lanes))
+        replace(arithmetic)
+    lanes = valid
+    with pytest.raises(ValueError, match="term order"):
+        replace(arithmetic, accumulate=lambda a, *args: dot(a[::-1], *args))
+    with pytest.raises(ValueError, match="expected"):
+        replace(arithmetic, accumulate=lambda a, b, sa, sb, old, clip: dot(a, b, sa, sb, old, lambda x: x))
     with pytest.raises(ValueError, match="unknown projection"):
         arithmetic.select("missing")
     with pytest.raises(ValueError, match="saturation"):
@@ -82,7 +97,7 @@ def test_unequal_lane_groups_and_unavailable_modes():
 def test_projection_selection_and_precision_boundaries():
     from examples.designs.mx_gemmini.spec import nums
 
-    for fmt in nums.DOT.formats:
+    for fmt in nums.dot.formats:
         for width in (4, 8, 16, 32):
             if width not in fmt.decoder_meshes:
                 with pytest.raises(ValueError, match="mesh"):

@@ -7,6 +7,7 @@ import pytest
 
 from merlin.contracts.architecture import (
     Compute,
+    Execution,
     Halt,
     Storage,
     SystolicArchitecture,
@@ -24,16 +25,15 @@ from merlin.contracts.dataflow import (
 from merlin.contracts.formulas import Formula, Symbols
 from merlin.contracts.hardware.configuration import DMA
 from merlin.contracts.hardware.storage import SRAM
-from merlin.contracts.isa.block_stream import Retained
 from merlin.contracts.isa.effects import action
 from merlin.contracts.isa.equations import Address, Bytes, Equations
-from merlin.contracts.isa.rocc import SourceRegisters, bits
+from merlin.contracts.isa.rocc import Form, Instruction, SourceRegisters, bits, word
 from merlin.contracts.isa.rv32 import RV32I, Commands
 from merlin.contracts.isa.traffic import Traffic
 from merlin.contracts.isa.traversal import Bursts, TileGrid
 from merlin.contracts.isa.word_stream import ordered_commands
 from merlin.contracts.iteration import MATMUL
-from merlin.contracts.programming import Memory
+from merlin.contracts.programming import Memory, SoftwareTarget
 from merlin.contracts.structure import component_specs
 
 DESIGNS = Path(__file__).parents[3] / "examples/designs"
@@ -62,9 +62,13 @@ def test_issue_permissions_are_independent_of_permitted_handoffs():
 def test_ports_share_the_same_verified_layout():
     ram = Memory("ram", 128, 8, 8, "byte", banks=2)
     assert Storage((ram,))["ram"] is ram
-    assert Storage((replace(ram, rtl_fact="buf.cells"),)).rtl == {"ram": "buf.cells"}
+    device = SoftwareTarget("sample", None, Storage((ram,)), Compute(), Transfers(), Execution())
+    physical = replace(ram, rtl_fact="buf.cells")
+    assert replace(device, storage=Storage((physical,))).physical_stores == {"ram": "buf.cells"}
+    with pytest.raises(ValueError, match="duplicate memory"):
+        _ = replace(device, storage=Storage((physical, physical))).physical_stores
     with pytest.raises(ValueError, match="physical store"):
-        _ = Storage((ram,)).rtl
+        _ = device.physical_stores
     with pytest.raises(ValueError, match="single matrix or indexed"):
         Compute().standalone("empty")
     with pytest.raises(ValueError, match="unique"):
@@ -106,28 +110,30 @@ def test_row_limit_does_not_widen_physical_read_packets():
         Pair(Geometry(), None).storage()
 
 
-def test_retained_bits_and_protocol_fields_are_checked_against_encoding():
+def test_protocol_fields_are_checked_against_encoding():
     registers = SourceRegisters(rs1=(bits("keep", 1), bits("format", 5, 2)))
-    state = Retained("WRITE", "mode", registers, preserve_when="keep")
-    assert str(state.fields.format) == "WRITE.mode.keep0.format"
-    with pytest.raises(ValueError, match="Boolean"):
-        replace(state, preserve_when="format")
-    with pytest.raises(ValueError, match="no such"):
-        _ = state.fields.typo
-    form = {"name": "mode", "registers": registers.records()}
-    port = Traffic([{"id": "WRITE", "payloads": [form]}], {})
+    form = Form("mode", "Set output mode", registers)
+    port = Traffic([Instruction("WRITE", word(0x2B), 0, [form])], {})
     port.add("config", "WRITE", operation=action("configure", output="mode.typo"))
     with pytest.raises(ValueError, match="protocol field"):
         port.check_operations()
 
 
 def test_decode_families_are_joined_by_selector():
+    from merlin.contracts.isa.rv32 import InstructionCatalog
+
     word = RV32I.custom(0x5B, function=(31, 28))
     left = Commands.by(word, "function", FILL=5, SEND=1)
     right = Commands.by(word, "function", RESET=3)
-    assert ordered_commands(left, right) == ("SEND", "RESET", "FILL")
+    isa = InstructionCatalog()
+    isa.family(left, FILL="fill", SEND="send")
+    isa.family(right, RESET="reset")
+    commands = {op.name: op for op in isa.instructions}
+    assert tuple(op.name for op in ordered_commands(commands, left, right)) == ("SEND", "RESET", "FILL")
+    with pytest.raises(ValueError, match="encoding"):
+        ordered_commands(commands, left, Commands.by(word, "function", RESET=2))
     with pytest.raises(ValueError, match="unambiguous"):
-        ordered_commands(left, left)
+        ordered_commands(commands, left, left)
 
 
 def test_tile_ports_have_one_source_for_burst_counts_and_ranges():

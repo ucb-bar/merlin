@@ -6,7 +6,7 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.isa.execution import remember
-from merlin.contracts.isa.operands import Value, behavior, last, partial_update, update_only, updated_fields
+from merlin.contracts.isa.operands import Value, last, partial_update, trace, update_only, updated_fields
 from merlin.verification.command_stream import Machine, Unset
 from merlin.verification.reorder import ReorderError
 from merlin.verification.rewrite import _steps
@@ -17,7 +17,7 @@ def test_programmable_patch_uses_direct_fields_only():
         if patch:
             update_only(pitch, height)
 
-    form = behavior(setup)
+    form = trace(setup).record()
     assert partial_update(form) == ("patch", ("pitch", "height"))
     assert updated_fields(form, {"patch": 1, "mode": 0, "pitch": 2, "height": 1}) == ("pitch", "height")
     assert updated_fields(form, {"patch": 0, "mode": 1}) == ("patch", "mode")
@@ -38,14 +38,14 @@ def test_programmable_patch_uses_direct_fields_only():
 
     for bad in (computed, duplicate, previous):
         with pytest.raises(ValueError, match="distinct fields"):
-            behavior(bad)
+            trace(bad).record()
 
     def ambiguous(patch: Value, pitch: Value):
         if patch and pitch:
             update_only(pitch)
 
     with pytest.raises(ValueError, match="positive flag"):
-        partial_update(behavior(ambiguous))
+        partial_update(trace(ambiguous).record())
 
 
 def test_banks_unknown_flags_and_relative_values():

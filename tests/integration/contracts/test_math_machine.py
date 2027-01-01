@@ -7,7 +7,7 @@ import pytest
 
 from merlin.compiler.semantic.saturation import Budget, saturate
 from merlin.contracts import Design, load_design, write_design
-from merlin.contracts.architecture import Compute
+from merlin.contracts.architecture import Compute, Execution, Storage, Transfers
 from merlin.contracts.indexed import Axis, Equation, Tensor, max_zero, sum_over
 from merlin.contracts.kernels import Kernel, kernels
 from merlin.contracts.numerics.arithmetic import signed
@@ -42,7 +42,7 @@ def machine(*units, connected=True):
     if connected and {"filter", "vector"} <= set(units):
         flow = hw["filter"].engine("stream").feeds(hw["vector"].engine("lanes"))
     memory = (Memory("bytes", 4096, 4, 4, "byte", banks=1), Memory("words", 4096, 4, 1, "word", banks=1))
-    software = SoftwareTarget("fixture", None, memory, (), (), {}, (), indexed=compute.indexed, flow=flow)
+    software = SoftwareTarget("fixture", None, Storage(memory), compute, Transfers(), Execution(), flow=flow)
     instructions = [{"id": binding.instruction, "priority": i, "encoding": "word", "width": 32,
                      "mask": 0xffffffff, "match": i + 1, "operands": [], "operand_domains": []}
                     for i, binding in enumerate(compute.indexed)]

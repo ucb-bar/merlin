@@ -18,6 +18,13 @@ if TYPE_CHECKING:
     from .components import Component
 
 
+def widths(**fields: int | None) -> dict[str, int]:
+    """Narrow named payload fields. Absent fields must be zero on the parent wire."""
+    if any(width is not None and (type(width) is not int or width <= 0) for width in fields.values()):
+        raise ValueError("expected a positive field width or None for an absent field")
+    return {field: 0 if width is None else width for field, width in fields.items()}
+
+
 @dataclass(frozen=True)
 class RegisterPage:
     """A local register page and the bits ORed into physical addresses by the fabric."""

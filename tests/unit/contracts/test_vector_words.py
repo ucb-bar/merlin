@@ -16,7 +16,6 @@ from merlin.contracts.isa.encoding import decode, encode
 from merlin.contracts.isa.fields import bits
 from merlin.contracts.isa.rv32 import (
     Commands,
-    Format,
     InstructionCatalog,
     InstructionForm,
     RegisterBankEncoding,
@@ -125,12 +124,35 @@ def test_lane_equation_uses_the_declared_register_order():
     class Samples:
         DIFFERENCE = Lane(out).write(Lane(x) - Lane(y))
 
-    catalog.equations(Samples, codes, bypass=mask)
+    with pytest.raises(ValueError, match="predicate bypass"):
+        catalog.equations(Samples, codes)
+    catalog.mask = mask
+    catalog.equations(Samples, codes)
     result = VectorBinding.read(catalog.build()[0])
     assert result.ports.sources == ("signal", "baseline")
     assert result.rule.record()["function"] == {"word": "sub"}
+    class Encoding:
+        samples = codes
+
+    class Sensor(InstructionCatalog, encoding=Encoding):
+        class Reading:
+            DIFFERENCE = Lane(out).write(Lane(x) - Lane(y))
+
+    Sensor.mask = mask
+    assert Sensor().build() == catalog.build()
+
+    class Reversed(Sensor):
+        class Reading:
+            DIFFERENCE = Lane(out).write(Lane(y) - Lane(x))
+
+    class Duplicate(Sensor):
+        Signal = Samples
+        Baseline = Reversed.Reading
+
     with pytest.raises(ValueError, match="source order"):
-        catalog.vector_arithmetic(codes, bypass=mask, DIFFERENCE=Lane(out).write(Lane(y) - Lane(x)))
+        Reversed()
+    with pytest.raises(ValueError, match="duplicate equation"):
+        Duplicate()
 
 
 def test_scalar_controls_keep_their_encoded_operands():
@@ -171,7 +193,7 @@ def test_tile_equation_binds_direct_sources_in_order():
 
     bank = RegisterBankEncoding("samples", count=8)
     ports = bank.write(9, 7, name="out"), bank.read(17, 15, name="signal"), bank.read(22, 20, name="baseline")
-    codes = Format(0x0B, ports, function=bits("function", 14, 12)).select(DIFFERENCE=3)
+    codes = InstructionForm(0x0B, ports, (bits("function", 14, 12),)).select(DIFFERENCE=3)
     out = Tile("samples", own.out)
     signal, baseline = Tile("samples", own.signal), Tile("samples", own.baseline)
 
@@ -181,42 +203,68 @@ def test_tile_equation_binds_direct_sources_in_order():
     catalog = InstructionCatalog()
     rules = {"sub": {"rule": "subtract"}}
     with pytest.raises(ValueError, match="operand order"):
-        catalog.tile_equations(Filter, codes, numerics=rules, operands={"DIFFERENCE": (ports[0], ports[2], ports[1])})
+        catalog.equations(Filter, replace(codes, operands={"DIFFERENCE": (ports[0], ports[2], ports[1])}), numerics=rules)
     with pytest.raises(ValueError, match="missing numerical"):
-        catalog.tile_equations(Filter, codes, numerics={})
-    assert catalog.tile_equations(Filter, codes, numerics=rules) == {"DIFFERENCE": "sub"}
+        catalog.equations(Filter, codes, numerics={})
+    difference, = catalog.equations(Filter, codes, numerics=rules)
+    assert difference is catalog["DIFFERENCE"] and difference.tile.operation == "sub"
     row, = catalog.build()
     case, = row["cases"]
     assert [read["at"] for read in case["reads"]] == [["this", "signal"], ["this", "baseline"]]
     assert case["numerical"] == rules["sub"]
 
 
+def test_resident_product_must_update_its_own_destination():
+    from merlin.contracts.isa.operands import Tile, own
+
+    bank = RegisterBankEncoding("blocks")
+    x, y, z = Tile("blocks", own.x), Tile("blocks", own.y), Tile("blocks", own.z)
+    with pytest.raises(ValueError, match="destination"):
+        z.write(x + x @ y)
+
+    class Fold:
+        EXTEND = z.write(z + x @ y)
+
+    word = InstructionForm(0x0B, selectors=(bits("function", 31, 28),))
+    inputs = bank.read(8, 7, name="x"), bank.read(10, 9, name="y")
+    with pytest.raises(ValueError, match="destination access"):
+        InstructionCatalog().equations(Fold, word.select(EXTEND=(1, *inputs, bank.write(12, 11, name="z"))))
+
+
 def test_selected_tile_uses_encoding_order_and_leaves_other_codes_undescribed():
-    from merlin.contracts.isa.operands import Tile, describe, select_tile
+    from merlin.contracts.isa.operands import Tile, select_tile, trace
     from merlin.contracts.numerics.declarations import Float, ScalarArithmetic
 
     port = ScalarArithmetic(Float(e=5, m=10), "nearest_even", ("multiply", "add"))
-    rules = port.lanes(muls="multiply", adds="add")
-    codes = ("GAIN", "RESERVED", "OFFSET")
+    rules = port.lanes
+    codes = bits("mode", 1, 0).select(GAIN=0, RESERVED=1, OFFSET=2)
+    assert codes.record()["choices"] == ["GAIN", "RESERVED", "OFFSET"]
+    with pytest.raises(ValueError, match="consecutive"):
+        bits("mode", 0).select(GAIN=0, OFFSET=0)
 
-    def adjust(mode, level):
+    def adjust(level):
         pixels = Tile("image")
 
         class Filter:
             OFFSET = pixels.write(pixels + level, "Shift intensity.")
             GAIN = pixels.write(pixels * level, "Scale intensity.")
 
-        select_tile(mode, codes, Filter, numerics=rules)
+        select_tile(codes, Filter, numerics=rules)
 
-    cases, forbidden = describe(adjust)
-    assert not forbidden
+    form = trace(adjust).record()
+    cases = form["cases"]
+    assert not form["forbidden"]
     assert [(c["when"][-1][0][-1], c["op"]) for c in cases] == [(0, "muls"), (2, "adds")]
     assert [c["numerical"]["operations"] for c in cases] == [["multiply"], ["add"]]
     with pytest.raises(ValueError, match="one lane rule"):
-        port.lanes(muls="multiply")
-    codes = ("GAIN", "RESERVED")
+        _ = ScalarArithmetic(port.format, port.rounding, ("multiply", "divide")).lanes
+    rules["adds"], rules["muls"] = rules["muls"], rules["adds"]
+    with pytest.raises(ValueError, match="immediate arithmetic"):
+        trace(adjust).record()
+    rules = port.lanes
+    codes = bits("mode", 1, 0).select(GAIN=0, RESERVED=1)
     with pytest.raises(ValueError, match="matching selectors"):
-        describe(adjust)
+        trace(adjust).record()
 
 
 def test_independent_lane_access_table():
@@ -229,7 +277,7 @@ def test_independent_lane_access_table():
     ptr = bank.read(17, 15, name="pointer")
     step = signed("step", bits("low", 28, 20))
     stream = LaneMemory(LaneSpace("stream", base="pointer", bits=32))
-    family = Format(0x0B, (dst, ptr, step), kind=bits("kind", 12), size=bits("size", 14, 13))
+    family = InstructionForm(0x0B, (dst, ptr, step), (bits("kind", 12), bits("size", 14, 13)))
     load = family.select(kind=1, FETCH=2)
     mask = Commands.by(InstructionForm(0x2B, (ptr,), (bits("action", 12),)), "action", RESUME=0)
 
@@ -246,7 +294,7 @@ def test_independent_lane_access_table():
     with pytest.raises(ValueError, match="selector"):
         family.select(FETCH=1)
 
-    bind = InstructionCatalog().family(mask).instruction()
+    bind = InstructionCatalog().family(mask).instruction
 
     @bind
     def RESUME():

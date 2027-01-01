@@ -22,7 +22,7 @@ _MODULES = {
     "sw.py": (
         "architecture", "controllers", "dataflow", "hardware.completion", "hardware.divergence",
         "hardware.families", "hardware.ports", "hardware.schedule", "isa.equations", "isa.matrix",
-        "isa.registers", "isa.word_stream", "kernels", "numerics.lanes", "programming",
+        "isa.registers", "isa.word_stream", "kernels", "programming",
     ),
     "app.py": ("applications", "decoders"),
     "sys.py": ("hardware.components", "hardware.mailbox", "hardware.systems", "hardware.tiles", "isa.tile_words"),
@@ -34,9 +34,9 @@ _SYMBOLS = {
     "config.py": ("hardware.lanes.ScalableVector",),
     "isa_encoding.py": ("isa.microcode.AddressTable",),
     "isa.py": (
-        "isa.rocc.family", "isa.rocc.fields_only", "isa.rocc.sequencer", "isa.rocc.InstructionFamily",
+        "isa.rocc.family", "isa.rocc.InstructionFamily",
         "isa.rocc.InstructionCatalog", "isa.rv32.InstructionCatalog", "isa.rv32.InstructionFamily",
-        "isa.packets.InstructionCatalog", "isa.row_interface.LocalAddress", "isa.encoding.Padding",
+        "isa.packets.InstructionCatalog", "isa.encoding.Padding",
     ),
     "nums.py": ("numerics.numerical_contract", "kernels.Writeback", "signed", "unsigned", "floating", "scalar"),
     "sw.py": ("hardware.lanes.SIMD", "isa.microcode.AddressProgram", "isa.microcode.Broadcast"),

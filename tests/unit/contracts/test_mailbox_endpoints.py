@@ -8,7 +8,7 @@ import pytest
 from merlin.contracts import load_design
 from merlin.contracts.authored import load_systems
 from merlin.contracts.hardware.components import Component
-from merlin.contracts.hardware.mailbox import Access, RegisterPage
+from merlin.contracts.hardware.mailbox import Access, RegisterPage, widths
 from merlin.contracts.isa.semantics import describe
 
 
@@ -145,8 +145,12 @@ def test_receiver_field_widths_are_instance_local(system):
 
     views = ("software", "numerics", "isa", "application", "configuration")
     other = replace(design, **{k: getattr(design, k) | {"target": "AnotherReceiver"} for k in views})
-    width = {"MVIN": {"destination_columns": 5}}
+    width = {"MVIN": widths(destination_columns=5), "LOOP_WS": widths(lut_per_k_block=None)}
+    for wrong in (False, 0, -1):
+        with pytest.raises(ValueError, match="positive field width"):
+            widths(destination_columns=wrong)
     port = CommandPort.bind(other, instance.registers, field_bits=width, **dict(instance.pins))
+    assert ("LOOP_WS", "lut_per_k_block", 0) in port.field_bits
     for cols in (31, 32):
         payload = ((base.enabled["MVIN"], 0, cols << 32),)
         assert instance.decode(design, payload)

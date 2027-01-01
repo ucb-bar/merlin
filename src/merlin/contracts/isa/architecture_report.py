@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from ..views import Record
 from .effect_memory import Footprint
+from .encoding import REGISTER_EFFECTS
 from .operands import references, results
 
 if TYPE_CHECKING:
@@ -73,8 +74,7 @@ def _instruction_effects(instructions: list[Record], programming: Record, roles:
     for op in instructions:
         name = op["id"]
         effect = effects.setdefault(name, {})
-        for key in ("lane_operation", "lane_exchange", "lane_transfer", "mask_control", "warp_operation", "local_barrier",
-                    "lane_fence", "vector_operation", "vector_transfer", "scalar"):
+        for key in (*REGISTER_EFFECTS, "scalar"):
             if key in op:
                 roles.setdefault(name, key)
                 effect[key] = op[key]

@@ -14,7 +14,7 @@ from merlin.contracts.hardware.divergence import (
 from merlin.contracts.hardware.families import describe, read_family
 from merlin.contracts.io import load_design
 from merlin.contracts.isa.encoding import ReservedBitsError, decode, encode
-from merlin.contracts.isa.rv32 import Commands, InstructionForm, Match
+from merlin.contracts.isa.rv32 import Commands, InstructionForm
 from merlin.contracts.kernels import kernels
 from merlin.testgen.qualification.indexed import evaluate
 from merlin.testgen.qualification.resources import describe as resources
@@ -49,9 +49,9 @@ def test_wide_fixed_selector_and_width_rejections():
     word = (1 << 63) + 1
     form = InstructionForm(1, width=64)
     assert form.word({"word": word}) == (2**64 - 1, word)
-    Commands.cases(form, STOP=Match(word=word))
+    Commands.by(form, "word", STOP=word)
     with pytest.raises(ValueError, match="invalid instruction"):
-        Commands.cases(InstructionForm(1), STOP=Match(word=word))
+        Commands.by(InstructionForm(1), "word", STOP=word)
     with pytest.raises(ValueError, match="byte-aligned"):
         InstructionForm(1, width=63)
 

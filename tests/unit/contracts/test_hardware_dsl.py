@@ -7,8 +7,10 @@ import pytest
 
 from merlin.contracts.formulas import Symbols
 from merlin.contracts.isa.effect_expression import Expr
+from merlin.contracts.isa.operands import InstructionCase, own
 from merlin.contracts.isa.projections import BlockOutputs
 from merlin.contracts.isa.registers import VectorTransfer
+from merlin.contracts.isa.rocc import Form, Instruction, SourceRegisters, bits, word
 from merlin.contracts.isa.spatial import WindowAxis
 from merlin.contracts.isa.traffic import Traffic
 from merlin.contracts.isa.traversal import Launches
@@ -18,7 +20,7 @@ v = Symbols()
 
 
 def test_command_views_keep_missing_and_empty_effects_distinct():
-    isa = [{"id": name} for name in ("GET", "WAIT", "PUT")]
+    isa = [Instruction(name, word(0x2B), i, []) for i, name in enumerate(("GET", "WAIT", "PUT"))]
     port = Traffic(isa, {"read": "GET"})
     port.add("load", "read", reads={"bytes": 12})
     port.add("sync", "WAIT", local={})
@@ -33,39 +35,24 @@ def test_command_views_keep_missing_and_empty_effects_distinct():
 
 
 def test_selector_inference_checks_missing_minterms():
-    variants = tuple(
-        {
-            "when": [(["this", "dense"], dense), (["this", "tile"], tile)],
-            "block": {"packing": 1 + dense, "tile": 4 if tile else None, "row_step": 4},
-        }
-        for dense, tile in product((False, True), repeat=2)
-    )
-    block = BlockOutputs(v.x, v.y, v.scale, v.m, v.n, 8, 1, 32, variants)
-    args = {"memory": "ram", "group": v.group, "width": v.width, "input_bytes": v.size}
+    variants = tuple(InstructionCase([]) for _ in range(4))
+    for case, (dense, tile) in zip(variants, product((False, True), repeat=2), strict=True):
+        case.conditions = [(own.dense, dense), (own.tile, tile)]
+        case.block = {"packing": 1 + dense, "tile": 4 if tile else None, "row_step": 4}
+    block = BlockOutputs(v.x, v.y, v.scale, v.m, v.n, 8, 1, 32, variants, source_format="short")
+    args = {"memory": "ram", "group": v.group, "width": v.width}
     effect = block.local(**args)
+    assert "bytes.short" in str(effect["reads"][0]["rows"])
+    with pytest.raises(ValueError, match="input format"):
+        replace(block, source_format=None).local(**args)
     rows = Expr(str(effect["writes"][0]["rows"]), {"m", "n", "width", "dense"})
     assert [rows({"m": 4, "n": 8, "width": 4, "dense": i}) for i in (0, 1)] == [8, 4]
     with pytest.raises(ValueError, match="guard"):
         replace(block, variants=variants[1:]).local(**args)
+    registers = SourceRegisters(rs1=(bits("dense", 1, 0), bits("tile", 2)))
+    form = Form("pack", "Pack rows", registers, cases=variants)
     with pytest.raises(ValueError, match="Boolean"):
-        BlockOutputs.from_command(
-            [
-                {
-                    "id": "PACK",
-                    "cases": variants,
-                    "registers": [
-                        {
-                            "fields": [
-                                {"name": "dense", "width": 2, "step": 1},
-                                {"name": "tile", "width": 1, "step": 1},
-                            ]
-                        }
-                    ],
-                }
-            ],
-            "PACK",
-            elements=8,
-        )
+        BlockOutputs.from_command(Instruction("PACK", word(0x0B), 0, [form]), elements=8)
 
 
 def test_interleaved_storage_and_shared_exponent():

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from enum import Enum
 
 from .fields import OperandField
 
@@ -57,6 +58,24 @@ class TileWord:
         args = {f.name: word >> f.offset & ((1 << f.bit_width) - 1) for f in self.fields + self.ignored}
         self.encode(**args)
         return args
+
+
+class TileOp(Enum):
+    """The instruction identifier gives the spelling. This operation gives the signed panel effect."""
+
+    set_precision = "precision"
+    set_columns = "columns"
+    set_rows = "rows"
+    set_depth = "depth"
+    accumulate_outer = "update"
+    zero = "zero"
+    write_row = "write_row"
+    read_row = "read_row"
+    broadcast = "broadcast"
+    discard = "discard"
+
+    def __call__(self, base: int, *fields: OperandField, ignored: tuple[OperandField, ...] = ()) -> tuple[TileOp, TileWord]:
+        return self, TileWord(base, fields, ignored)
 
 
 @dataclass(frozen=True)

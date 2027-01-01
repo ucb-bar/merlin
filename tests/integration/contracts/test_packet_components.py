@@ -14,7 +14,7 @@ from merlin.contracts.io import load_design, write_design
 from merlin.contracts.isa.fields import bits, packed
 from merlin.contracts.isa.microcode import AddressProgram, AddressTable, Broadcast
 from merlin.contracts.isa.packets import InstructionCatalog, Packet, PacketPort
-from merlin.contracts.isa.pipeline import Pipeline, Route, TileDMA
+from merlin.contracts.isa.pipeline import Pipeline, Queue, TileDMA
 from merlin.contracts.kernels import Kernel, Writeback
 from merlin.contracts.model import Design, assemble
 from merlin.contracts.numerics import numerical_contract
@@ -44,24 +44,25 @@ def subtractor(endianness):
             Packet("SYNC", 7, flags),
         ),
     )
+    ingress, calculate = Queue("stage_a"), Queue("stage_b")
     pipe = Pipeline(
-        engines=("stage_a", "stage_b"),
+        engines=(ingress.name, calculate.name),
         waits=("from_left", "from_right"),
         signals=("to_left", "to_right"),
         dma=TileDMA(
             "offset_words", "buf", "num", "height", "pitch", endianness, ("north", "south", "west", "east")
         ),
         routes=(
-            Route("COPY_IN", "stage_a", "read", "pairs", ("kind", 1), "linear"),
-            Route("COPY_IN", "stage_a", "read", "vectors", ("kind", 3)),
-            Route("DIFFERENCE", "stage_b", "execute"),
-            Route("COPY_OUT", "stage_b", "write", "sink", ("kind", 2)),
-            Route("SYNC", "stage_a", "complete"),
+            ingress.read("COPY_IN", "pairs", select=("kind", 1), layout="linear"),
+            ingress.read("COPY_IN", "vectors", select=("kind", 3)),
+            calculate.execute("DIFFERENCE"),
+            calculate.write("COPY_OUT", "sink", select=("kind", 2)),
+            ingress.complete("SYNC"),
         ),
         token_depth=1,
         queue_depth=1,
     )
-    table = AddressTable(16, endianness, packed(x=8, y=8))
+    table = AddressTable.packed(16, endianness, x=8, y=8)
     address = AddressProgram(
         "pairs",
         table,
@@ -95,7 +96,6 @@ def subtractor(endianness):
 
     class GaleSoftware(PacketArchitecture):
         name = "gale"
-        engine = "stage_b"
 
         def storage(self):
             return Storage(memories)

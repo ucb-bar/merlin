@@ -15,7 +15,9 @@ side = cfg.dim.bit_length()
 ```
 
 ```python
-self.base = layout.TileRegisters(host=whole("host_address"), move=move, mesh=mesh, absent=0xFFFFFFFF)
+self.base = layout.TileRegisters(
+    host=whole("host_address"), move=TransferTile.fields(), mesh=MeshTile.fields(), absent=0xFFFFFFFF,
+)
 
 self.move_out = self.base.move_out.extend(
     rs2=packed(mx_chunk_id=3, reuse_tiled=1, offset=48 + move_rows),
@@ -34,6 +36,7 @@ interface above. Only the store and preload need the added bits.
 self.MVIN2  = Command(1, base.move_in, rtl="LOAD2_CMD")
 self.MVIN   = Command(2, base.move_in, rtl="LOAD_CMD")
 self.MVOUT  = Command(3, self.tiles.move_out, rtl="STORE_CMD")
+self.MVIN3  = Command(14, base.move_in, rtl="LOAD3_CMD")
 
 self.COMPUTE_PRELOADED  = Command(4, base.compute, rtl="COMPUTE_AND_FLIP_CMD")
 self.COMPUTE_ACCUMULATE = Command(5, base.compute, rtl="COMPUTE_AND_STAY_CMD")
@@ -46,7 +49,7 @@ fields. A repeated name or bit collision fails when the layout is assembled.
 ## Extending a launch
 
 The two matrix loops use the same three halfwords for the tile counts.
-Each loop starts with `counts = layout.halfwords("i", "j", "k")`. The padding
+Each loop starts with `counts = packed(i=16, j=16, k=16)`. The padding
 halfwords in `rs1` follow the same order as the counts in `rs2`.
 Gemmini names its upper bounds with a `max_` prefix.
 
@@ -87,7 +90,7 @@ Both software interfaces can read `tile.kernel_dim`.
 LOOP_CONV_WS_CONFIG_2 = Command(
     17, port="tile", description="Set pooling, kernel and output tile extents.",
     rs1=packed(pool_padding=8, pool_stride=8, pool_size=16, pool_output_columns=16, kernel_dim=16),
-    rs2=layout.halfwords("channels", "columns", "rows", "batches"),
+    rs2=packed(channels=16, columns=16, rows=16, batches=16),
     exported={"kernel_dim": "kernel_size"},
 )
 ```

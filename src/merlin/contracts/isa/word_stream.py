@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from ..formulas import Formula, sext
 from ..hardware.bank_ports import BankPort, Occupancy
 from ..hardware.images import WordImage
 from ..hardware.storage import BankedMemory
-from ..programming import SoftwareTarget
+from ..programming import SoftwareTarget, register_state
 from ..views import Record
 from .dma_effects import AlignedDMA
-from .ports import RegisterRows, WordPort, register_effects
+from .issue_rules import IssueGap, LoadSetting, Wait
+from .operands import Tile, Value
+from .ports import WordPort
 from .registers import RegisterProducts, VectorTransfer
 from .rv32 import (
     Commands,
@@ -22,22 +25,24 @@ from .rv32 import (
 )
 
 
-def ordered_commands(*families: Commands) -> tuple[str, ...]:
+def ordered_commands(commands: dict[str, Instruction], *families: Commands) -> tuple[Instruction, ...]:
     """Merge layouts sharing one selector, without relying on mnemonic or Python definition order."""
-    codes: dict[int, str] = {}
+    codes: dict[int, Instruction] = {}
     field = None
     for family in families:
-        for name, selectors in family.selectors.items():
-            ((key, code),) = selectors.items()
+        for op in family.members(commands):
+            ((key, code),) = op.selectors.items()
             if field is not None and field != key or code in codes:
                 raise ValueError("expected a single unambiguous selector")
-            codes[code] = name
+            codes[code] = op
             field = key
     return tuple(codes[n] for n in sorted(codes))
 
 
 @dataclass(frozen=True)
 class RegisterSpace:
+    """An architectural register spans these physical rows, optionally per engine."""
+
     bank: RegisterBankEncoding
     storage: str
     rows: Formula | int
@@ -49,6 +54,35 @@ class RegisterSpace:
             if not 0 <= lo <= hi:
                 raise ValueError("invalid writable register interval")
 
+    def bind(self, selectors: Record) -> Record:
+        if type(self.rows) is int and self.rows <= 0:
+            raise ValueError("expected a positive register span")
+        try:
+            name = self.storage.format_map(selectors)
+        except KeyError as exc:
+            raise ValueError(f"register storage needs selector {exc}") from exc
+        return {"memory": name, "rows": str(self.rows)}
+
+
+def register_effects(instructions: Iterable[Instruction], commands: Iterable[str], *,
+                     registers: tuple[RegisterSpace, ...], ignore: tuple[str, ...] = (),
+                     partial: Iterable[str] = ()) -> dict[str, Record]:
+    """Project whole-register effects. A partial write cannot define a full register."""
+    files = {reg.bank.register_file: reg for reg in registers}
+    if len(files) != len(registers):
+        raise ValueError("multiple storage bindings for the same register")
+    active = set(commands) - set(partial)
+    effects = {}
+    for op in instructions:
+        if op.name not in active:
+            continue
+        used = {operand.register_file for operand in op.registers} - set(ignore)
+        if missing := used - files.keys():
+            raise ValueError(f"{op.name}: unmapped register files {sorted(missing)}")
+        if used:
+            effects[op.name] = {"register_files": {key: files[key].bind(op.selectors) for key in sorted(used)}}
+    return effects
+
 
 @dataclass(frozen=True, kw_only=True)
 class LinePort:
@@ -56,94 +90,48 @@ class LinePort:
     store: Instruction
     line_slice: tuple[int, int]
     row_bytes: Formula
-    rows: Formula
     capacity: Formula
     bank_rows: Formula
     byte_mask: Formula
     dma_alias: int | None = None
 
-    def cycles(self, rows: int, *, latency: int) -> dict[str, int]:
-        """Symmetric transfers of one line per cycle after a fixed delay."""
-        if type(rows) is not int or rows <= 0 or type(latency) is not int or latency < 0:
-            raise ValueError("expected a positive line count and nonnegative latency")
-        return {op.name: rows + latency for op in (self.load, self.store)}
-
-    def transfer(self, memory: str, catalog: Record) -> VectorTransfer:
-        def address(command: Instruction, role: str) -> tuple[str, SignedOperand]:
-            (case,) = catalog[command.name]["cases"]
-            (tile,) = case[role]
-            match tile:
-                case {"memory": space, "at": ["+", ["this", str(base)], ["this", str(offset)]]} if space == memory:
+    def transfer(self, memory: str, rows: Formula | int) -> VectorTransfer:
+        def address(command: Instruction, tile: Tile) -> tuple[str, SignedOperand]:
+            match tile.at:
+                case Value(node=["+", Value(node=["this", str(base)]), Value(node=["this", str(offset)])]) if tile.memory == memory:
                     (displacement,) = (
                         f for f in command.operands if isinstance(f, SignedOperand) and f.name == offset
                     )
                     return base, displacement
             raise ValueError(f"{command.name} needs a base and displacement in {memory}")
 
-        base, offset = address(self.load, "reads")
-        other, delta = address(self.store, "writes")
+        base, offset = address(self.load, self.load.move[0])
+        other, delta = address(self.store, self.store.move[1])
         if (base, offset) != (other, delta):
             raise ValueError("different addressing on a shared line port")
         return VectorTransfer(
             memory=memory,
-            rows=self.rows,
+            rows=Formula.constant(rows) if isinstance(rows, int) else rows,
             row_bytes=self.row_bytes,
             row=VectorTransfer.line(Formula.symbol(base), offset, self.line_slice),
             capacity=self.capacity,
             bank_rows=self.bank_rows,
         )
 
-    def setting(self, command: Instruction, rule: Record) -> Record:
+    def setting(self, command: Instruction, rule: LoadSetting) -> Record:
         (displacement,) = (
-            op for op in command.operands if isinstance(op, SignedOperand) and op.name == rule["offset"]
+            op for op in command.operands if isinstance(op, SignedOperand) and op.name == rule.offset
         )
         (part,) = displacement.parts
-        if rule["bytes"] != 1 or displacement.step != 1:
+        if rule.bytes != 1 or displacement.step != 1:
             raise ValueError("expected one byte addressed with an unscaled displacement")
-        address = Formula.symbol(rule["base"]) + sext(Formula.symbol(part.name), part.bit_width)
+        address = Formula.symbol(rule.base) + sext(Formula.symbol(part.name), part.bit_width)
         return {
-            "memory": rule["memory"],
+            "memory": rule.memory,
             "row": (address & self.byte_mask) // self.row_bytes,
             "rows": Formula.constant(1),
             "columns": self.row_bytes,
         }
-
-
-@dataclass(frozen=True, kw_only=True)
-class TaggedChannel:
-    """The wait protocol owns issue membership. Operand equations determine direction."""
-
-    wait: Instruction
-    starts: tuple[str, ...] = ()
-    beat_bytes: Formula
-    address_bits: int
-
-    @classmethod
-    def from_wait(
-        cls, isa: InstructionCatalog, *, beat_bytes: Formula, address_bits: int, wait: str | None = None
-    ) -> TaggedChannel:
-        waits = [name for name, rule in isa.controllers.items() if rule["kind"] == "wait"]
-        if wait is None:
-            if len(waits) != 1:
-                raise ValueError("select one DMA wait controller")
-            wait = waits[0]
-        if wait not in waits:
-            raise ValueError(f"{wait} is not a wait controller")
-        return cls(wait=isa[wait], starts=tuple(isa.controllers[wait]["issues"]), beat_bytes=beat_bytes, address_bits=address_bits)
-
-    def shared_bank(
-        self, memory: str, geometry: BankedMemory, *, lines: LinePort, rows: int, scalar: tuple[Instruction, ...],
-        after: int, write_after: int, wrap_scalar: bool = False, align_scalar_down: bool = False,
-    ) -> BankPort:
-        """Scalar accesses and DMA starts take one cycle. Line transfers reserve one cycle per row."""
-        if not self.starts:
-            raise ValueError("expected the commands covered by a channel wait")
-        single = tuple(op.name for op in scalar) + self.starts
-        uses = {lines.load.name: Occupancy(after, rows), lines.store.name: Occupancy(write_after, rows)}
-        if len(set(uses).union(single)) != 2 + len(single):
-            raise ValueError("bank reservations must name distinct commands")
-        uses.update(dict.fromkeys(single, Occupancy(after)))
-        return BankPort.contiguous(memory, geometry, wrap_scalar=wrap_scalar, align_scalar_down=align_scalar_down, **uses)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -152,14 +140,12 @@ class WordStream:
     image: WordImage
     capacity: int
     tile: int
-    dma: TaggedChannel
+    dma: Wait
+    beat_bytes: Formula
+    address_bits: int
     lines: LinePort
     array: RegisterProducts
-    selector: str
-    engines: dict[str, int]
-    variants: Commands
-    conversions: tuple[str, ...]
-    vector: tuple[str, ...]
+    vector: tuple[tuple[Commands, ...], ...]
     permutations: tuple[Instruction, ...]
     fence: Instruction
     registers: tuple[RegisterSpace, ...]
@@ -167,69 +153,90 @@ class WordStream:
     storage: Record
     sources: list[str]
 
+    @property
+    def line_register(self) -> RegisterSpace:
+        """A whole-register move streams one line per register row in either direction."""
+        bank = self.lines.load.move[1].memory
+        if self.lines.store.move[0].memory != bank:
+            raise ValueError("line transfers must use the same register file")
+        (register,) = (reg for reg in self.registers if reg.bank.register_file == bank)
+        return register
+
+    def line_cycles(self, *, latency: int) -> dict[str, int]:
+        """Symmetric transfers of one line per cycle after a fixed delay."""
+        rows = self.line_register.bank.storage.rows
+        if type(latency) is not int or latency < 0:
+            raise ValueError("expected a nonnegative line latency")
+        return {op.name: rows + latency for op in (self.lines.load, self.lines.store)}
+
+    def shared_bank(
+        self, memory: str, geometry: BankedMemory, *, scalar: tuple[Instruction, ...],
+        after: int, write_after: int, wrap_scalar: bool = False, align_scalar_down: bool = False,
+    ) -> BankPort:
+        """Scalar accesses and DMA starts take one cycle. Line transfers reserve one cycle per row."""
+        if not self.dma.issues:
+            raise ValueError("expected the commands covered by a channel wait")
+        single = tuple(op.name for op in scalar) + self.dma.issues
+        lines, rows = self.lines, self.line_register.bank.storage.rows
+        uses = {lines.load.name: Occupancy(after, rows), lines.store.name: Occupancy(write_after, rows)}
+        if len(set(uses).union(single)) != 2 + len(single):
+            raise ValueError("bank reservations must name distinct commands")
+        uses.update(dict.fromkeys(single, Occupancy(after)))
+        return BankPort.contiguous(memory, geometry, wrap_scalar=wrap_scalar, align_scalar_down=align_scalar_down, **uses)
+
     def project(self, target: SoftwareTarget) -> Record:
         isa = target.isa
         if not isinstance(isa, InstructionCatalog):
             raise TypeError("expected a word instruction catalog")
-        commands = {item["id"]: item for item in isa.build()}
-        channel, lines = self.dma, self.lines
-        for op in (
-            channel.wait,
-            self.fence,
-            lines.load,
-            lines.store,
-            *self.permutations,
-        ):
-            if isa[op.name] is not op:
+        commands = {item.name: item for item in isa.instructions}
+        if len(commands) != len(isa.instructions):
+            raise ValueError("duplicate instruction")
+        channel, lines, matrix = self.dma, self.lines, self.array
+        bank = self.line_register.bank
+        if register_state(isa).get(bank.register_file) != bank.storage:
+            raise ValueError("line port disagrees with the ISA register geometry")
+        bound = (self.fence, lines.load, lines.store, *self.permutations, *matrix.instructions.values())
+        for op in bound:
+            if commands.get(op.name) is not op:
                 raise ValueError(f"{op.name} belongs to a different catalog")
-        (mover,) = target.movers
+        (mover,) = target.transfers.movers
         if mover.load != mover.store:
             raise ValueError("a shared DMA channel requires symmetric transfer limits")
+        if isa.channel_wait(channel.command) is not channel:
+            raise ValueError("DMA channel belongs to a different wait protocol")
         dma = AlignedDMA.channel(
             commands,
-            wait=channel.wait.name,
-            rule=isa.controllers[channel.wait.name],
+            rule=channel,
             line_slice=lines.line_slice,
-            address_bits=channel.address_bits,
+            address_bits=self.address_bits,
             row_bytes=str(lines.row_bytes),
-            beat_bytes=str(channel.beat_bytes),
+            beat_bytes=str(self.beat_bytes),
             max_bytes=mover.load.max_row_bytes,
             capacity=str(lines.capacity),
             local_alias=lines.dma_alias,
         )
-        matrix = self.array.commands(
-            commands,
-            selector=self.selector,
-            engines=self.engines,
-            variants=self.variants.selectors,
-            conversions=self.conversions,
-        )
         copies: list[str] = []
         compute = list(matrix.products)
-        for name in self.vector:
-            (case,) = commands[name]["cases"]
-            meaning = case.get("identity") or case["op"]
-            if not meaning:
-                raise ValueError(f"unresolved vector operation {name}")
-            (copies if meaning == "move" else compute).append(name)
+        # Keep traffic in selector order, independent of decode priority.
+        for group in self.vector:
+            for op in ordered_commands(commands, *group):
+                (copies if op.tile.operation == "move" else compute).append(op.name)
         moves = [lines.load.name, lines.store.name, *copies, *(i.name for i in self.permutations), *matrix.moves]
-        rules = {name: row.get("issue_effect", {}) for name, row in commands.items()}
-        (delay,) = (name for name, rule in rules.items() if rule.get("kind") == "issue_gap")
-        loads = {name: rule for name, rule in rules.items() if rule.get("kind") == "load_setting"}
-        settings = list(dict.fromkeys(rule["setting"] for rule in loads.values()))
-        files = {reg.bank.register_file: RegisterRows(reg.storage, reg.rows) for reg in self.registers}
-        if len(files) != len(self.registers):
-            raise ValueError("multiple storage bindings for the same register")
+        rules = {name: isa.issue.effect(name) for name in commands}
+        (delay,) = (name for name, rule in rules.items() if isinstance(rule, IssueGap))
+        loads = {name: rule for name, rule in rules.items() if isinstance(rule, LoadSetting)}
+        settings = list(dict.fromkeys(rule.setting for rule in loads.values()))
         effects = register_effects(
-            commands.values(), moves + compute + settings + list(loads), files=files, ignore=(self.port.registers if self.scalar is None else self.scalar,)
+            commands.values(), moves + compute + settings + list(loads), registers=self.registers,
+            ignore=(self.port.registers if self.scalar is None else self.scalar,),
         )
         effects.update(dma.effects(lines.row_bytes))
         effects.update({name: {} for name in (dma.transfer.configure, delay, self.fence.name)})
         memory = dma.transfer.memory
-        vector = lines.transfer(memory, commands)
+        vector = lines.transfer(memory, self.line_register.rows)
         stores = vector.bind(effects, load=lines.load.name, store=lines.store.name)
         for name, rule in loads.items():
-            if rule["memory"] != memory or rule["setting"] not in commands:
+            if rule.memory != memory or rule.setting not in commands:
                 raise ValueError(f"unbound setting load {name}")
             effects[name].update(reads=[lines.setting(isa[name], rule)])
         writable = {reg.storage: list(reg.writable) for reg in self.registers if reg.writable}

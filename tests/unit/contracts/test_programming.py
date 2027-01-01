@@ -27,6 +27,13 @@ def test_units_share_one_vocabulary(name, unit, stores, slots, product):
 
 def test_atlas_timing_matches_the_upstream_design_trackers():
     # Read from the upstream design description's build(tile=32) at the same RTL revision.
+    target = load_target(DESIGNS / "atlas/spec")
+    for engine, mapping in enumerate(target.dot):
+        assert mapping.transpose_weights
+        steps = mapping.load_weights, mapping.load_seed, mapping.first_product, mapping.next_product, mapping.readout
+        names = "VMATPUSH_W", "VMATPUSH_ABF16", "VMATMUL", "VMATMUL_ACC", "VMATPOP_BF16"
+        for step, name in zip(steps, names, strict=True):
+            assert step.instruction is target.isa[f"{name}_MXU{engine}"]
     timing = load_design(DESIGNS / "atlas/spec").software["timing"]
     fields = ("first_result_cycles", "last_result_cycles", "weight_read_cycles", "tracker_depth")
     assert {name: tuple(unit[field] for field in fields) for name, unit in timing["mappings"].items()} == {

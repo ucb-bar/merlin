@@ -9,6 +9,7 @@ from merlin.common.digest import canonical_sha256
 
 from ..numerics.identity import contracts
 from ..views import Record
+from .encoding import REGISTER_EFFECTS
 from .operands import commands, partial_update, references, results
 
 if TYPE_CHECKING:
@@ -80,9 +81,8 @@ def describe(design: Design) -> Record:
             if "scaler_driver" in case:
                 equation["simulator"] = {"driver": case["scaler_driver"], "operation": case["op"]}
             equations.append(equation)
-        facts = ("issue_effect", "load_port", "unavailable_drivers", "enables", "emits", "lane_operation", "mask_control", "warp_operation",
-                 "vector_operation", "vector_transfer", "lane_transfer", "lane_exchange", "lane_fence", "local_barrier",
-                 "register_equation", "isolate_when")
+        facts = ("issue_effect", "load_port", "unavailable_drivers", "enables", "emits",
+                 *REGISTER_EFFECTS, "register_equation", "isolate_when")
         table[key] = {
             **{key: form[key] for key in facts if key in form},
             "equations": equations,

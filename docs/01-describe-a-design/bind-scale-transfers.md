@@ -2,30 +2,44 @@
 
 [MX-Gemmini](../../examples/designs/mx_gemmini/spec/sw.py) keeps B in
 the array across I. The loop fetches scales and optional lookup tables
-with the panels. A separate stage selects the scale window before the
-array consumes it.
+with the panels. The product selects the scale window. Fetch and compute
+may overlap.
 
 ```python
 domain = ctrl.Matmul(v.I, v.J, v.K, tile=v.DIM, stationary="rhs", offset_limit=DMA.offset_limit)
 resident = domain.resident(LOCAL.backing, left_base=v.A_spad, right_end=v.B_spad_end)
 blocks = domain.grouped_along(v.K, elements=v.sw.scale_block, step=v.T)
 tiles = domain.paired(rows=v.ipair, columns=v.pair, columns_per_unit=2, address_limit=DMA.loop_end, fold=Packing.fold)
-scales = blocks.planes(
-    ctrl.PlaneLoad.pitched(CATALOG, "MX_LOAD_SCALES"), rows=v.scale_rows, beat_bytes=config.SCALE_WORD_BYTES,
-    lhs=ctrl.ScalePlane("A scales", v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded),
-    rhs=ctrl.ScalePlane("B scales", v.B_scale, shift=v.narrow_type, when=v.scale_managed),
-)
+```
+
+The pitch field gives the byte step.
+
+```python
+SCALES = ctrl.PlaneLoad("MX_LOAD_SCALES", "E8M0 scale DMA", direct=("i", "j", "k", "resident"))
+```
+
+`MatrixLoop` enables each side independently.
+
+```python
+def scales(self) -> PlaneReads:
+    return self.blocks.planes(
+        SCALES.pitched(self.isa), rows=v.scale_rows,
+        lhs=ctrl.ScalePlane("A scales", v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded),
+        rhs=ctrl.ScalePlane("B scales", v.B_scale, shift=v.narrow_type, when=v.scale_managed),
+    )
 ```
 
 ## Read the product
 
-The three load ports supply A, B and the seed D. The output layout
+The ISA binds the three loads to banks 0, 1 and 2. Their bank order
+selects the ports for A, B and the seed D. The output layout
 determines the traversal, including the paired tiles and their address limit.
 
 ```python
-A = DMA.input(v.A).via(self.load_port("MVIN"), transpose=v.transpose_a)
-B = DMA.input(v.B).via(self.load_port("MVIN2"), transpose=v.transpose_b, trim=False)
-D = DMA.input(v.D, narrow=v.low_d).via(self.load_port("MVIN3"), requires=v.bias_width_matches)
+MVIN, MVIN2, MVIN3 = DMA.loads(self.load_ports("MVIN"))
+A = MVIN(v.A, transpose=v.transpose_a)
+B = MVIN2(v.B, transpose=v.transpose_b, trim=False)
+D = MVIN3(v.D, narrow=v.low_d, requires=v.bias_width_matches)
 C = self.domain.output(v.C, self.tiles)
 product = C.write(A @ B + D)
 ```
@@ -35,20 +49,40 @@ width. MX requires them to agree whenever the loop loads D. The
 `bias_width_matches` equation reads the flag from `D.via`, so changing
 the assigned port also changes the source of the check.
 
+## Read the packing rule
+
+A direct FP6 value occupies one byte. With a lookup table, each FP6
+index occupies four bits. The [arithmetic](../../examples/designs/mx_gemmini/spec/nums.py)
+uses that distinction to decide how many values fit in a row.
+
+```python
+def direct_fp6(fmt: Formula, lut: Formula) -> Formula:
+    return (fmt == MX_FP6) & ~lut
+
+
+def packed(fmt: Formula, alternate: Formula, lut: Formula) -> Formula:
+    """Direct FP6 occupies a byte. An FP6 table index occupies a nibble."""
+    return ((fmt != MX_FP8) | alternate) & ~direct_fp6(fmt, lut)
+```
+
+The format field is an integer. The alternate and lookup selectors
+are single bits, so `~lut` means that lookup is off.
+
 ## Fetch the operands
 
-The same product supplies the panel reads and the multiply counts.
-The two extra requests below bring in the scales and lookup tables.
-An unmanaged launch can use the resident scales.
+The array fetches the panels, scales and lookup tables. An unmanaged
+launch can reuse resident scales.
 
 ```python
 fetch = product.fetch(
-    requires=self.active, MX_LOAD_SCALES=self.scales.requests,
+    self.flags, self.stores.host, layout, DMA.bursts, requires=self.active,
+    MX_LOAD_SCALES=self.scales.requests,
     MX_LOAD_LUT=tuple(HALF_TABLES.request(*table) for table in Packing.lookups),
 )
-mux = Equations(self.issue, Packing.tables(self.blocks.complete), self.scales.equations, ScaleWindow.selected)
-scale = Stage(equations=mux, counts=self.counts)
-multiply = product.issue(self.products, enabled=v.executes)
+multiply = self.domain.issue(
+    self.products, self.routing, Packing.tables(self.blocks.complete), self.scales.equations, ScaleWindow.selected,
+    enabled=v.executes, CONFIG_SCALE_MEM=v.executes * v.scale_managed,
+)
 ```
 
 ## Scale state across launches
@@ -61,7 +95,7 @@ even when scale DMA runs.
 
 ```python
 walk = nums.Packing.scale_walk(current.dram, current.i, current.j)
-managed = all_of(v.scale_managed, v.executes)
+managed = flag.scale_managed & flag.executes
 selected = nums.Packing.scale_walk(
     base=select(managed, 0, current.dram),
     rows=select(managed, layout["i"].truncate(v.I), current.i),

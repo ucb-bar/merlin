@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import KW_ONLY, dataclass, field, replace
 
 from ..formulas import (
     Formula,
@@ -17,9 +18,9 @@ from ..formulas import (
     within,
 )
 from .effects import footprint
-from .equations import Bytes, Scalar, walk
+from .equations import Bytes, LoopInputs, Scalar, walk
 from .spatial import FilterTile, PoolWindow, SpatialTile, WindowAxis
-from .traversal import ProductLoop
+from .traversal import Launch
 from .visits import VisitAxis
 
 Pair = tuple[Formula, Formula]
@@ -33,7 +34,12 @@ class ImagePlane:
     shape: Pair
     channels: Formula
     pitch: Formula
-    batch_inner: Formula
+    batch_inner: Formula = field(default_factory=lambda: Formula.constant(0))
+
+    def write(self, value: Biased) -> ImageWrite:
+        if not isinstance(value, Biased):
+            raise TypeError("declare the bias port and its bypass condition")
+        return ImageWrite(self, value.convolution, value.bias, value.pool)
 
 
 @dataclass(frozen=True)
@@ -41,8 +47,8 @@ class FilterPlane:
     base: Formula
     side: Formula
     pitch: Formula
-    input_outer: Formula
-    swap: Formula
+    input_outer: Formula = field(default_factory=lambda: Formula.constant(0))
+    swap: Formula = field(default_factory=lambda: Formula.constant(0))
     channelwise: Formula = field(default_factory=lambda: Formula.constant(0))
 
 
@@ -50,7 +56,7 @@ class FilterPlane:
 class Bias:
     base: Formula
     skip: Formula
-    element_bytes: int
+    element_bytes: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -75,16 +81,24 @@ class Pooling:
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class Sampling:
-    """Stride and tap dilation with optional twofold expansion or decimation."""
+@dataclass(frozen=True)
+class Conv2D:
+    """Sum sampled input times filter over kernel rows, columns and input channels."""
 
+    inputs: ImagePlane
+    weights: FilterPlane
+    _: KW_ONLY
     stride: Formula
     dilation: Formula
     vertical: Pair
     horizontal: Pair
-    expand: Formula
-    decimate: Formula
+    expand: Formula = field(default_factory=lambda: Formula.constant(0))
+    decimate: Formula = field(default_factory=lambda: Formula.constant(0))
+
+    def __add__(self, bias: Bias) -> Biased:
+        if not isinstance(bias, Bias):
+            raise TypeError("expected a bias port")
+        return Biased(self, bias)
 
     def axes(self, outputs: Pair, taps: Pair) -> tuple[WindowAxis, WindowAxis]:
         return (
@@ -97,6 +111,32 @@ class Sampling:
             self.vertical[0] + self.vertical[1] == 0,
             self.horizontal[0] + self.horizontal[1] == 0,
         )
+
+
+@dataclass(frozen=True)
+class Biased:
+    convolution: Conv2D
+    bias: Bias
+    pool: Pooling | None = None
+
+    def max_pool(self, window: PoolWindow, *, bypass: Formula, image: Pair, counter_bits: int) -> Biased:
+        if self.pool is not None:
+            raise ValueError("expected a single pooling stage")
+        return replace(self, pool=Pooling(window=window, bypass=bypass, image=image, counter_bits=counter_bits))
+
+
+@dataclass(frozen=True)
+class ImageWrite:
+    output: ImagePlane
+    convolution: Conv2D
+    bias: Bias
+    pool: Pooling | None
+
+    def channels_last(self) -> None:
+        conv = self.convolution
+        layouts = conv.inputs.batch_inner, self.output.batch_inner, conv.weights.input_outer, conv.weights.swap, conv.expand
+        if self.pool is not None or any(not isinstance(x.node, ast.Constant) or x.node.value != 0 for x in layouts):
+            raise ValueError("the channels-last raster requires ordinary images and filters without pooling")
 
 
 @dataclass(frozen=True)
@@ -120,15 +160,17 @@ class Stencil:
     reduction: Mapping[str, Formula]
     before_pool: Pair
     batch: Formula
-    inputs: ImagePlane
-    weights: FilterPlane
-    outputs: ImagePlane
-    bias: Bias
-    sampling: Sampling
-    pool: Pooling
+    product: ImageWrite
     counter_bits: int
     offset_bits: int
     taps_per_issue: Formula = field(default_factory=lambda: Formula.constant(1))
+
+    @property
+    def pool(self) -> Pooling:
+        pool = self.product.pool
+        if pool is None:
+            raise ValueError("declare the pool window and bypass for a pooled traversal")
+        return pool
 
     @property
     def dimensions(self) -> dict[str, Formula]:
@@ -143,24 +185,25 @@ class Stencil:
             raise ValueError("expected four output and three distinct reduction axes")
         if not all(name.isidentifier() for name in self.dimensions):
             raise ValueError("expected named stencil axes")
-        if not 1 <= self.offset_bits <= 64 or not 1 <= self.counter_bits <= 64 or self.bias.element_bytes < 1:
-            raise ValueError("invalid counter, address or bias width")
+        if not 1 <= self.offset_bits <= 64 or not 1 <= self.counter_bits <= 64:
+            raise ValueError("invalid counter or address width")
         if not all(isinstance(n, Formula) for n in self.dimensions.values()):
             raise TypeError("expected symbolic window dimensions")
 
     def pointwise_stride(self, stride: int) -> Formula:
         """An unpadded 1×1 sampling step without expansion, pooling or batch interleaving."""
-        sample = self.sampling
+        sample = self.product.convolution
         return all_of(
-            sample.stride == stride, self.weights.side == 1, self.pool.bypass,
-            negate(sample.expand), negate(self.inputs.batch_inner), *sample.unpadded(),
+            sample.stride == stride, sample.weights.side == 1, self.pool.bypass,
+            negate(sample.expand), negate(sample.inputs.batch_inner), *sample.unpadded(),
         )
 
     def visits(self, lanes: int) -> tuple[VisitAxis, ...]:
         """Traverse output groups, filter rows, filter columns and input groups, in that order."""
         if type(lanes) is not int or lanes < 1:
             raise ValueError("expected a positive number of lanes")
-        v, s, inner = self.axes, self.sampling, self.inputs.batch_inner
+        v, s = self.axes, self.product.convolution
+        inner = s.inputs.batch_inner
         h = select(self.pool.bypass, v.rows, self.before_pool[0])
         w = select(self.pool.bypass, v.columns, self.before_pool[1])
         y, x = s.axes((h, w), (v.tap_rows, v.tap_columns))
@@ -175,14 +218,15 @@ class Stencil:
 
     def group_limits(self, lanes: int) -> tuple[Formula, ...]:
         """Only pack adjacent taps within one channel group. A planar filter has one channel pair."""
-        v, s, inner = self.axes, self.sampling, self.inputs.batch_inner
+        v, s = self.axes, self.product.convolution
+        inner = s.inputs.batch_inner
         packed = all_of(negate(s.expand), negate(s.decimate), negate(inner),
                         s.dilation == 1, v.depth * self.taps_per_issue <= lanes)
-        channelwise = all_of(v.depth == 1, v.channels == 1, negate(self.weights.input_outer),
-                             negate(self.weights.swap))
+        channelwise = all_of(v.depth == 1, v.channels == 1, negate(s.weights.input_outer),
+                             negate(s.weights.swap))
         return (
             self.taps_per_issue > 0, implies(self.taps_per_issue > 1, packed),
-            implies(self.weights.channelwise, channelwise),
+            implies(s.weights.channelwise, channelwise),
         )
 
     def stationary(
@@ -195,10 +239,11 @@ class Stencil:
         decimate_when: Formula,
         layout_limits: tuple[Formula, ...],
         overwrites: Mapping[str, Scalar],
-    ) -> ProductLoop:
+    ) -> Launch:
         limits = self.group_limits(lanes)
         v = self.axes
-        image, kernel, out, s = self.inputs, self.weights, self.outputs, self.sampling
+        s = self.product.convolution
+        image, kernel, out = s.inputs, s.weights, self.product.output
         oh, ow = self.before_pool
         axes = s.axes(self.before_pool, (v.tap_rows, v.tap_columns))
         spacing = 1 + s.expand + s.decimate
@@ -221,22 +266,8 @@ class Stencil:
             v.depth <= image.pitch,
             implies(negate(kernel.channelwise), v.channels <= kernel.pitch),
             v.channels <= out.pitch,
-            *positive_counts(
-                self.counter_bits,
-                height,
-                width,
-                h,
-                w,
-                oh,
-                ow,
-                v.batches,
-                v.channels,
-                v.depth,
-                v.tap_rows,
-                v.tap_columns,
-                v.rows,
-                v.columns,
-            ),
+            *positive_counts(self.counter_bits, height, width, h, w, oh, ow, v.batches, v.channels,
+                             v.depth, v.tap_rows, v.tap_columns, v.rows, v.columns),
         )
         limit = 1 << self.offset_bits
         inputs = SpatialTile(v.batches, height, width, v.depth)
@@ -262,11 +293,14 @@ class Stencil:
             swap=kernel.swap,
             limit=limit,
         )
+        seed = self.product.bias
+        if type(seed.element_bytes) is not int or seed.element_bytes < 1:
+            raise ValueError("expected the bias width in bytes")
         bias = walk(
             "bias",
-            self.bias.base,
-            width=Bytes(v.channels * self.bias.element_bytes),
-            when=all_of(negate(self.bias.skip), self.bias.base != 0),
+            seed.base,
+            width=Bytes(v.channels * seed.element_bytes),
+            when=all_of(negate(seed.skip), seed.base != 0),
         )
         pitch = select(out.batch_inner, self.batch * out.channels, out.pitch)
         bypass, pooled = self.pool.bypass, self.pool.image
@@ -286,11 +320,12 @@ class Stencil:
         h = select(self.pool.bypass, v.rows, oh)
         w = select(self.pool.bypass, v.columns, ow)
         expanded = all_of(negate(s.decimate), negate(image.batch_inner), s.stride == 1, s.dilation == 1)
-        return ProductLoop(
+        when = all_of(*limits, h > 0, w > 0, implies(s.expand, expanded))
+        return Launch(
             source=source,
-            dimensions=self.dimensions,
+            inputs=LoopInputs(shape=self.dimensions),
             counts=self.visits(lanes),
-            when=all_of(*limits, h > 0, w > 0, implies(s.expand, expanded)),
+            when=all_of(when, *(Formula.symbol(name) > 0 for name in self.dimensions)),
             overwrites=dict(overwrites),
             reads=footprint(activation, weights, bias, requires=valid),
             writes=footprint(result, requires=valid),

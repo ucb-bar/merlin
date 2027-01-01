@@ -3,12 +3,37 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import TypeVar
+from typing import Never, TypeVar
 
 from ..formulas import Formula
 from ..views import Record
 
 Word = TypeVar("Word", int, Formula)
+
+
+@dataclass(frozen=True, eq=False)
+class Term:
+    """An exact arithmetic expression. Only explicit rounding changes precision."""
+
+    op: object
+    operands: tuple[Term, ...] = ()
+
+    def __add__(self, other: Term) -> Term:
+        return Term("add", (self, other))
+
+    def __mul__(self, other: Term) -> Term:
+        return Term("multiply", (self, other))
+
+    def __bool__(self) -> Never:
+        raise ValueError("scalar equations cannot branch on symbolic values")
+
+    def __eq__(self, other: object) -> Never:
+        raise ValueError("scalar equations require explicit comparison semantics")
+
+    def inputs(self, op: object) -> tuple[Term, ...]:
+        if self.op != op:
+            raise ValueError(f"expected {op} in the arithmetic equation")
+        return self.operands
 
 
 @dataclass(frozen=True)
@@ -31,9 +56,29 @@ class BinaryFloat:
         return 1 + self.exponent_bits + self.fraction_bits
 
     @property
+    def sign_mask(self) -> int:
+        return 1 << (self.bits - 1)
+
+    @property
+    def exponent_mask(self) -> int:
+        return (1 << self.exponent_bits) - 1
+
+    @property
+    def implicit_bit(self) -> int:
+        return 1 << self.fraction_bits
+
+    @property
     def layout(self) -> str:
         """Exponent and stored fraction widths, independent of the format nickname."""
         return f"E{self.exponent_bits}M{self.fraction_bits}"
+
+    def round(self, value: Term | int) -> Term:
+        """Round an exact expression to this format, ties to even."""
+        if type(value) is int:
+            value = Term(value)
+        if not isinstance(value, Term):
+            raise TypeError("expected an exact arithmetic term")
+        return Term(self, (value,))
 
     def record(self) -> Record:
         return {"kind": "floating", "name": self.name, "bits": self.bits,
@@ -66,10 +111,10 @@ class BinaryFloat:
 
     def exponent(self, word: Word) -> Word:
         """Encoded field, before bias correction or exceptional-value handling."""
-        return (word >> self.fraction_bits) & ((1 << self.exponent_bits) - 1)
+        return (word >> self.fraction_bits) & self.exponent_mask
 
     def fraction(self, word: Word) -> Word:
-        return word & ((1 << self.fraction_bits) - 1)
+        return word & (self.implicit_bit - 1)
 
     def round_significand(self, word: Word, to: BinaryFloat, *, rounding: str) -> Word:
         """Narrow a normal significand, retaining the carry for the caller's exponent policy."""
@@ -77,7 +122,7 @@ class BinaryFloat:
         if drop < 1 or rounding not in ("rne", "truncate"):
             raise ValueError("expected a narrower fraction and rne or truncate rounding")
         fraction = self.fraction(word)
-        kept = (fraction | (1 << self.fraction_bits)) >> drop
+        kept = (fraction | self.implicit_bit) >> drop
         if rounding == "truncate":
             return kept
         sticky_or_odd = ((fraction & ((1 << (drop - 1)) - 1)) | (kept & 1)) != 0
@@ -100,6 +145,9 @@ def Float(*, e: int, m: int, name: str | None = None) -> BinaryFloat:
     return BinaryFloat(f"e{e}m{m}" if name is None else name, e, m, (1 << (e - 1)) - 1)
 
 
+IMMEDIATE = {"adds": "add", "muls": "multiply"}
+
+
 @dataclass(frozen=True)
 class ScalarArithmetic:
     format: BinaryFloat
@@ -112,11 +160,13 @@ class ScalarArithmetic:
         if len(set(self.operations)) != len(self.operations):
             raise ValueError("duplicate scalar operation")
 
-    def lanes(self, **operations: str) -> Record:
-        """Bind each immediate operation to a lane rule. The port supplies the format."""
-        if set(operations.values()) != set(self.operations) or len(operations) != len(self.operations):
-            raise ValueError("expected one lane rule per scalar operation")
-        return {name: {"operations": [op], "rounding": self.rounding} for name, op in operations.items()}
+    @property
+    def lanes(self) -> Record:
+        """Immediate Tile operators have fixed arithmetic, independent of their mnemonic."""
+        operators = {name: op for op, name in IMMEDIATE.items()}
+        if set(self.operations) - operators.keys():
+            raise ValueError("expected one lane rule for each supported immediate operator")
+        return {operators[op]: {"operations": [op], "rounding": self.rounding} for op in self.operations}
 
 
 def sequential_reduction(*, cadence: str) -> Record:
@@ -227,9 +277,47 @@ def lane(operation: str, *, format: str = "result", rounding: str = "exact", nan
     return item
 
 
-def lane_function(operation: str, function: str, output: str, *, input_format: str = "result", **extra: object) -> Record:
-    return dict(lane(operation, format=input_format, rounding="function"),
-                function=function, output=output, **extra)
+class BF16Lanes:
+    """Round binary32 results once. Extrema order the raw words, including NaNs and signed zeros."""
+
+    def __init__(self, *, rounding: str, nan: int, format: str = "result") -> None:
+        if (rounding not in ("nearest_even", "truncate") or type(nan) is not int
+                or not 0 <= nan <= 0xffff or nan & 0x7fff <= 0x7f80):
+            raise ValueError("expected BF16 rounding and a NaN word")
+        self.format, self.rounding, self.nan = format, rounding, nan
+        self.maximum = lane("maximum", format=format)
+        self.minimum = lane("minimum", format=format)
+        self.row_max = lane("row_max_total_broadcast", format=format)
+        self.row_min = lane("row_min_total_broadcast", format=format)
+        self.column_max = lane("column_max_total_broadcast", format=format)
+        self.column_min = lane("column_min_total_broadcast", format=format)
+
+    def _rounded(self, operation: str, rounding: str | None = None) -> Record:
+        mode = self.rounding if rounding is None else rounding
+        if mode not in ("nearest_even", "truncate"):
+            raise ValueError("unknown BF16 rounding")
+        return lane(operation, format=self.format, rounding=mode, nan=self.nan)
+
+    def add(self, *, rounding: str | None = None) -> Record:
+        return self._rounded("add", rounding)
+
+    def subtract(self, *, rounding: str | None = None) -> Record:
+        return self._rounded("subtract", rounding)
+
+    def multiply(self, *, rounding: str | None = None) -> Record:
+        return self._rounded("multiply", rounding)
+
+    def tree_sum(self, accumulator: BinaryFloat) -> Record:
+        """Pair adjacent lanes and broadcast the rounded result along each row."""
+        if accumulator != FP32 or self.rounding != "nearest_even":
+            raise ValueError("row trees require FP32 sums with nearest-even BF16 readout")
+        return self._rounded("row_sum_f32_tree_broadcast")
+
+    def serial_sum(self, accumulator: BinaryFloat, *, initial: int, rounding: str) -> Record:
+        """Accumulate down each column from positive zero, then broadcast."""
+        if accumulator != FP32 or type(initial) is not int or initial or rounding not in ("nearest_even", "truncate"):
+            raise ValueError("serial column sums require FP32, initial zero and a BF16 rounding mode")
+        return lane("column_sum_f32_sequential", format=self.format, rounding=rounding)
 
 
 def unary_reference(operation: str, sha256: str, *, format: str = "result") -> Record:

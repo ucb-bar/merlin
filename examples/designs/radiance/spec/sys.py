@@ -5,7 +5,7 @@ mx-gemmini-mlir 98abac5f0ee5 mx_gemmini_support/command_ir.py
 """
 
 from merlin.contracts.hardware.components import Component, System
-from merlin.contracts.hardware.mailbox import CommandPort, Mailbox, RegisterPage
+from merlin.contracts.hardware.mailbox import CommandPort, Mailbox, RegisterPage, widths
 from merlin.contracts.hardware.systems import (
     Backend,
     Collective,
@@ -34,27 +34,27 @@ HANDOFFS = (
 
 def matrix_port(receiver: Design) -> CommandPort:
     """WithRadianceMxGemmini at 266c593 has a 32-byte DMA port and 8192 shared rows."""
-    load = {"destination_columns": 6}
-    store = {"source_columns": 6}
-    # Zero marks absent fields. ConfigsFP also bypasses the load scaler.
+    absent = None
+    load = widths(destination_columns=6)
+    store = widths(source_columns=6)
     fields = {
-        "CONFIG.load": {"block_stride": 13, "scale": 0},
+        "CONFIG.load": widths(block_stride=13, scale=absent),
         "MVIN": load, "MVIN2": load, "MVIN3": load,
         "MVOUT": store, "STORE_SPAD": store,
-        "PRELOAD": {"preload_tile_k": 0, "destination_tile_i": 0, "destination_tile_j": 0},
-        "LOOP_WS": {"lut_per_k_block": 0},
-        "CONFIG_SCALE_MEM": {
-            "shared_accumulator": 0, "act_codebooks_in_half": 0, "weight_codebooks_in_half": 0,
-            "weight_codebooks_per_k_block": 0, "weight_mixed_k": 0, "act_mixed_k": 0,
-        },
-        "MX_LOAD_LUT": {"half_mode": 0, "half": 0, "gated": 0},
+        "PRELOAD": widths(preload_tile_k=absent, destination_tile_i=absent, destination_tile_j=absent),
+        "LOOP_WS": widths(lut_per_k_block=absent),
+        "CONFIG_SCALE_MEM": widths(
+            shared_accumulator=absent, act_codebooks_in_half=absent, weight_codebooks_in_half=absent,
+            weight_codebooks_per_k_block=absent, weight_mixed_k=absent, act_mixed_k=absent,
+        ),
+        "MX_LOAD_LUT": widths(half_mode=absent, half=absent, gated=absent),
     }
     # The gateway carries register values separately and fixes the header register indices.
     port = CommandPort.bind(receiver, ("rs1", "rs2"), field_bits=fields, rd=0, xs1=1, xs2=1, xd=0, rs1=1, rs2=2)
-    absent = "No function code in the cluster receiver's GemminiISA.scala."
+    no_code = "No function code in the cluster receiver's GemminiISA.scala."
     return port.without(
-        LOOP_WS_CONFIG_LUTS=absent, LOOP_WS_CONFIG_KMIX=absent, LOOP_WS_CONFIG_KMASK=absent,
-        LOOP_WS_CONFIG_KMIX_A=absent, QUEUE_FREE=absent,
+        LOOP_WS_CONFIG_LUTS=no_code, LOOP_WS_CONFIG_KMIX=no_code, LOOP_WS_CONFIG_KMASK=no_code,
+        LOOP_WS_CONFIG_KMIX_A=no_code, QUEUE_FREE=no_code,
         VPU_EXEC="The vector port requires a local dual-ported scratchpad.",
         SPAD_REQUANT="The base configuration omits the scratchpad requantization sequencer.",
         COUNTER_OP="The cluster instantiates zero performance counters.",

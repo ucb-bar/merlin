@@ -1,17 +1,9 @@
 """Signed mesh arithmetic. Each cast marks a wrap boundary."""
 
+from merlin.contracts.numerics import integer
 from merlin.contracts.numerics.arithmetic import signed_bounds
 from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
-from merlin.contracts.numerics.integer import (
-    Int,
-    Readout,
-    SerialDot,
-    equation,
-    saturate,
-    scale_binary32,
-    shift_even,
-    signed_reduction,
-)
+from merlin.contracts.numerics.integer import Int, Readout, equation, signed_reduction
 from merlin.contracts.numerics.quantizer import SymmetricQuantization
 from merlin.contracts.views import Numerics
 
@@ -24,7 +16,7 @@ Accumulator = Int(32)
 OPERAND_RANGE, ACCUMULATOR_RANGE = signed_bounds(Element.bits), signed_bounds(Accumulator.bits)
 
 
-class GemminiMath(SerialDot):
+class GemminiMath(integer.SerialDot):
     """The mesh wraps each MAC. The accumulator adds sign-extended partial sums."""
 
     @equation(Element, Element, Partial)
@@ -35,8 +27,8 @@ class GemminiMath(SerialDot):
     def shifted_cell_output(value: int, shift: int, propagate: bool, previous_propagate: bool) -> int:
         """Only a change of the propagate selector shifts a departing partial sum."""
         departing = propagate != previous_propagate
-        shifted = shift_even(value, shift) if departing else value
-        return saturate(shifted, Partial.bits)
+        shifted = integer.shift_even(value, shift) if departing else value
+        return integer.saturate(shifted, Partial.bits)
 
     @equation(Accumulator, Accumulator)
     def accumulator_add(lhs: int, rhs: int) -> int:
@@ -50,7 +42,7 @@ class GemminiMath(SerialDot):
     def narrow_readout(accumulator: int, scale_bits: int, relu: bool) -> int:
         """Apply ReLU, multiply in binary32, round ties to even and clip to INT8."""
         activated = max(0, accumulator) if relu else accumulator
-        return scale_binary32(activated, scale_bits, Element.bits)
+        return integer.scale_binary32(activated, scale_bits, Element.bits)
 
     @staticmethod
     def valid_scale(bits: int) -> bool:

@@ -3,10 +3,12 @@
 import pytest
 
 from merlin.contracts.architecture import Execution, StoreUpdates
+from merlin.contracts.isa.issue_rules import disabled
 from merlin.contracts.isa.rocc import (
     Command,
     InstructionCatalog,
     SourceRegisters,
+    family,
     packed,
     word,
 )
@@ -19,11 +21,15 @@ def test_ordered_writers_are_distinct_from_dispatch_time_changes():
         CLEAR = Command(2, SourceRegisters())
         OLD = Command(3, SourceRegisters())
 
-    isa = InstructionCatalog(encoding=Layout())
-    setup = isa.family(Layout.rocc)
-    setup(Layout.SET, "Update the destination")
-    setup(Layout.CLEAR, "Clear pending status")
-    setup(Layout.OLD, "No longer available", availability="disabled")
+    class Control(InstructionCatalog, encoding=Layout):
+        OLD = disabled("No longer available")
+
+        @family
+        def settings(self, op):
+            self.command(op.SET, "Update the destination")
+            self.command(op.CLEAR, "Clear pending status")
+
+    isa = Control()
     destination = StoreUpdates(destination=isa.step("SET", partial=0))
     flag = StoreUpdates(flag=isa.step("CLEAR"))
     protocol = Execution.fenced(

@@ -33,17 +33,24 @@ The four class names share a prefix. For example, [Gemmini](../../examples/desig
 | --- | --- |
 | `config.py` | Frozen configuration class, `CONFIG`, `configuration(cfg)` |
 | `isa_encoding.py` | Encoding class with the instruction layouts |
-| `isa.py` | Instruction catalog class, `CATALOG`, optional `STATE`, `ISA = CATALOG.build()`, `UNRESOLVED` |
+| `isa.py` | Instruction class with register banks and effects, then `UNRESOLVED` |
 | `nums.py` | Formats and equations, then `numerics()` |
 | `sw.py` | Software class with `name` and `unresolved` before its [methods](declare-storage-transfers-and-timing.md) |
 | `app.py` | Workloads and acceptance criteria, then `application()` |
 
-For state that survives an instruction, name the register bank once in
-`STATE`. Give it the same typed register layout used by the instruction.
-Merlin serializes the layout when it assembles the design.
+Merlin builds the ISA once and exports instructions in decode order.
+Declare persistent state next to the instructions that use it. Gemmini
+names one register that holds a tile.
 
 ```python
-STATE = {"mesh": CATALOG.mesh}
+mesh = operands.Registers(1, cfg.mesh_dim, cfg.mesh_dim, "operand")
+```
+
+When a register bank already has a name and shape in the encoding,
+reuse it. Atlas binds the same three banks for every instruction.
+
+```python
+mreg, weights, accumulators = MReg.bank, MXU.weights, MXU.accumulators
 ```
 
 Merlin calls `numerics()` and `application()` without arguments. [Lint](lint-and-inspect-a-design.md) checks the file layout and type annotations, including functions nested inside instruction families.

@@ -38,6 +38,26 @@ class Route:
 
 
 @dataclass(frozen=True)
+class Queue:
+    """Which queue accepts a packet, independently of the operation it performs."""
+
+    name: str
+
+    def read(self, packet: str, storage: str, *, select: tuple[str, int] | None = None,
+             layout: Literal["rectangle", "padded", "linear"] = "rectangle") -> Route:
+        return Route(packet, self.name, "read", storage, select, layout)
+
+    def write(self, packet: str, storage: str, *, select: tuple[str, int] | None = None) -> Route:
+        return Route(packet, self.name, "write", storage, select)
+
+    def execute(self, packet: str) -> Route:
+        return Route(packet, self.name, "execute")
+
+    def complete(self, packet: str) -> Route:
+        return Route(packet, self.name, "complete")
+
+
+@dataclass(frozen=True)
 class Pipeline:
     """A linear network. Each engine waits on and signals its two immediate neighbors."""
 

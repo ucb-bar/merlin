@@ -2,34 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ..formulas import Formula
 from ..views import Record
-
-
-def _ports(op: Record) -> tuple[Record, Record]:
-    cases = op.get("cases", ())
-    if len(cases) != 1 or op.get("availability") in ("disabled", "reserved"):
-        raise ValueError("expected one active DMA case")
-    (case,) = cases
-    if case["op"] != "move" or case["when"]:
-        raise ValueError("DMA must be an unconditional move")
-    (src,) = case["reads"]
-    (dst,) = case["writes"]
-    for tile in (src, dst):
-        if (
-            tile["transposed"]
-            or tile["accumulate"]
-            or tile["null_is_zero"]
-            or tile["stride"] is not None
-            or tile["block_stride"] is not None
-            or tile["through"] is not None
-            or tile["format"] is not None
-            or tile["copy"] is not None
-        ):
-            raise ValueError("expected contiguous DMA operands")
-    return src, dst
+from .issue_rules import Wait
+from .operands import Tile, Value, record
+from .rv32 import Instruction
 
 
 @dataclass(frozen=True)
@@ -49,8 +29,8 @@ class AlignedDMA:
     @classmethod
     def from_moves(
         cls,
-        load: Record,
-        store: Record,
+        load: tuple[Tile, Tile],
+        store: tuple[Tile, Tile],
         *,
         line_slice: tuple[int, int],
         row_bytes: str,
@@ -61,18 +41,24 @@ class AlignedDMA:
         capacity: str,
         local_alias: int | None = None,
     ) -> AlignedDMA:
-        host, local = _ports(load)
-        if _ports(store) != (local, host):
+        host, local = load
+        if record(store) != record((local, host)):
             raise ValueError("DMA store must reverse the load ports")
-        if host["memory"] != "host" or host["rows"] != 1 or local["memory"] == "host":
+        for tile in load:
+            if (tile.transposed is not False or tile.accumulate is not False or tile.null_is_zero
+                    or tile.stride is not None or tile.block_stride is not None or tile.through is not None
+                    or tile.format is not None or tile.copy is not None or tile.aligned is not False):
+                raise ValueError("expected contiguous DMA operands")
+        if host.memory != "host" or type(host.rows) is not int or host.rows != 1 or local.memory == "host":
             raise ValueError("expected one contiguous host region and a local memory")
-        if local["rows"] is not None or local["columns"] is not None:
+        if local.rows is not None or local.columns is not None:
             raise ValueError("the host byte count must determine the local extent")
-        match host["at"], host["columns"], local["at"]:
+        match host.at, host.columns, local.at:
             case (
-                ["+", ["<<", ["last", command, high], shift], ["this", low]],
-                ["low", ["this", size], width],
-                ["this", base],
+                Value(node=["+", Value(node=["<<", Value(node=["last", str(command), str(high)]), int(shift)]),
+                            Value(node=["this", str(low)])]),
+                Value(node=["low", Value(node=["this", str(size)]), int(width)]),
+                Value(node=["this", str(base)]),
             ):
                 if not (0 < shift <= address_bits and 0 < width <= shift):
                     raise ValueError("inconsistent DMA field widths")
@@ -107,7 +93,7 @@ class AlignedDMA:
         ))
         return cls(
             command,
-            local["memory"],
+            local.memory,
             address,
             count,
             requires,
@@ -139,12 +125,11 @@ class AlignedDMA:
     @classmethod
     def channel(
         cls,
-        instructions: Record,
+        instructions: Mapping[str, Instruction],
         *,
         load: str | None = None,
         store: str | None = None,
-        wait: str,
-        rule: Record,
+        rule: Wait,
         line_slice: tuple[int, int],
         row_bytes: str,
         beat_bytes: str,
@@ -154,38 +139,34 @@ class AlignedDMA:
         local_alias: int | None = None,
     ) -> Channel:
         """Bind the DMA pair and its completion event from one wait protocol."""
-        issues = rule.get("issues", ())
-        if (
-            rule.get("kind") != "wait" or len(issues) != 2 or len({wait, *issues}) != 3
-            or not {wait, *issues} <= instructions.keys()
-        ):
+        wait, issues = rule.command.name, rule.issues
+        if instructions.get(wait) is not rule.command:
+            raise ValueError("expected the wait controller from this catalog")
+        if len(issues) != 2 or len({wait, *issues}) != 3 or not set(issues) <= instructions.keys():
             raise ValueError("wait must retire exactly the two DMA operations")
         first, second = issues
-        if _ports(instructions[first])[0]["memory"] != "host":
+        if instructions[first].move[0].memory != "host":
             first, second = second, first
         if (load, store) not in ((None, None), (first, second)):
             raise ValueError("declared directions disagree with the DMA operands")
         load, store = first, second
         dma = cls.from_moves(
-            instructions[load],
-            instructions[store],
+            instructions[load].move,
+            instructions[store].move,
             line_slice=line_slice,
             row_bytes=row_bytes,
             beat_bytes=beat_bytes,
             address_bits=address_bits,
-            reset_high=rule["initial"],
+            reset_high=rule.initial,
             max_bytes=max_bytes,
             capacity=capacity,
             local_alias=local_alias,
         )
-        config = instructions.get(dma.configure, {})
-        cases = config.get("cases", ())
-        if (
-            dma.configure in {load, store, wait} or config.get("availability") in ("disabled", "reserved")
-            or len(cases) != 1 or cases[0]["op"] != "config" or cases[0]["when"]
-        ):
+        config = instructions.get(dma.configure)
+        if (dma.configure in {load, store, wait} or config is None or config.behavior.forbidden
+                or len(config.behavior.cases) != 1 or config.behavior.cases[0].writes or config.behavior.cases[0].tests):
             raise ValueError("upper DMA address must come from a separate setting")
-        return Channel(dma, load, store, wait, rule["channel"])
+        return Channel(dma, load, store, wait, rule.channel)
 
 
 @dataclass(frozen=True)

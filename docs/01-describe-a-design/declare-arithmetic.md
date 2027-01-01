@@ -14,7 +14,7 @@ Element     = Int(8)
 Partial     = Int(20)
 Accumulator = Int(32)
 
-class GemminiMath(SerialDot):
+class GemminiMath(integer.SerialDot):
     """The mesh wraps each MAC. The accumulator adds sign-extended partial sums."""
 
     @equation(Element, Element, Partial)
@@ -25,8 +25,8 @@ class GemminiMath(SerialDot):
     def shifted_cell_output(value: int, shift: int, propagate: bool, previous_propagate: bool) -> int:
         """Only a change of the propagate selector shifts a departing partial sum."""
         departing = propagate != previous_propagate
-        shifted = shift_even(value, shift) if departing else value
-        return saturate(shifted, Partial.bits)
+        shifted = integer.shift_even(value, shift) if departing else value
+        return integer.saturate(shifted, Partial.bits)
 
     @equation(Accumulator, Accumulator)
     def accumulator_add(lhs: int, rhs: int) -> int:

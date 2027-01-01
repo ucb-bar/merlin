@@ -8,7 +8,7 @@ from typing import Literal
 
 from ..views import Record
 from .encoding import decode, encode, padding, validate_modes
-from .fields import OperandField
+from .fields import OperandField, packed
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,16 @@ class AddressTable:
                 or sum(c.bit_width for c in self.columns) + self.ignored.bit_count() != self.width):
             raise ValueError("expected an explicitly partitioned address word")
         validate_modes([self._mode()])
+
+    @classmethod
+    def packed(cls, width: int, byteorder: Literal["little", "big"], **columns: int) -> "AddressTable":
+        """Low-to-high address fields with unused high bits ignored."""
+        if type(width) is not int or any(type(w) is not int or w <= 0 for w in columns.values()):
+            raise ValueError("expected positive address widths")
+        used = sum(columns.values())
+        if used > width or not 0 < width <= 128:
+            raise ValueError("address columns exceed the table word")
+        return cls(width, byteorder, packed(**columns), ignored=(1 << width) - (1 << used))
 
     def strides(self, *axes: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
         """Pair each loop count with column_axis stride fields in physical column order."""

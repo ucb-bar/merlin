@@ -70,6 +70,10 @@ def _check_software(path: Path, tree: ast.Module, prefix: str) -> None:
             raise ValueError(f"{path}:{node.lineno}: use one named engine or a dataflow method")
         keys = (*keys, "engine")
         sections = tuple(name for name in sections if name != "dataflow")
+    elif base in ("PacketArchitecture", "SystolicArchitecture") and not any(
+        isinstance(m, ast.FunctionDef) and m.name == "dataflow" for m in node.body
+    ):
+        sections = tuple(name for name in sections if name != "dataflow")
     if base == "SystolicArchitecture":
         keys = (*keys, "scratchpad_format", "accumulator_format", "dma_unordered")
     metadata = [_assignment(node, key) for key in keys]
@@ -160,83 +164,41 @@ def _check_catalog(path: Path, tree: ast.Module) -> str:
     if encoding not in layouts:
         raise ValueError(f"{path}: import {encoding} from .isa_encoding")
     methods = [node for node in catalog.body if isinstance(node, ast.FunctionDef)]
-    decorated = [method for method in methods if any(
-        isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id == "family"
-        for d in method.decorator_list
-    )]
-    fields_only = any(
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("fields_only", "sequencer")
-        for node in ast.walk(catalog)
-    )
     packet = imports[0].module == "merlin.contracts.isa.packets" and _assignment(catalog, "port")
+    declared = [k.value for k in catalog.keywords if k.arg == "encoding"]
+    if declared and (len(declared) != 1 or not isinstance(declared[0], ast.Name)
+                     or declared[0].id != encoding or _assignment(catalog, "encoding") or packet):
+        raise ValueError(f"{path}: bind encoding={encoding} on the catalog")
+    families = [m for m in methods if any(ast.unparse(d) == "family" for d in m.decorator_list)]
+    if any(m.name == "__init__" for m in methods):
+        raise ValueError(f"{path}: declare instruction families without __init__")
     if packet:
-        port = packet[0].value
-        if (len(packet) != 1 or not port or ast.unparse(port) != "encoding.port"
-                or len(_assignment(catalog, "pipeline")) != 1 or any(m.name == "__init__" for m in methods)):
-            raise ValueError(f"{path}: declare port = encoding.port and one packet pipeline")
-    elif decorated or fields_only:
-        if any(len(m.args.args) != 2 or m.args.posonlyargs or m.args.kwonlyargs
-               or m.args.vararg or m.args.kwarg for m in decorated):
-            raise ValueError(f"{path}: each @family needs a registrar and a register layout")
-        if any(method.name == "__init__" for method in methods):
-            raise ValueError(f"{path}: do not override initialization of decorated families")
-    elif not (any(method.name == "__init__" for method in methods) and any(
-        isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-        and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
-        and (node.func.attr in ("family", "sequencer") or (
-            imports[0].module == "merlin.contracts.isa.rv32" and node.func.attr == "equations" and len(node.args) >= 2
-        ))
-        for node in ast.walk(catalog)
-    )):
-        raise ValueError(f"{path}: declare a command family or bind an equation table to its encoding")
-    selected = _assignment(catalog, "encoding")
-    if selected:
+        selected = _assignment(catalog, "encoding")
         if len(selected) != 1 or not isinstance(selected[0].value, ast.Name) or selected[0].value.id != encoding:
             raise ValueError(f"{path}: bind encoding = {encoding} on the catalog")
-    elif not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == encoding
-                 for m in methods if m.name == "__init__" for n in ast.walk(m)):
-        raise ValueError(f"{path}: bind encoding = {encoding} or construct it in __init__")
-    bindings = _assignment(tree, "CATALOG")
-    init = bindings[0].value if len(bindings) == 1 else None
-    if (not isinstance(init, ast.Call) or not isinstance(init.func, ast.Name) or init.func.id != catalog.name
-            or init.lineno <= catalog.lineno):
-        raise ValueError(f"{path}: construct CATALOG = {catalog.name}(...) exactly once")
-    exports = _assignment(tree, "ISA")
-    call = exports[0].value if len(exports) == 1 else None
-    if not call or ast.unparse(call) != "CATALOG.build()" or call.lineno <= init.lineno:
-        raise ValueError(f"{path}: export ISA = CATALOG.build() once after constructing CATALOG")
+        if len(packet) != 1 or not packet[0].value or ast.unparse(packet[0].value) != "encoding.port" or len(
+            _assignment(catalog, "pipeline")
+        ) != 1:
+            raise ValueError(f"{path}: declare port = encoding.port and one packet pipeline")
+    elif not declared:
+        raise ValueError(f"{path}: bind encoding={encoding} on the catalog")
+    elif families:
+        if any(len(m.args.args) != 2 or m.args.args[0].arg != "self" or m.args.posonlyargs
+               or m.args.kwonlyargs or m.args.vararg or m.args.kwarg for m in families):
+            raise ValueError(f"{path}: each @family needs self and the selected encoding")
+    elif imports[0].module != "merlin.contracts.isa.rv32" or not any(
+        isinstance(n, ast.ClassDef) and n is not catalog for n in ast.walk(catalog)
+    ):
+        raise ValueError(f"{path}: declare a command family or instruction equations")
     gaps = _assignment(tree, "UNRESOLVED")
-    if len(gaps) != 1 or gaps[0].lineno <= call.lineno:
-        raise ValueError(f"{path}: declare UNRESOLVED after the ISA export")
+    if len(gaps) != 1:
+        raise ValueError(f"{path}: end the catalog with UNRESOLVED")
     notes = gaps[0].value
     if not isinstance(notes, ast.Tuple) or any(
         not isinstance(note, ast.Constant) or not isinstance(note.value, str) or not note.value.strip()
         for note in notes.elts
     ):
         raise ValueError(f"{path}:{gaps[0].lineno}: UNRESOLVED must be a tuple of nonempty strings")
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and node is not call:
-            receiver = node.func
-            while isinstance(receiver, ast.Attribute):
-                receiver = receiver.value
-            if isinstance(receiver, ast.Name) and receiver.id == "CATALOG":
-                raise ValueError(f"{path}:{node.lineno}: bind effects inside {catalog.name}, not on CATALOG")
-        match node:
-            case ast.Call(func=ast.Attribute(value=ast.Name(id="ISA"), attr=method)) if method in {
-                "append",
-                "extend",
-                "clear",
-                "insert",
-                "pop",
-                "remove",
-                "reverse",
-                "sort",
-            }:
-                raise ValueError(f"{path}:{node.lineno}: keep ISA as the final catalog export")
-            case ast.Subscript(value=ast.Name(id="ISA"), ctx=ast.Store() | ast.Del()):
-                raise ValueError(f"{path}:{node.lineno}: keep ISA as the final catalog export")
-            case ast.AugAssign(target=ast.Name(id="ISA")):
-                raise ValueError(f"{path}:{node.lineno}: keep ISA as the final catalog export")
     if tree.body[-1] is not gaps[0]:
         raise ValueError(f"{path}: end the catalog with UNRESOLVED")
     return prefix
@@ -245,6 +207,14 @@ def _check_catalog(path: Path, tree: ast.Module) -> str:
 def _check_declarations(path: Path, tree: ast.Module) -> None:
     """Generated schemas and their serialization belong in the shared exporters."""
     for node in ast.walk(tree):
+        if path.name in ("isa.py", "isa_encoding.py") and isinstance(node, ast.ClassDef):
+            # Detect shadowed fields before Python discards the earlier declaration.
+            for field in ast.walk(node):
+                if isinstance(field, ast.Name) and isinstance(field.ctx, ast.Store) and len(_assignment(node, field.id)) > 1:
+                    kind = "equation" if path.name == "isa.py" else "field"
+                    raise ValueError(f"{path}: duplicate {kind} for {field.id}")
+        if isinstance(node, ast.Name) and node.id in {"CATALOG", "ISA", "STATE"}:
+            raise ValueError(f"{path}:{node.lineno}: Merlin derives {node.id} from the instruction declarations")
         if (
             path.name == "isa.py"
             and isinstance(node, ast.Call)
@@ -263,8 +233,7 @@ def _check_declarations(path: Path, tree: ast.Module) -> None:
     for obsolete in ("COMMAND_ALIASES", "CONTROLLERS"):
         if _assignment(tree, obsolete):
             raise ValueError(f"{path}: declare {obsolete} on the ISA catalog")
-    for key, owner in (("CONFIG", "config.py"), ("CIRCT", "config.py"), ("CATALOG", "isa.py"),
-                       ("ISA", "isa.py"), ("PARENT", "sys.py")):
+    for key, owner in (("CONFIG", "config.py"), ("CIRCT", "config.py"), ("PARENT", "sys.py")):
         if _assignment(tree, key) and path.name != owner:
             raise ValueError(f"{path}: declare {key} in {owner}")
     for name in ("CIRCT", "PROGRAMMING"):

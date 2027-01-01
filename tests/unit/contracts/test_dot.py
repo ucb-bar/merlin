@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 
+from merlin.contracts.isa.operands import Tile
 from merlin.contracts.numerics.declarations import BinaryFloat, lane
 from merlin.contracts.numerics.dot import NarrowDot, Vertical, direct_lanes
 
@@ -56,13 +57,24 @@ def test_dot_derives_bounds_and_preserves_rounding_boundaries():
 def test_direct_arithmetic_checks_links_and_leaves_orientation_local():
     rules = {"blend": lane("multiply"), "flip": lane("reverse")}
     row = lane("reduce")
-    bound = direct_lanes(rules, "flip", fused=Vertical("blend", ports="input"), down=Vertical(row))
+    bound = direct_lanes(rules, fused=Vertical("blend", ports="input"), down=Vertical(row))
     assert bound["flip"] == {"rule": "flip"}
+    operand = Tile("samples")
+    write = operand.write(bound.flip(operand))
+    assert write.bind(bound["flip"]).value.numerical == {"rule": "flip"}
+    with pytest.raises(ValueError, match="different numerical table"):
+        write.bind(bound["flip"].copy())
+    with pytest.raises(AttributeError, match="no declared"):
+        bound.reverse(operand)
     assert bound["fused"] == {"rule": "blend", "vertical_input": True}
     assert bound["down"] == {**row, "vertical_input": True, "vertical_output": True}
     assert "vertical_input" not in row
+    assert direct_lanes(rules)["mul"] == {"rule": "blend"}
+    assert "mul" not in direct_lanes(rules, composites=("blend",))
+    with pytest.raises(ValueError, match="requires its own primitive"):
+        direct_lanes({"mul": lane("reverse")})
     with pytest.raises(ValueError, match="duplicate"):
-        direct_lanes(rules, "flip", flip="blend")
+        direct_lanes(rules, flip="blend")
     with pytest.raises(ValueError, match="unknown"):
         direct_lanes(rules, multiply="wrong")
 

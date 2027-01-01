@@ -1,16 +1,15 @@
-"""Gemmini RoCC instructions in decode order. Each declaration adds one command to its family."""
+"""Gemmini RoCC instructions. The encoding determines decode order."""
 
 from typing import Annotated, Unpack
 
-from merlin.contracts.formulas import Symbols, all_of, negate, select
-from merlin.contracts.isa import operands, rocc
+from merlin.contracts.formulas import Symbols, select
+from merlin.contracts.isa import operands
 from merlin.contracts.isa.control import CounterAccess, TranslationFlush
 from merlin.contracts.isa.encoding import Padding
-from merlin.contracts.isa.issue_rules import ProductMode
-from merlin.contracts.isa.operands import Operand, Tile, Value, assume, last, own, pool
-from merlin.contracts.isa.rocc import InstructionCatalog, InstructionFamily, family
+from merlin.contracts.isa.issue_rules import ProductMode, disabled
+from merlin.contracts.isa.operands import Payload, Tile, Value, assume, last, own, pool
+from merlin.contracts.isa.rocc import InstructionCatalog, family
 from merlin.contracts.isa.rotations import rotate
-from merlin.contracts.isa.row_interface import LocalAddress
 
 from .config import CONFIG as cfg
 from .isa_encoding import GemminiEncoding
@@ -20,44 +19,38 @@ WEIGHTS_STAY = 1  # CONFIG.execute.dataflow
 RELU = 1          # CONFIG.store.activation
 
 
-class GemminiISA(InstructionCatalog):
+class GemminiISA(InstructionCatalog, encoding=GemminiEncoding):
     configuration = cfg
-    encoding = GemminiEncoding
     padding = Padding()
+    STORE_SPAD = disabled("STORE_SPAD is unavailable in this ISA profile.", effect="Store to local scratchpad.")
+    CLKGATE_EN = disabled("Clock control is unavailable in this ISA profile.", effect="Set clock enable while idle.")
     mesh = operands.Registers(1, cfg.mesh_dim, cfg.mesh_dim, "operand")
 
-    @family(encoding.Config, forms=encoding.CONFIG)
-    def configure(command: rocc.Instruction, config: type[GemminiEncoding.Config]) -> None:
-        @command(config.execute)
-        def execute(
-            dataflow: Value, transpose_a: Value, transpose_b: Value,
-            strides_only: Value, a_stride: Value, c_stride: Value,
-        ) -> None:
+    class CONFIG(Payload):
+        def execute(cmd: Payload) -> None:
             "Set dataflow, transpose, shifts and row strides."
-            if strides_only:
-                operands.update_only(a_stride, c_stride)
+            if cmd.strides_only:
+                operands.update_only(cmd.a_stride, cmd.c_stride)
             else:
-                assume(dataflow == WEIGHTS_STAY and not (transpose_a and transpose_b))
+                assume(cmd.dataflow == WEIGHTS_STAY)
+                assume(not (cmd.transpose_a and cmd.transpose_b))
 
-        @command(config.load, bank="state")
-        def load(shrink: Value, scale_bits: Value, pixel_repeats: Value) -> None:
+        @operands.form(bank="state")
+        def load(cmd: Payload) -> None:
             "Configure one of three move-in contexts."
-            assume(pixel_repeats <= 1 and (scale_bits == IDENTITY_SCALE or not shrink))
+            assume(cmd.pixel_repeats <= 1 and (cmd.scale_bits == IDENTITY_SCALE or not cmd.shrink))
 
-        @command(config.store)
-        def store(pool_stride: Value, pool_size: Value) -> None:
+        def store(cmd: Payload) -> None:
             "Set store stride, scale and pooling window. A size without a stride is another kind of store."
-            assume(bool(pool_stride) == bool(pool_size))
+            assume(bool(cmd.pool_stride) == bool(cmd.pool_size))
 
-        command.fields(
-            "normalization", "Set normalization constants.", config.normalization,
-            availability="disabled", requirement="Normalization is unavailable in this ISA profile.",
-        )
+        normalization = disabled("Normalization is unavailable in this ISA profile.", effect="Set normalization constants.")
 
-    @family(encoding.Tiles)
-    def transfers(command: InstructionFamily, tiles: type[GemminiEncoding.Tiles]) -> None:
-        # Decode priority and load context are independent.
-        @command.variants((tiles.MVIN2, last.load[1]), (tiles.MVIN, last.load[0]), (tiles.MVIN3, last.load[2]))
+    @family
+    def transfers(self, op: GemminiEncoding) -> None:
+        command = self.command
+
+        @command.variants(op.MVIN, op.MVIN2, op.MVIN3, bank=last.load, name="move_in")
         def move_in(host: Host, destination: Local) -> None:
             "Load a host tile into local rows. The accumulator can widen bytes and add to what is there, and never scales it."
             context = destination.setting
@@ -72,7 +65,7 @@ class GemminiISA(InstructionCatalog):
             target = destination.tile(block_stride=context.block_stride)
             target[:] = rows if plain else operands.rescale(rows, context.scale_bits, to="operand")
 
-        @command.instruction(tiles)
+        @command.instruction()
         def MVOUT(host: Annotated[Host, last.store], source: Local) -> None:
             "Store local rows to host. The accumulator holds wider numbers, which are scaled unless the full ones are asked for."
             store = host.setting
@@ -93,98 +86,85 @@ class GemminiISA(InstructionCatalog):
                 )
             host[:] = scaled
 
-        command(tiles.STORE_SPAD, "Store to local scratchpad.", availability="disabled",
-                requirement="STORE_SPAD is unavailable in this ISA profile.")
-
-    @family(encoding.Tiles)
-    def products(command: InstructionFamily, tiles: type[GemminiEncoding.Tiles]) -> None:
+    @family
+    def products(self, op: GemminiEncoding) -> None:
+        command = self.command
+        command.latch(op.PRELOAD, "Name the weights to load and the rows that receive the next product.",
+                      then=(op.COMPUTE_PRELOADED, op.COMPUTE_ACCUMULATE))
         mode = last.execute
         mesh = Tile("mesh")
         weights = Local("preload", last.preload)
-        sums = Local("destination", last.preload)
+        destination = Local("destination", last.preload)
 
         def multiply(a: Local, b: Local) -> None:
-            assume(LOCAL.absent(b))
+            assume(op.rocc.local.absent(b))
             assume(not a.is_accumulator)
-            assume(sums.is_accumulator and not LOCAL.absent(sums))
-            lhs = a.tile(stride=mode.a_stride, transposed=mode.transpose_a)
-            sums.tile(stride=mode.c_stride)[:] = lhs @ mesh
+            assume(destination.is_accumulator and not op.rocc.local.absent(destination))
+            A = a.tile(stride=mode.a_stride, transposed=mode.transpose_a)
+            C = destination.tile(stride=mode.c_stride)
+            C[:] = A @ mesh
 
-        @command.instruction(tiles, name="compute")
+        @command.instruction(name="compute")
         def COMPUTE_PRELOADED(a: Local, b: Local) -> None:
             "Load the weights PRELOAD named into the mesh, then multiply by them."
             assume(not weights.is_accumulator)
             mesh[:] = weights.tile(transposed=mode.transpose_b)
             multiply(a, b)
 
-        @command.instruction(tiles)
+        @command.instruction()
         def COMPUTE_ACCUMULATE(a: Local, b: Local) -> None:
             "Multiply by the weights that are already in the mesh."
-            assume(LOCAL.absent(weights))
+            assume(op.rocc.local.absent(weights))
             multiply(a, b)
 
-        @command.instruction(tiles, then=(tiles.COMPUTE_PRELOADED, tiles.COMPUTE_ACCUMULATE))
-        def PRELOAD() -> None:
-            "Name the weights to load and the rows that receive the next product."
+    @family
+    def loop_controllers(self, op: GemminiEncoding) -> None:
+        # Each launch rotates two slots. Address, stride and geometry words persist.
+        # LOOP_WS_CONFIG_SPAD_AB sets local bounds. LOOP_WS_CONFIG_SPAD_C is reserved.
+        v, flag = Symbols(), Symbols(flags=True)
+        all_skipped = flag.skip_load_a & flag.skip_load_b & flag.skip_load_d & flag.skip_execute & flag.skip_store
 
-    # Each launch rotates two slots. Address, stride and geometry words persist.
-    # LOOP_WS_CONFIG_SPAD_AB sets local bounds. LOOP_WS_CONFIG_SPAD_C is reserved.
-    Matrix = encoding.MatrixLoop
-    v = Symbols()
-    all_skipped = all_of(v.skip_load_a, v.skip_load_b, v.skip_load_d, v.skip_execute, v.skip_store)
+        # D advances only for host output. Compute and store can also advance locally.
+        host_output = v.LOOP_WS_CONFIG_ADDRS_DC.c_address != 0
+        advance_c = select(flag.scratchpad_only, flag.advance_accumulator, host_output)
+        accumulators = rotate(
+            "accumulator", rows=cfg.accumulator.rows,
+            seed=~flag.skip_load_d & host_output,
+            product=~flag.skip_execute & advance_c,
+            store=~flag.skip_store & advance_c,
+        )
 
-    # D advances only for host output. Compute and store can also advance locally.
-    host_output = v.LOOP_WS_CONFIG_ADDRS_DC.c_address != 0
-    advance_c = select(v.scratchpad_only, v.advance_accumulator, host_output)
-    accumulators = rotate(
-        "accumulator", rows=cfg.accumulator.rows,
-        seed=all_of(negate(v.skip_load_d), host_output),
-        product=all_of(negate(v.skip_execute), advance_c),
-        store=all_of(negate(v.skip_store), advance_c),
-    )
+        matrix, conv = op.MatrixLoop, op.ConvolutionLoop
+        self.sequencer(
+            matrix, launch=matrix.LOOP_WS, slots=2, fields_only=True, progress=~all_skipped, rotation=accumulators,
+        )
+        self.sequencer(conv, launch=conv.LOOP_CONV_WS, slots=2, fields_only=True)
 
-    matrix_loop = rocc.sequencer(
-        Matrix, launch=Matrix.LOOP_WS, slots=2,
-        progress=negate(all_skipped), rotation=accumulators,
-    )
-    Conv = encoding.ConvolutionLoop
-    convolution_loop = rocc.sequencer(Conv, launch=Conv.LOOP_CONV_WS, slots=2)
-
-    @family(encoding.Control)
-    def control(command: InstructionFamily, op: type[GemminiEncoding.Control]) -> None:
-        @command.instruction(op)
+    @family
+    def control(self, op: GemminiEncoding) -> None:
+        command = self.command
+        @command.instruction(issue=TranslationFlush())
         def FLUSH() -> None:
             "Invalidate frontend translations."
 
-        command(op.CLKGATE_EN, "Set clock enable while idle.", availability="disabled",
-                requirement="Clock control is unavailable in this ISA profile.")
-        command(op.COUNTER_OP, "Read and update a selected counter.")
+        command(op.COUNTER_OP, "Read and update a selected counter.", issue=CounterAccess(
+            bank="performance", reset="reset_counters", release="reset_snapshot",
+            capture="snapshot", read="before", after_update_drivers=("spike",),
+        ))
 
-    def issue_rules(self) -> None:
         raw = ProductMode(MATRIX, "raw")
         scaled = ProductMode(MATRIX, "scaled")
         pooled = ProductMode(MATRIX, "scaled", "byte_pool")
         self.issue.reductions("LOOP_WS", select=(own.full_c,), cases={(0,): scaled, (1,): raw})
         self.issue.reductions("LOOP_CONV_WS", select=(own.no_pool,), cases={(0,): pooled, (1,): scaled})
-        self.issue.on("FLUSH", TranslationFlush())
-        self.issue.on("COUNTER_OP", CounterAccess(
-            bank="performance", reset="reset_counters", release="reset_snapshot",
-            capture="snapshot", read="before", after_update_drivers=("spike",),
-        ))
 
 
-class Host(Operand):
+class Host(operands.Operand):
     def tile(self, **reads: Unpack[operands.HostOptions]) -> Tile:
         return Tile("host", self.address, stride=self.setting.host_stride_bytes, **reads)
 
 
-# The comparator ignores the normalization command.
-LOCAL = LocalAddress.from_tiles(
-    GemminiEncoding.Tiles.base, row="row", select="is_accumulator", tags=("garbage", "read_full", "accumulate"),
-)
-
-
-class Local(Operand):
+class Local(operands.Operand):
     @property
     def adds(self) -> Value:
         return self.is_accumulator and self.accumulate
@@ -193,7 +173,7 @@ class Local(Operand):
         memory = "accumulator" if self.is_accumulator else "scratchpad"
         return Tile(memory, self.row, self.rows, self.columns, accumulate=self.adds, **layout)
 
-    def check_store(self, store: operands.Setting) -> None:
+    def check_store(self, store: Payload) -> None:
         fits = self.columns <= cfg.mesh_dim
         assert not self.read_full or fits, "a store of full numbers must not be wider than the mesh"
         assert not store.pool_stride or fits, "a store that pools must not be wider than the mesh"
@@ -203,9 +183,6 @@ class Local(Operand):
         assume(not store.pool_stride or self.is_accumulator and not self.read_full)
 
 
-CATALOG = GemminiISA()
-STATE = {"mesh": CATALOG.mesh}
-ISA = CATALOG.build()
 UNRESOLVED = (
     "Controller transitions do not bound physical completion times or internal command effects. Encoding checks do not prove legal scheduling.",
 )

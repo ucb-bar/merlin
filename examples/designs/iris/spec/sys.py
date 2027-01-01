@@ -5,11 +5,10 @@ from merlin.contracts.hardware.systems import Backend
 from merlin.contracts.hardware.tiles import (
     OuterAccumulator,
     RowWrites,
-    TileControl,
     TileIssue,
 )
 from merlin.contracts.isa.fields import bits
-from merlin.contracts.isa.tile_words import TileEncoding, TileSetters, TileWord
+from merlin.contracts.isa.tile_words import TileOp as tile
 
 PARENT = "saturn"
 
@@ -19,38 +18,28 @@ result, request = bits("result", 11, 7), bits("request", 19, 15)
 index = request.renamed("index")
 lhs, rhs = bits("lhs", 24, 20), request.renamed("rhs")
 
-# The extent setters return the selected size. A vector register index occupies the same five bits.
-MSETMTYPE = TileWord(0x84007057, (result, request.renamed("mode"), lhs.renamed("format")))
-MSETTN    = TileWord(0x88007057, (result, request))
-MSETTM    = TileWord(0x88107057, (result, request))
-MSETTK    = TileWord(0x88207057, (result, request))
 
-MM_S_S    = TileWord(0xF20000F7, (slot, lhs, rhs))
-VTZERO_T  = TileWord(0x43E06057, (slot,))
-VTMV_T_V  = TileWord(0x5E006057, (index, lhs.renamed("vector")))
-VTMV_V_T  = TileWord(0x43F06057, (result.renamed("vector"), index))
-VTDISCARD = TileWord(0x43C06057)
+class Instructions:
+    # The extent setters return the selected size.
+    MSETMTYPE = tile.set_precision(0x84007057, result, request.renamed("mode"), lhs.renamed("format"))
+    MSETTN    = tile.set_columns(0x88007057, result, request)
+    MSETTM    = tile.set_rows(0x88107057, result, request)
+    MSETTK    = tile.set_depth(0x88207057, result, request)
 
-setup = TileSetters(
-    precision=MSETMTYPE, columns=MSETTN, rows=MSETTM, depth=MSETTK,
-    signed=(3, 1 << 8), readout=(1, 2 << 3),
-)
-words = TileEncoding(
-    setup=setup, selector_slot=bits("slot", 30, 29),
-    update=MM_S_S, zero=VTZERO_T, write_row=VTMV_T_V, read_row=VTMV_V_T, discard=VTDISCARD,
-)
+    MM_S_S    = tile.accumulate_outer(0xF20000F7, slot, lhs, rhs)
+    VTZERO_T  = tile.zero(0x43E06057, slot)
+    VTMV_T_V  = tile.write_row(0x5E006057, index, lhs.renamed("vector"))
+    VTMV_V_T  = tile.read_row(0x43F06057, result.renamed("vector"), index)
+    VTDISCARD = tile.discard(0x43C06057)
 
-VME = OuterAccumulator(
-    encoding=words,
+
+VME = OuterAccumulator.encoded(
+    Instructions, mnemonic=lambda name: "sf." + name.lower().replace("_", "."),
     operand_bits=8, accumulator_bits=32, slots=(0, 1, 2, 3),
     depth=4, operand_registers=8, issue=TileIssue.VECTOR_COLUMNS,
-    row_writes=RowWrites(return_stages=2),
-    control=TileControl(
-        precision="sf.msetmtype", rows="sf.msettm", columns="sf.msettn", depth="sf.msettk",
-        writes_on_width_change=2,  # The reference simulator derives LMUL using the previous SEW on the first write.
-    ),
-    zero="sf.vtzero.t", update="sf.mm.s.s", discard="sf.vtdiscard",
-    write_row="sf.vtmv.t.v", read_row="sf.vtmv.v.t",
+    selector_slot=bits("slot", 30, 29), row_writes=RowWrites(return_stages=2),
+    signed=(3, 1 << 8), readout=(1, 2 << 3),
+    writes_on_width_change=2,  # Spike derives LMUL using the previous SEW on the first write.
 )
 
 

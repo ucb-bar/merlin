@@ -2,12 +2,42 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 
+from ..indexed import Equation
 from ..views import Record
-from .fields import OperandField
+from .collective import LocalBarrier
+from .exchange import Exchange
+from .fields import field_domain, validate_fields
+from .lane_memory import AccessBinding, LaneFence, LaneTransfer
+from .lane_ops import LaneBinding, LaneEquation, MaskOp, RegisterPorts, WarpOp
+from .vector_memory import StripTransfer, TransferBinding
+from .vector_ops import MapLanes, SetLength, VectorBinding
+
+# Register effects share a name across equations, validation and export.
+# A memory operation also needs the register ports of the containing instruction.
+REGISTER_EFFECTS: dict[str, tuple[tuple[type, ...], Callable[[Record], object]]] = {
+    "lane_operation": ((LaneEquation,), LaneBinding.read),
+    "mask_control": ((MaskOp,), MaskOp.read),
+    "warp_operation": ((WarpOp,), WarpOp.read),
+    "vector_operation": ((SetLength, MapLanes), VectorBinding.read),
+    "vector_transfer": ((StripTransfer,), TransferBinding.read),
+    "lane_transfer": ((LaneTransfer,), AccessBinding.read),
+    "lane_exchange": ((Exchange,), Exchange.read),
+    "lane_fence": ((LaneFence,), LaneFence.read),
+    "local_barrier": ((LocalBarrier,), LocalBarrier.read),
+}
+EFFECT_KEY = {cls: key for key, (classes, _) in REGISTER_EFFECTS.items() for cls in classes}
+
+
+def register_effects(mode: Record) -> set[str]:
+    """One register effect, scalar operation, or payload group per instruction."""
+    effects = REGISTER_EFFECTS.keys() & mode.keys()
+    if len(effects) + len({"register_equation", "scalar", "payloads"} & mode.keys()) > 1:
+        raise ValueError(f"{mode['id']}: conflicting instruction effects")
+    return effects
 
 
 def unnamed(layout: Record) -> int:
@@ -109,38 +139,6 @@ def fields(rows: Iterable[tuple[str, int, int] | tuple[str, int, int, Record]]) 
     return result
 
 
-def _domain(field: Record) -> range:
-    """A step aligns values to zero, even when the first legal value exceeds the lower bound."""
-    bits, step = field["width"], field.get("step", 1)
-    low, high = field.get("minimum", 0), field.get("maximum", (1 << bits) - 1)
-    if (type(low) is not int or type(high) is not int or type(step) is not int
-            or not 0 <= low <= high < 1 << bits or step < 1):
-        raise ValueError(f"{field['name']}: invalid field bounds")
-    return OperandField(field["name"], field["offset"], bits, minimum=low, maximum=high, step=step).domain(xlen=bits)
-
-
-def validate_fields(fields: Iterable[Record], width: int, *, fixed_mask: int = 0) -> None:
-    used, names = fixed_mask, set()
-    for field in fields:
-        name, offset, bits = field["name"], field["offset"], field["width"]
-        if (not isinstance(name, str) or not name or name in names or type(offset) is not int
-                or type(bits) is not int or offset < 0 or bits < 1):
-            raise ValueError("invalid or duplicate instruction field")
-        if offset + bits > width:
-            raise ValueError(f"instruction field {name} ends at bit {offset + bits - 1} of a {width}-bit instruction")
-        mask = ((1 << bits) - 1) << offset
-        if used & mask:
-            raise ValueError(f"{name}: overlapping instruction fields")
-        used |= mask
-        names.add(name)
-        if "row_store" in field or "exclusive_end" in field:
-            store = field.get("row_store")
-            if (not isinstance(store, str) or not store.isidentifier()
-                    or type(field.get("exclusive_end")) is not bool or type(field.get("maximum")) is not int):
-                raise ValueError(f"{name}: invalid local row binding")
-        _domain(field)
-
-
 def validate_modes(modes: Iterable[Record]) -> None:
     names = set()
     for index, mode in enumerate(modes):
@@ -153,53 +151,11 @@ def validate_modes(modes: Iterable[Record]) -> None:
         names.add(name)
         validate_fields(mode.get("operands", ()), width, fixed_mask=mask)
         _validate_padding(mode)
-        effects = {
-            "lane_operation", "lane_exchange", "lane_transfer", "lane_fence", "local_barrier", "mask_control",
-            "warp_operation", "vector_transfer", "vector_operation", "register_equation", "scalar", "payloads",
-        }
-        if len(effects.intersection(mode)) > 1:
-            raise ValueError(f"{name}: conflicting instruction effects")
-        if "local_barrier" in mode:
-            from .collective import LocalBarrier
-
-            LocalBarrier.read(mode)
-        if "lane_exchange" in mode:
-            from .exchange import Exchange
-
-            Exchange.read(mode)
-        if "lane_fence" in mode:
-            from .lane_memory import LaneFence
-
-            LaneFence.read(mode)
-        if "lane_transfer" in mode:
-            from .lane_memory import AccessBinding
-
-            AccessBinding.read(mode)
-        if "warp_operation" in mode:
-            from .lane_ops import WarpOp
-
-            WarpOp.read(mode)
-        if "mask_control" in mode:
-            from .lane_ops import MaskOp
-
-            MaskOp.read(mode)
-        if "vector_transfer" in mode:
-            from .vector_memory import TransferBinding
-
-            TransferBinding.read(mode)
-        if "vector_operation" in mode:
-            from .vector_ops import VectorBinding
-
-            VectorBinding.read(mode)
+        for key in register_effects(mode):
+            _, read = REGISTER_EFFECTS[key]
+            read(mode)
         if "register_equation" in mode:
-            from ..indexed import Equation
-            from .lane_ops import RegisterPorts
-
             RegisterPorts.read(mode).check(Equation.from_record(mode["register_equation"]))
-        if "lane_operation" in mode:
-            from .lane_ops import LaneBinding
-
-            LaneBinding.read(mode)
         forms = set()
         for form in mode.get("payloads", ()):
             if form["name"] in forms:
@@ -216,7 +172,7 @@ def validate_modes(modes: Iterable[Record]) -> None:
             if selector := form.get("selector"):
                 register = next((r for r in form["registers"] if r["register"] == selector["register"]), None)
                 field = next((f for f in register["fields"] if f["name"] == selector["field"]), None) if register else None
-                if field is None or type(selector["value"]) is not int or selector["value"] not in _domain(field):
+                if field is None or type(selector["value"]) is not int or selector["value"] not in field_domain(field):
                     raise ValueError("invalid payload selector")
 
 

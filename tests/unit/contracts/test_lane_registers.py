@@ -7,13 +7,13 @@ import pytest
 from merlin.contracts import load_design
 from merlin.contracts.isa.encoding import encode
 from merlin.contracts.isa.exchange import Shuffle
-from merlin.contracts.isa.lane_ops import LaneEquation
 from merlin.contracts.isa.rv32 import (
     Commands,
     InstructionCatalog,
     InstructionForm,
     RegisterBankEncoding,
 )
+from merlin.contracts.isa.vector_ops import Lane
 from merlin.contracts.numerics.words import WordOp
 from merlin.testgen.qualification import guards, obligations, protocols, suite
 from merlin.testgen.qualification.operations import catalog
@@ -78,12 +78,21 @@ def test_contract_rejects_mismatched_equations_and_ports():
 
 def test_nonstandard_opcode_register_names_and_width():
     bank = RegisterBankEncoding("pixels", count=5)
-    form = InstructionForm(0x55, (
-        bank.write(9, 7, name="z"), bank.read(12, 10, name="x"), bank.read(15, 13, name="y"),
-    ), width=16)
-    isa = InstructionCatalog()
-    isa.family(Commands.by(form, "opcode", DIFFERENCE=0x55))("DIFFERENCE", "Unsigned byte difference modulo 256.")
-    isa.issue.lanes("DIFFERENCE", LaneEquation(WordOp.SUB, "z", "x", "y", bits=8))
+    z, x, y = bank.write(9, 7, name="z"), bank.read(12, 10, name="x"), bank.read(15, 13, name="y")
+    form = InstructionForm(0x55, (z, x, y), width=16)
+
+    class Encoding:
+        arithmetic = Commands.by(form, "opcode", DIFFERENCE=0x55)
+
+    class Pixels(InstructionCatalog, encoding=Encoding):
+        lane_bits = 8
+
+        class Arithmetic:
+            DIFFERENCE = Lane(z).write(Lane(x) - Lane(y))
+
+    isa = Pixels()
+    with pytest.raises(ValueError, match="source order"):
+        isa.equations(Pixels.Arithmetic, Commands.by(replace(form, operands=(z, y, x)), "opcode", DIFFERENCE=0x55))
     base = load_design("examples/designs/vortex/spec")
     added, = isa.build()
     words = base.isa["instructions"]

@@ -4,7 +4,9 @@ An engine is the **hardware unit** that executes a group of mappings. A path say
 
 [Atlas](../../examples/designs/atlas/spec/sw.py) binds the shape and arithmetic
 to each engine in `compute()`. The dataflow names both producers and
-their common consumer.
+their common consumer. The [register equations](declare-tile-instructions.md#a-resident-accumulator)
+identify the three files and the weight orientation. Both engines use the same instructions.
+The decoder selects the engine by bit 25.
 
 ```python
 def compute(self) -> hw.Compute:
@@ -18,12 +20,12 @@ def compute(self) -> hw.Compute:
         n, startup=STARTUP, stages=1 + len(cfg.inner_product_cuts),
         trackers=cfg.inner_product_trackers, read_ports=2, overlap_fills=False,
     )
-    mxu0 = ARRAY.unit(
-        self.isa, "mxu0_matmul", suffix="_MXU0", result=RESULT, timing=mesh,
+    mxu0 = self.matrix.unit(
+        "mxu0_matmul", suffix="_MXU0", result=RESULT, timing=mesh,
         product=SystolicArray(tile=n, arithmetic=nums.SYSTOLIC),
     )
-    mxu1 = ARRAY.unit(
-        self.isa, "mxu1_matmul", suffix="_MXU1", result=RESULT, timing=tree,
+    mxu1 = self.matrix.unit(
+        "mxu1_matmul", suffix="_MXU1", result=RESULT, timing=tree,
         product=InnerProductTree(tile=n, arithmetic=nums.TREE),
     )
     return hw.Compute((mxu0, mxu1), self.vector())

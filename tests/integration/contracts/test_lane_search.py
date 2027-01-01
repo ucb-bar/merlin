@@ -4,8 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from merlin.contracts.numerics.arithmetic import floating, unsigned, word_equation
-from merlin.contracts.numerics.declarations import lane_function
+from merlin.contracts.numerics.arithmetic import WordEquations, floating, unsigned
 from merlin.testgen.support.lanes import qualify_lanes
 
 torch = pytest.importorskip("torch")
@@ -13,14 +12,16 @@ pytest.importorskip("m2m.coverage")
 
 
 def _design():
-    @word_equation
+    words = WordEquations()
+
+    @words.equation
     def project(x: unsigned(16)) -> unsigned(16):
         return x | 0x8000
 
     return SimpleNamespace(
         sha256="c" * 64,
-        numerics={"formats": {"result": floating("bf16.raw", 16)}, "functions": {"project": project},
-                  "elementwise": {"fold": lane_function("projected", "project", "result")}},
+        numerics={"formats": {"result": floating("bf16.raw", 16)}, "functions": words.functions,
+                  "elementwise": {"fold": words.lane("projected", project)}},
         software={"elementwise_mappings": {
             "unit": {"instruction": {"id": "fold_words"}, "semantics": "fold", "columns": 8, "max_rows": 2},
         }},

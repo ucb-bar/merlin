@@ -4,33 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from math import lcm
 from typing import TYPE_CHECKING
 
 from ..hardware.storage import SRAM
-from ..numerics.blocks import BlockScale, PackedFormat
 from ..numerics.declarations import BinaryFloat
 from ..views import Record
 from .access import RowBands
 from .operands import Result, Tile, Value, write_outputs
 
 if TYPE_CHECKING:
-    from .rocc import SourceRegisters
-
-
-def bind_steps(case: Record, fields: SourceRegisters) -> Record:
-    """The encoding supplies the two independent alignment requirements."""
-    if not (block := case.get("block")):
-        return case
-
-    def step(key: str) -> int:
-        match block[key]:
-            case ["this", str(name)]:
-                return fields[name].step
-        raise ValueError("a block extent must be an encoded field")
-
-    geometry = {**block, "row_step": step("rows"), "column_step": lcm(block["elements"], step("columns"))}
-    return {**case, "block": geometry}
+    from ..numerics.scaled import Codes, Scales
 
 
 @dataclass(frozen=True)
@@ -111,7 +94,6 @@ class BlockWriter:
     storage: SRAM
     source: BinaryFloat
     source_format: str
-    scale: BlockScale
     scale_format: str
     multiple: int
     limit: int
@@ -121,53 +103,37 @@ class BlockWriter:
         self.storage.lanes(self.source.bits)
         if not all(type(n) is int and n > 0 for n in (self.multiple, self.limit)) or self.limit < self.multiple:
             raise ValueError("invalid block count constraints")
-        if self.scale.nonfinite_code >= 256:
-            raise ValueError("the scale port writes one byte per block")
 
-    def write(
-        self,
-        src: Value,
-        dst: Value,
-        scales: Value,
-        *,
-        shape: tuple[Value, Value],
-        encoding: PackedFormat,
-        codec: str,
-        code_format: str,
-        tile: int | None = None,
-        mirror: str | None = None,
-        table: Record | None = None,
-    ) -> None:
-        if (table is None) != (encoding.tile is None):
-            raise ValueError("codebook port and encoding disagree")
+    def read(self, base: Value, rows: Value, columns: Value) -> Tile:
+        return Tile(self.memory, base, rows, columns, format=self.source_format)
+
+    def write(self, dst: Value, values: Codes, address: Value, scales: Scales, *,
+              tile: int | None = None, mirror: str | None = None) -> None:
+        x, encoding = scales.source, values.encoding
+        if values.scales is not scales or x.memory != self.memory or x.format != self.source_format:
+            raise ValueError("expected paired codes and scales for the source port")
         if encoding.elements_per_byte > 1 and encoding.packing.activation != "rows":
             raise ValueError("this port pairs adjacent rows")
-        m, n = shape
+        m, n = x.rows, x.columns
+        if not isinstance(m, Value) or not isinstance(n, Value):
+            raise TypeError("expected explicit conversion dimensions")
         width, lanes = self.storage.row_bytes, self.storage.lanes(self.source.bits)
         density = encoding.elements_per_byte
-        source = Tile(self.memory, src, m * n // lanes, lanes, format=self.source_format)
-        codes = Tile(self.memory, dst, m * n // (width * density), width, format=code_format)
-        groups = Tile("host", scales, n // self.scale.elements, m, stride=m, format=self.scale_format)
+        source = Tile(self.memory, x.at, m * n // lanes, lanes, format=self.source_format)
+        codes = Tile(self.memory, dst, m * n // (width * density), width, format=values.storage)
+        groups = Tile("host", address, n // scales.scale.elements, m, stride=m, format=self.scale_format)
         layout: Record = {
-            "rows": m,
-            "columns": n,
-            "elements": self.scale.elements,
-            "order": "block_major",
-            "multiple": self.multiple,
-            "limit": self.limit,
-            "row_bytes": width,
-            "packing": density,
-            "codec": codec,
-            "tile": tile,
-            "mirror": mirror,
+            "rows": m, "columns": n, "elements": scales.scale.elements, "order": "block_major",
+            "multiple": self.multiple, "limit": self.limit, "row_bytes": width,
+            "packing": density, "codec": values.codec, "tile": tile, "mirror": mirror,
         }
         if self.mode_flag:
             layout["mode_flag"] = self.mode_flag
-        if table is not None:
+        if values.table is not None:
+            base, count, bits, log_rows = values.table
             layout["codebook"] = {
-                **table,
-                "entries": encoding.codebook_entries,
-                "entry_width": encoding.operand.bits,
+                "base": base, "count": count, "bits": bits, "log_rows": log_rows,
+                "entries": encoding.codebook_entries, "entry_width": encoding.operand.bits,
             }
         write_outputs(
             (codes, Result("block_codes", source)), (groups, Result("block_scales", source)), block=layout

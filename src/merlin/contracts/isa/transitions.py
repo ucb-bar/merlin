@@ -42,13 +42,6 @@ def launch(configured_by: list[str] | tuple[str, ...], *, slots: int, resets: Fi
             **({"rotation": rotation.record()} if rotation is not None else {})}
 
 
-def wait(issues: list[str] | tuple[str, ...], *, channel: str, initial: Fields | None = None,
-         ring_slots: int | None = None) -> Record:
-    """A channel drains on wait. A tagged ring has one busy bit per channel and a rotating issue slot."""
-    return {"kind": "wait", "issues": list(issues), "channel": channel, "initial": dict(initial or {}),
-            **({"ring_slots": ring_slots} if ring_slots is not None else {})}
-
-
 class ChannelRing:
     """A wait releases its channel and the slot assigned at issue. Only issues move the cursor."""
 

@@ -21,7 +21,6 @@ from merlin.contracts.isa.transitions import (
     NoProgress,
     launch,
     validate,
-    wait,
 )
 from merlin.oot import spec_test
 from merlin.oot.grading import dispatch_commands, pass_checks
@@ -260,7 +259,7 @@ def test_disabled_source_cannot_inject_reserved_bits():
 @pytest.mark.parametrize("rule", [
     launch(["SET"], slots=0), launch(["SET", "SET"], slots=2), launch(["MISSING"], slots=1),
     launch(["SET"], slots=1, resets={"SET.flag": 2}), launch(["SET"], slots=1, resets={"GO.id": 0}),
-    launch(["SET"], slots=1, resets={"SET.typo": 0}), wait(["SET"], channel="port"),
+    launch(["SET"], slots=1, resets={"SET.typo": 0}), {"kind": "wait", "issues": ["SET"], "channel": "port", "initial": {}},
 ])
 def test_invalid_controller(rule):
     with pytest.raises(ValueError):

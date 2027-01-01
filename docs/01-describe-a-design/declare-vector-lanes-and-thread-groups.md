@@ -1,8 +1,14 @@
 # Declare vector lanes and thread groups
 
-After this page you can say how an engine executes one instruction: on a fixed row of elements, on a scalable vector register or on a group of threads.
+## What does one instruction do?
 
-Start with the operation in `nums.py`. Then decide what one instruction controls and what the hardware guarantees about its execution. You attach the answer to an [engine](declare-engines-and-paths.md) with `.on(...)`, in `dataflow()` of `sw.py`.
+In [RVV](../../examples/designs/rvv/spec/isa.py) the equation
+`VSUB_VV = vd.write(vs2 - vs1)` applies to each active element.
+The same equation can run on datapaths of different widths.
+
+Use a [loop](declare-mixed-precision.md) when each step consumes a previous
+result. MX rounds the running sum at each step. Reordering the terms can
+change what software reads.
 
 | Question | Declaration | What Merlin derives |
 |---|---|---|
@@ -13,7 +19,9 @@ Start with the operation in `nums.py`. Then decide what one instruction controls
 | How many lanes does the datapath have? | `simd=SIMD(8)` | Physical groups of the logical mask |
 | Do branches inside the group reconverge? | `Warp(32, stack_depth=4, first="smaller")` | Nested split and join checks for that policy |
 
-The sizes are illustrations. Take them from one hardware build, and leave `simd` out while the datapath width depends on a mode you have not fixed. A row of elements and a group of threads can share one physical SIMD width:
+Bind the [engine](declare-engines-and-paths.md) in `sw.py`.
+Give a physical SIMD width only when the selected build fixes it.
+Here a row and a warp each have 32 logical elements.
 
 ```python
 from merlin.contracts.dataflow import Engine, dataflow
@@ -29,7 +37,7 @@ Two engines side by side imply no handoff. Use `.feeds()` only for a physical ro
 
 ## Select a mode of a scalable vector
 
-A scalable vector has no capacity until a **register width** and an element width are chosen:
+Capacity depends on register width, element width and group size.
 
 ```python
 vector = ScalableVector(registers=32)
@@ -38,9 +46,11 @@ assert mode.capacity == 32
 assert mode.activity(5, start=1, predicate=0b10111).active == 0b10110
 ```
 
-`group` is a whole number of registers or a unit fraction. A [system](describe-a-system.md) binds the mode by engine name, with `vector_mode` or `Component.bind(..., modes={"vector": mode})`. Two modes of equal capacity are still different modes: [`test_execution_families.py`](../../tests/unit/contracts/test_execution_families.py) compares element width and group separately. Whether a build implements a given group ratio is a question for its ISA, not for this arithmetic.
+`group` is a whole number of registers or a unit fraction allowed by the ISA.
+A [system](describe-a-system.md) binds the mode to an engine. Two modes can
+have equal capacity and different element widths or groups.
 
-`Activity.agnostic` marks the elements whose value depends on the tail or mask policy. Check them against that policy. They are not a prediction of data.
+`Activity.agnostic` marks elements governed by the tail or mask policy.
 
 ## Probe the lanes
 
@@ -51,6 +61,7 @@ $ merlin design system examples/designs/kodiak/spec --qualify | jq -c '.systems.
 {"case":"length_1","active":"0x1","simd_groups":["0x1","0x0"]}
 ```
 
-An empty SIMD group keeps its position in the list. The probes describe which elements take part and say nothing about arithmetic, cycles, issue rate or overlap. The probe suite records the same under `parallelism.lane_probes` in `operations.json`, or asks for a mode when none is bound.
+Empty groups keep their positions. The probe checks participation.
+Use a timing model to estimate cycles.
 
-Next: [Declare lane arithmetic and mask updates](declare-lane-arithmetic-and-mask-updates.md)
+Next → [Declare lane arithmetic and mask updates](declare-lane-arithmetic-and-mask-updates.md)

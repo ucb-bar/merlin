@@ -6,23 +6,20 @@ from dataclasses import asdict, dataclass
 
 from ..formulas import Formula, all_of
 from ..hardware.images import BlockImage
+from ..hardware.storage import TileEntry
 from ..numerics.blocks import BlockScale, PackedFormat
 from ..programming import SoftwareTarget
 from ..views import Record
 from .effects import action
 from .equations import Equations
-from .host_interface import BlockPort, HostInterface, PlaneLoad, Retained, constrained
+from .host_interface import BlockPort, HostInterface, PlaneLoad, constrained
 from .matrix import PlaneReads
 from .ports import HostPort
 from .projections import BlockOutputs
 from .rocc import Instruction, InstructionCatalog
-from .row_interface import LocalAddress
 from .row_port import ScalarPort
 from .sequence import Schedule
-from .traffic import Traffic
-from .traversal import Launches, ProductStages
-
-__all__ = ["BlockConversion", "BlockDrain", "BlockPort", "BlockStream", "PlaneLayout", "PlaneMirror", "ResidentProduct", "Retained"]
+from .traversal import Launches
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -35,31 +32,6 @@ class BlockDrain:
     def __post_init__(self) -> None:
         if type(self.read_slots) is not int or self.read_slots <= 0 or type(self.delay) is not int or self.delay < 0:
             raise ValueError("expected a positive read queue depth and nonnegative drain delay")
-
-
-@dataclass(frozen=True, kw_only=True)
-class BlockConversion:
-    instruction: Instruction
-    group: Formula
-    width: Formula
-    input_bytes: Formula
-    tiled: str
-    resident: str
-    drain: BlockDrain | None = None
-
-    def bind(self, instructions: list[Record], port: Traffic, memory: str, beat: int, scale: BlockScale) -> BlockOutputs:
-        name = self.instruction.name
-        data = BlockOutputs.from_command(instructions, name, elements=scale.elements)
-        port.add(
-            "compute",
-            name,
-            local=data.local(memory, group=self.group, width=self.width, input_bytes=self.input_bytes),
-            writes=data.aligned_scales(self.group, beat=beat),
-            operation=action(
-                "requantize", tiled=self.tiled, resident=self.resident, m=str(data.rows), n=str(data.columns)
-            ),
-        )
-        return data
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -106,22 +78,19 @@ class PlaneLayout:
 
     def bind(self, bus: BlockPort, interface: HostInterface, consumer: str, ports: BlockOutputs) -> Record:
         load, = (item for item in interface.loads if isinstance(item, PlaneLoad))
-        rule = load.rule(bus)
-        acquire = rule["acquire"]
-        setting, = (op for op in bus.isa.instructions
-                    if len(op.payloads) == 1 and op.payloads[0].name == acquire["setting"])
-        planes = rule["planes"]
-        if not (len(planes) == len(self.sizes) == len(self.tags) == len(acquire["selectors"])):
+        setting, rule = load.setting(bus.isa)
+        planes = rule.planes
+        if not (len(planes) == len(self.sizes) == len(self.tags) == len(rule.acquire.selectors)):
             raise ValueError("each plane needs one layout, size and selector")
         if self.reset and (len(self.reset) != len(planes) or any(type(x) is not int for x in self.reset)):
             raise ValueError("expected one initial layout per plane")
-        mirrors = {case["block"]["mirror"] for case in ports.variants if case["block"]["mirror"]}
+        mirrors = {case.block_layout["mirror"] for case in ports.variants if case.block_layout["mirror"]}
         if len(mirrors) != 1 or not mirrors.issubset(planes):
             raise ValueError("conversion must mirror one of the loaded planes")
         if not all(isinstance(x, Formula) for x in (*self.tags, *self.sizes, self.when, self.preserves)):
             raise TypeError("expected symbolic plane equations")
         return {
-            "consumer": consumer, "load": bus.command(load.instruction), "setting": bus.command(setting),
+            "consumer": consumer, "load": bus.command(bus.isa[load.command]), "setting": bus.command(setting),
             "formats": {k: str(v) for k, v in self.formats.items()},
             "reset": list(self.reset),
             "writeback": [str(x) for x in (self.writeback.when, self.writeback.bank, self.writeback.size)]
@@ -135,49 +104,55 @@ class PlaneLayout:
 class ResidentProduct:
     """Physical layout used for direct resident products in one numerical mode."""
 
-    controller: type[Schedule]
+    controller: Schedule
     settings: tuple[str, ...]
     when: dict[str, list[int]]
-    accumulate: str
-    destination: str
-    advance: str
-    tiled: str
+    accumulate: Formula
+    destination: Formula
+    advance: Formula
+    tiled: Formula
     format: PackedFormat
     scale: BlockScale
     dma_alignment: int
     outputs: dict[int, str]
-    accumulator_group: int
-    accumulator_bits: int
-    left_base: str
-    right_end: str
-    unused_addresses: tuple[str, ...]
+    endpoints: tuple[Formula, Formula]
+    unused_addresses: tuple[Formula, ...] = ()
     planes: PlaneLayout | None = None
 
-    def bind(
-        self, bus: BlockPort, traffic: Traffic, others: tuple[type[Schedule], ...]
-    ) -> Launches:
+    def bind(self, bus: BlockPort, others: tuple[type[Schedule], ...] = ()) -> Launches:
         """Resolve the resident path against its own launch and named setup ports."""
-        models = (self.controller, *others)
-        if len({model.command for model in models}) != len(models):
+        loop = self.controller
+        if loop.isa is not bus.isa or loop.products != bus.stages:
+            raise ValueError("resident loop belongs to another catalog or product sequence")
+        name = loop.command
+        if len({name, *(other.command for other in others)}) != 1 + len(others):
             raise ValueError("a launch has more than one sequencer model")
-        loops = {model.command: model(bus.isa, products=bus.stages).expand() for model in models}
-        name = self.controller.command
-        addresses = (self.left_base, self.right_end, *self.unused_addresses)
-        if len(set(addresses)) != len(addresses) or set(addresses) - loops[name].inputs.addresses.keys():
+        loops = {name: loop.expand()}
+        loops.update((other.command, other(bus.isa, products=bus.stages).expand()) for other in others)
+        inputs = *self.endpoints, *self.unused_addresses
+        addresses = {str(x) for x in inputs if isinstance(x, Formula) and x.origin is None}
+        if len(self.endpoints) != 2 or len(addresses) != len(inputs) or addresses - loops[name].inputs.addresses.keys():
             raise ValueError("expected distinct declared resident address ports")
-        (group,) = (g for rule, g in bus.isa.sequencers if rule.launch.name == name)
-        settings = tuple(op.name for op in group.settings(*self.settings).values())
+        settings = tuple(op.name for op in loop.registers.settings(*self.settings).values())
+        launch = bus.isa[name]
+
+        def operand(field: Formula) -> str:
+            origin = field.origin if isinstance(field, Formula) else None
+            if origin is None or origin.layout is not launch.payload().registers or str(field) != origin.encoding.name:
+                raise ValueError(f"{name}: expected an operand of this launch")
+            return origin.encoding.name
+
         product = action(
-            "product", accumulate=self.accumulate, destination=self.destination,
-            advance=self.advance, tiled=self.tiled, when=constrained(bus.isa[name], self.when),
+            "product", accumulate=operand(self.accumulate), destination=operand(self.destination),
+            advance=operand(self.advance), tiled=operand(self.tiled), when=constrained(launch, self.when),
         )
         launches = Launches.bind(bus.isa.controllers, bus.stages, **loops)
-        traffic.launch(launches, settings=settings, operand_only=(name,), **{name: product})
+        bus.commands.launch(launches, settings=settings, operand_only=(name,), **{name: product})
         return launches
 
-    def record(self, stages: ProductStages, commands: Record) -> Record:
-        if min(self.dma_alignment, self.accumulator_group, self.accumulator_bits) <= 0:
-            raise ValueError("expected positive transfer alignment and accumulator geometry")
+    def record(self, commands: Record, entry: TileEntry) -> Record:
+        if type(self.dma_alignment) is not int or self.dma_alignment <= 0 or entry.rows != entry.columns:
+            raise ValueError("resident products need a positive transfer alignment and square entries")
         return {
             "format": self.format.operand.name,
             "config_code": self.format.config_code,
@@ -185,24 +160,24 @@ class ResidentProduct:
             "scale_encoding": self.scale.exponent_codec,
             "dma_alignment": self.dma_alignment,
             "outputs": {str(key): name for key, name in self.outputs.items()},
-            "accumulator_group": self.accumulator_group,
-            "accumulator_bits": self.accumulator_bits,
-            "product_stage": stages.setup,
-            "left_base": self.left_base,
-            "right_end": self.right_end,
-            "unused_addresses": list(self.unused_addresses),
+            "accumulator_group": entry.rows,
+            "accumulator_bits": 8 * entry.bytes,
+            "product_stage": self.controller.products.setup,
+            "left_base": str(self.endpoints[0]),
+            "right_end": str(self.endpoints[1]),
+            "unused_addresses": list(map(str, self.unused_addresses)),
             "commands": commands,
         }
 
 
 @dataclass(frozen=True, kw_only=True)
-class BlockStream:
-    bus: HostInterface
+class BlockStream(HostInterface):
+    """A row interface extended with conversion, resident products and an optional vector unit."""
     host: HostPort
-    local: LocalAddress
-    memories: dict[str, str]
     image: BlockImage
-    conversion: BlockConversion
+    convert: Instruction
+    group: Formula
+    drain: BlockDrain | None = None
     product: ResidentProduct
     other_controllers: tuple[type[Schedule], ...] = ()
     vector: ScalarPort | None = None
@@ -214,42 +189,51 @@ class BlockStream:
         isa = target.isa
         if not isinstance(isa, InstructionCatalog) or isa.encoding is None:
             raise ValueError("expected the selected host catalog and its encoding")
-        if isa[self.conversion.instruction.name] is not self.conversion.instruction:
+        if isa[self.convert.name] is not self.convert:
             raise ValueError("conversion belongs to another catalog")
-        bus = self.bus.bind(isa)
+        bus = self.bind(isa, self.product.controller.products)
         traffic = bus.commands
-        launches = self.product.bind(bus, traffic, self.other_controllers)
+        launches = self.product.bind(bus, self.other_controllers)
         if self.vector is not None:
             scalar = self.vector
+            if isa[scalar.instruction.name] is not scalar.instruction:
+                raise ValueError("scalar operations belong to another catalog")
             if scalar.buffer is not bus.buffer:
                 raise ValueError("scalar port and DMA must share the same row view")
-            traffic.add("compute", scalar.binding.command, local=scalar.effect, operation=scalar.operation)
-        ports = self.conversion.bind(bus.instructions, traffic, bus.buffer.name, self.image.host_word_bytes, self.product.scale)
+            scan = scalar.scan
+            traffic.add("compute", scalar.instruction.name, local=scan.effect,
+                        operation=action("pointwise", when=scan.guards, op=scan.selector, immediate=scan.immediate))
+        ports = BlockOutputs.from_command(self.convert, elements=self.product.scale.elements)
+        traffic.add(
+            "compute", self.convert.name,
+            local=ports.local(bus.buffer.name, group=self.group, width=bus.dma.lanes),
+            writes=ports.aligned_scales(self.group, beat=self.image.host_word_bytes),
+            operation=action("requantize", tiled=ports.selector("tile"), resident=ports.selector("mirror"),
+                             m=str(ports.rows), n=str(ports.columns)),
+        )
         commands = traffic.operations
         traffic.check_operations()
-        protocol = self.product.record(bus.stages, commands)
+        protocol = self.product.record(commands, bus.dma.accumulator)
         if self.product.planes is not None:
             protocol["planes"] = {
-                **self.product.planes.bind(bus, self.bus, self.product.controller.command, ports),
-                "convert": self.conversion.instruction.name,
+                **self.product.planes.bind(bus, self, self.product.controller.command, ports),
+                "convert": self.convert.name,
             }
-        if self.conversion.drain is not None:
+        if self.drain is not None:
             protocol["conversion"] = {
-                "instruction": self.conversion.instruction.name,
+                "instruction": self.convert.name,
                 "host_bytes": self.image.host_word_bytes,
                 "mirror_bytes": self.image.scale_word_bytes,
-                **asdict(self.conversion.drain),
+                **asdict(self.drain),
             }
+        memories = target.physical_stores
         return self.host.traffic(
             isa.encoding.rocc,
-            row=self.local.row,
-            select=self.local.select,
-            garbage=self.local.garbage,
-            memories=self.memories,
+            memories=memories,
             block_object=self.image.bind(ports),
             dataflow={"protocol": protocol, "profile": self.profile, "model_limits": self.limits},
             effect_sources=self.sources,
-            effect_memories=bus.buffer.bind(self.memories),
+            effect_memories=bus.buffer.bind(memories),
             config_banks=bus.banks,
             **traffic.views(launches),
         )

@@ -1,12 +1,11 @@
 """A two-entry queue, swizzled rows and contended ports outside the bundled designs."""
 
-from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from merlin.contracts import load_design
 from merlin.contracts.authored import load_target
 from merlin.contracts.formulas import Symbols
 from merlin.contracts.hardware.arbitration import arbitrate
@@ -23,7 +22,7 @@ from merlin.contracts.isa.effect_memory import footprints
 from merlin.contracts.isa.effects import _record, footprint
 from merlin.contracts.isa.equations import Address, Bytes
 from merlin.contracts.isa.indexed import IndexedTransfer
-from merlin.contracts.isa.projections import BlockOutputs, RowDMA, cases
+from merlin.contracts.isa.projections import BlockOutputs, LoadPort, RowDMA
 from merlin.contracts.isa.transitions import Controllers
 from merlin.testgen.qualification.protocols import controllers
 
@@ -140,16 +139,33 @@ def test_atomic_grants_and_product_timing():
         target.place(issued, ())
 
 
+def test_bank_order_is_independent_of_decoder_priority():
+    from examples.designs.mx_gemmini.spec.isa import MxGemminiISA
+
+    isa = MxGemminiISA()
+    ports = LoadPort.banks(isa, "MVIN2")
+    assert [(p.bank, p.command) for p in ports] == [(0, "LOAD_CMD"), (1, "LOAD2_CMD"), (2, "LOAD3_CMD")]
+    isa.instructions[isa.instructions.index(isa["MVIN"])] = replace(isa["MVIN"])
+    with pytest.raises(ValueError, match="declared load bank"):
+        LoadPort.banks(isa, "MVIN2")
+
+
 def test_case_drift_refused():
-    isa = load_design(Path("examples/designs/mx_gemmini/spec")).isa["instructions"]
-    incoming = deepcopy(cases(isa, "MVIN"))
-    incoming[-1]["writes"][0]["rows"] = ["this", "other"]
+    from examples.designs.mx_gemmini.spec.isa import MxGemminiISA
+    from merlin.contracts.isa.operands import own
+
+    isa = MxGemminiISA()
+    incoming = isa["MVIN"]
+    case = incoming.active_form.cases[-1]
+    case.writes[-1] = case.writes[-1]._replace(destination=replace(case.writes[-1].destination, rows=own.other))
     with pytest.raises(ValueError, match="inconsistent"):
-        RowDMA.derive(incoming, direction="load", memory="scratchpad", setting=("load", 0), port=v.port)
-    outputs = deepcopy(cases(isa, "SPAD_REQUANT"))
-    outputs[-1]["block"]["limit"] += 1
+        RowDMA.derive(incoming, direction="load", memory="scratchpad", setting=("load", 0),
+                      port=LoadPort.banks(isa, "MVIN")[0].fields)
+    outputs = isa["SPAD_REQUANT"]
+    layout = outputs.active_form.cases[-1].block_layout
+    layout["limit"] += 1
     with pytest.raises(ValueError, match="inconsistent"):
-        BlockOutputs.derive(outputs)
+        BlockOutputs.from_command(outputs, elements=layout["elements"])
 
 
 def test_sequencer_policy_and_reuse(monkeypatch):
@@ -158,7 +174,7 @@ def test_sequencer_policy_and_reuse(monkeypatch):
         Command,
         InstructionCatalog,
         SourceRegisters,
-        sequencer,
+        family,
         word,
     )
 
@@ -172,17 +188,23 @@ def test_sequencer_policy_and_reuse(monkeypatch):
 
     group = Encoding.Scan
 
-    class Catalog(InstructionCatalog):
-        encoding = Encoding
-        scan = sequencer(group, launch=group.GO, slots=2, clear=((group.WINDOW, ("first",)),))
+    class Catalog(InstructionCatalog, encoding=Encoding):
+        @family
+        def scan(self, layout):
+            self.sequencer(layout.Scan, launch=group.GO, slots=2, fields_only=True, clear=((group.WINDOW, ("first",)),))
 
     catalog = Catalog()
-    ports = catalog.launch_inputs("GO", state={}, extent="WINDOW")
+    loop = catalog.sequencers["GO"]
+    ports = loop.launch_inputs({}, {"extent": catalog["WINDOW"]})
     assert dict(ports)["extent"].instruction.name == "WINDOW"
     with pytest.raises(ValueError, match="no settings"):
-        catalog.launch_inputs("GO", state={}, extent="UNUSED")
+        loop.launch_inputs({}, {"extent": catalog["UNUSED"]})
+    with pytest.raises(ValueError, match="catalog"):
+        loop.launch_inputs({}, {"extent": Catalog()["WINDOW"]})
     with pytest.raises(ValueError, match="separate"):
-        catalog.launch_inputs("GO", state={"size": "WINDOW"})
+        loop.launch_inputs({"extent": catalog["WINDOW"]}, {"extent": catalog["WINDOW"]})
+    with pytest.raises(ValueError, match="external"):
+        loop.launch_inputs({"size": catalog["WINDOW"]}, {})
     design = SimpleNamespace(isa={"instructions": catalog.build(), "controllers": catalog.controllers})
     monkeypatch.delenv(EXCLUDE_HW_CTRL, raising=False)
     report = control_summary(design)
@@ -196,13 +218,17 @@ def test_sequencer_policy_and_reuse(monkeypatch):
     class Other:
         GO = Command(3, SourceRegisters(), description="Different launch")
 
+    def invalid(op, clear):
+        class Invalid(InstructionCatalog, encoding=Encoding):
+            @family
+            def scan(self, layout):
+                self.sequencer(layout.Scan, launch=op, slots=2, fields_only=True, clear=clear)
+        return Invalid()
+
     for op, clear, error in [(Other.GO, (), "own family"), (group.UNUSED, (), "active launch"),
                              (group.GO, ((group.WINDOW, ("missing",)),), "invalid reset fields")]:
-        class Invalid(InstructionCatalog):
-            encoding = Encoding
-            scan = sequencer(group, launch=op, slots=2, clear=clear)
         with pytest.raises(ValueError, match=error):
-            Invalid().build()
+            invalid(op, clear).build()
 
 
 def test_controller_port_names_and_protocol_drift(monkeypatch):
@@ -211,7 +237,7 @@ def test_controller_port_names_and_protocol_drift(monkeypatch):
     from merlin.contracts.isa.equations import LoopInputs
 
     ports = LoopInputs(shape={"count": v.n}, addresses={"source": v.inp}, strides={"pitch": v.step})
-    assert ports.axes.addresses == ("source",)
+    assert tuple(ports.addresses) == ("source",)
     assert list(ports.values) == ["count", "source", "pitch"]
     with pytest.raises(ValueError, match="two port groups"):
         LoopInputs(shape={"n": v.n}, strides={"n": v.step})
@@ -252,18 +278,22 @@ def test_sw_axes_lower_inside_out():
 
 
 def test_port_projection_requires_known_storage_and_selectors():
-    from merlin.contracts.isa.ports import HostPort, RegisterRows, register_effects
+    from merlin.contracts.isa.ports import HostPort
+    from merlin.contracts.isa.rv32 import RV32I, Instruction, RegisterBankEncoding
+    from merlin.contracts.isa.word_stream import RegisterSpace, register_effects
 
-    op = {"id": "FILL", "fixed": {"lane": 2}, "register_operands": [{"register_file": "reg"}]}
-    files = {"reg": RegisterRows("buffer_{lane}", 3)}
-    assert register_effects([op], ["FILL"], files=files)["FILL"]["register_files"]["reg"] == {
+    bank = RegisterBankEncoding("reg", "dst")
+    dst = bank.write(11, 7)
+    op = Instruction("FILL", "Set a register.", RV32I.custom(0x0B, function=(31, 29)), (dst,), {"lane": 2})
+    registers = (RegisterSpace(bank, "buffer_{lane}", 3),)
+    assert register_effects([op], ["FILL"], registers=registers)["FILL"]["register_files"]["reg"] == {
         "memory": "buffer_2", "rows": "3",
     }
-    assert not register_effects([op], ["FILL"], files=files, partial=["FILL"])
+    assert not register_effects([op], ["FILL"], registers=registers, partial=["FILL"])
     with pytest.raises(ValueError, match="unmapped"):
-        register_effects([op], ["FILL"], files={})
+        register_effects([op], ["FILL"], registers=())
     with pytest.raises(ValueError, match="selector"):
-        register_effects([{**op, "fixed": {}}], ["FILL"], files=files)
+        register_effects([replace(op, selectors={})], ["FILL"], registers=registers)
     with pytest.raises(ValueError, match="distinct"):
         HostPort(port="port", base=16, extensions="i", logging=("done",), exits=("done",))
 

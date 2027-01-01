@@ -17,11 +17,6 @@ def packet(name: str, opcode: int, **payload: int) -> Packet:
     return Packet(name, opcode, fields, ignored="padding")
 
 
-def micro_op(**indices: int) -> AddressTable:
-    unused = (1 << 32) - (1 << sum(indices.values()))
-    return AddressTable(32, "little", packed(**indices), ignored=unused)
-
-
 MEMORY = {
     "memory": 3, "sram": 16, "dram": 32, "rows": 16, "columns": 16, "stride": 16,
     "top": 4, "bottom": 4, "left": 4, "right": 4,
@@ -36,8 +31,6 @@ ALU = dict(PROGRAM, src_outer=ACC, src_inner=ACC, function=3, use_immediate=1, i
 
 
 class VtaEncoding:
-    immediate_bits = IMMEDIATE_BITS
-
     # LOAD selects both the destination and its issue queue.
     microcode = ("memory", 0)
     weights   = ("memory", 1)
@@ -53,9 +46,9 @@ class VtaEncoding:
     ))
 
     # Only the product consumes the third micro-op address.
-    addresses = micro_op(dst=ACC, src=INPUT, weight=WEIGHT)
+    addresses = AddressTable.packed(32, "little", dst=ACC, src=INPUT, weight=WEIGHT)
     # The ALU reads an input-width micro-op index but steps it with accumulator-width strides.
-    pair = micro_op(dst=ACC, src=INPUT)
+    pair = AddressTable.packed(32, "little", dst=ACC, src=INPUT)
 
     # The header also names multiply (4), absent from the Xilinx ALU implementation.
     minimum, maximum, add, shift = 0, 1, 2, 3

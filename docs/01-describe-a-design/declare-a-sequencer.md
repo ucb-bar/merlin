@@ -17,41 +17,43 @@ LOOP_WS_CONFIG_BOUNDS = Command(
 ```
 
 The [launch](../../examples/designs/gemmini/spec/isa.py) samples the ports
-of `Matrix` and rotates between two configuration slots.
+of `matrix` and rotates between two configuration slots.
 
 ```python
-matrix_loop = rocc.sequencer(
-    Matrix, launch=Matrix.LOOP_WS, slots=2,
-    progress=negate(all_skipped), rotation=accumulators,
+matrix, conv = op.MatrixLoop, op.ConvolutionLoop
+self.sequencer(
+    matrix, launch=matrix.LOOP_WS, slots=2, fields_only=True, progress=~all_skipped, rotation=accumulators,
 )
+self.sequencer(conv, launch=conv.LOOP_CONV_WS, slots=2, fields_only=True)
 ```
 
-A launch that skips every stage cannot advance. The seed, product
+Here `fields_only=True` describes the setup fields without asserting that
+every bit becomes retained state. A launch that skips every stage cannot advance. The seed, product
 and store each have a separate condition for advancing their accumulator
 base. See `accumulators` just above the launch.
 
 ## When a setting takes effect
 
 [MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa.py) latches the scale
-addresses and their pitches on two ports. The loop can program its
+addresses and their pitches on two ports named in the encoding. The loop can program its
 lookup tables before or after those settings.
 
 ```python
 loop = self.matrix
-self.scales = loop.latch(
-    bind_scales=op.LOOP_WS_CONFIG_SCALES, bind_scale_strides=op.LOOP_WS_CONFIG_SCALE_STRIDES,
-)
-self.luts = loop.latch(bind_weight_codebooks=op.LOOP_WS_CONFIG_LUTS)
+scales = loop.latch(op.LOOP_WS_CONFIG_SCALES)
+loop.latch(op.LOOP_WS_CONFIG_SCALE_STRIDES)
+tables = loop.latch(op.LOOP_WS_CONFIG_LUTS)
 ```
 
 At launch the selected slot must supply a consistent set of addresses.
 
 ```python
-ports = self.registers("LOOP_WS")
-bounds, luts = ports.bounds, ports.bind_weight_codebooks
-managed = ports.bind_scales.a != 0
-tables = any_of(luts.a != 0, luts.b != 0)
-loop.require(implies(tables, managed) if cfg.codebook_tables else negate(tables))
+managed = scales.a != 0
+uses_lut = (tables.a != 0) | (tables.b != 0)
+if cfg.codebook_tables:
+    loop.require(uses_lut, managed)
+else:
+    loop.require(~uses_lut)
 ```
 
 A profile without tables rejects both addresses unless they are zero.
@@ -69,9 +71,8 @@ the padding field.
 
 ```python
 whole_rows = bounds.pad_i % cfg.dim == 0
-loop.require(implies(mixed_a, managed))
-loads_a = all_of(mixed_a, negate(LoopWS.flags["skip_A"]))
-loop.require(implies(loads_a, all_of(whole_rows, negate(launch.transpose_a))))
+loop.require(mixed_a, managed)
+loop.require(mixed_a & ~SKIP["A"], whole_rows & ~launch.transpose_a)
 ```
 
 Skipping all five stages prevents entry to the running state.

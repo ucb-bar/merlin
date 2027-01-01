@@ -11,11 +11,9 @@ from merlin.contracts.isa.fields import bits
 from merlin.contracts.isa.rv32 import (
     Commands,
     InstructionCatalog,
-    InstructionFamily,
     InstructionForm,
     RegisterBankEncoding,
 )
-from merlin.contracts.isa.vector_ops import MapLanes
 from merlin.contracts.kernels import Kernel, kernels
 from merlin.contracts.numerics.words import WordOp
 from merlin.testgen.qualification.active_lanes import check_sample
@@ -52,18 +50,27 @@ def test_register_equation_binds_source_order_and_rounding():
 
 
 def test_variant_retains_vector_equation_without_a_mnemonic_convention():
-    from examples.designs.rvv.spec.isa_encoding import f6, vd, vm, vs1, vs2
+    from examples.designs.rvv.spec.isa import vd, vs1, vs2
+    from examples.designs.rvv.spec.isa_encoding import f6, vm
 
     engine = bits("engine", 14, 12)
-    layout = InstructionForm(0x0B, (vd, vs2, vs1, vm), (engine, f6))
-    group = InstructionFamily(Commands.by(layout, "funct6", DELTA=3))
-    group("DELTA", MapLanes(WordOp.SUB, "vm"))
+    layout = InstructionForm(0x0B, (vd.port, vs2.port, vs1.port, vm), (engine, f6))
+    group = Commands.by(layout, "funct6", DELTA=3)
+
+    class Difference:
+        DELTA = vd.write(vs2 - vs1)
+
     isa = InstructionCatalog()
-    isa.variants(group, engine, A=0)
+    isa.mask = vm
+    isa.equations(Difference, group.replicated(engine, A=0))
     _, sub, _ = lane_arithmetic(Axis("x", 8), "int8", policy="wrap")
     binding, = Kernel.words(isa, (sub,))
     assert binding.instruction == "DELTAA" and binding.registers == ("vs2", "vs1", "vd")
-    isa.variants(group, engine, B=1)
+    with pytest.raises(ValueError, match="distinct"):
+        group.replicated(engine, A=0, B=0)
+    with pytest.raises(ValueError, match="free"):
+        group.replicated(f6, A=0)
+    isa.equations(Difference, group.replicated(engine, B=1))
     with pytest.raises(ValueError, match="Select with Kernel.lanes"):
         Kernel.words(isa, (sub,))
 

@@ -8,7 +8,6 @@ from merlin.contracts.controllers import (
     ElementWidths,
     Matmul,
     MatrixLayout,
-    PackedPanel,
     PackedTable,
     PanelFormat,
     PanelRead,
@@ -19,6 +18,7 @@ from merlin.contracts.controllers import (
 )
 from merlin.contracts.formulas import Formula, Symbols
 from merlin.contracts.isa.effect_expression import Expr
+from merlin.contracts.isa.operands import InstructionCase, Tile, last
 from merlin.contracts.isa.projections import LoadPort
 from merlin.contracts.isa.rocc import (
     Form,
@@ -45,16 +45,17 @@ def test_named_panel_roles_follow_the_operand_projection_and_the_selected_bank()
 
     isa = InstructionCatalog(encoding=Encoding())
     fields = SourceRegisters(rs1=packed(id=2, pitch=8, compact=1))
-    config = Form("mode", "select pitch", fields, {"bank": "id"})
+    config = Form("mode", "select pitch", fields, cases=(InstructionCase([]),), bank="id")
     isa.instructions.append(Instruction("SET", Encoding.rocc, 0, [config]))
     for name, slot in (("FETCH", 3), ("FILL", 1), ("INITIAL", 2)):
-        host = {"memory": "host", "stride": ["last", "mode", slot, "pitch"]}
-        read = Form("read", "fetch", SourceRegisters(), {"cases": [{"reads": [host]}]})
+        copy = InstructionCase([])
+        copy.write(Tile("local"), Tile("host", stride=last.mode[slot].pitch))
+        read = Form("read", "fetch", SourceRegisters(), cases=(copy,))
         isa.instructions.append(Instruction(name, Encoding.rocc, slot, [read]))
     fmt = PanelFormat(n(2), n(3))
-    fetch, fill, initial = (LoadPort.resolve(isa, name) for name in ("FETCH", "FILL", "INITIAL"))
-    left = PackedPanel(v.input, fmt).via(fetch)
-    right = PackedPanel(v.weights, fmt).via(fill, trim=False)
+    fetch, fill, initial = (LoadPort.banks(isa, name)[0] for name in ("FETCH", "FILL", "INITIAL"))
+    left = PanelRead(v.input, fetch, fmt)
+    right = PanelRead(v.weights, fill, fmt, trim=False)
     seed = PanelRead(v.initial, via=initial, format=fmt)
     tiles = domain.paired(rows=v.dual, columns=v.packed, columns_per_unit=3, address_limit=n(65536))
     result = domain.output(v.result, tiles)
@@ -63,7 +64,7 @@ def test_named_panel_roles_follow_the_operand_projection_and_the_selected_bank()
     with pytest.raises(ValueError, match="matrix axes"):
         replace(domain, m=v.other).output(v.result, tiles)
     loads = product.loads
-    with pytest.raises(ValueError, match="declare the matrix operands once"):
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
         domain.loads(left @ right, seed=seed)
     for key, role, pitch in (("FETCH", "lhs", 3), ("FILL", "rhs", 1), ("INITIAL", "out", 2)):
         operand, panel, _ = loads.ports[key]
@@ -72,27 +73,29 @@ def test_named_panel_roles_follow_the_operand_projection_and_the_selected_bank()
     assert [tile.axes for tile, _ in loads.bursts.ports.values()] == [(0, 2), (2, 1), (0, 1)]
     assert loads.ports["FILL"][1].trim is False
     with pytest.raises(ValueError, match="distinct load commands"):
-        domain.loads(lhs=left, rhs=left)
+        domain.loads(left @ left)
 
     widths = ElementWidths(16, 64)
     grid = MatrixLayout(
         widths=widths, tile=4, offset_bits=16, burst_bytes=64,
         bounds={"y": v.rows, "x": v.cols, "depth": v.inner}, padding=domain.tails,
     )
-    x = grid.input("X", v.src, v.dx, v.skip_x).via(fetch)
-    y = grid.input("Y", v.weights, v.dy, v.skip_y).via(fill, trim=False)
-    z = grid.input("Z", v.initial, v.dz, v.skip_z, narrow_when="compact")
-    out = grid.output("R", v.dest, v.dr, v.skip_r).via(v.pitch, full=v.wide)
-    product = out.write(x @ y + z.via(initial, spacing=widths.narrow_if(v.packed)))
-    assert product.lhs.element == 2 and not product.rhs.trim
-    assert str(product.seed.element) == str(widths.narrow_if(v.SET.mode.id2.compact))
-    assert str(product.seed.spacing) == str(widths.narrow_if(v.packed))
+    read_x, read_y, read_z = grid.loads((fetch, fill, initial))
+    x = read_x("X", (v.src, v.dx), v.skip_x)
+    y = read_y("Y", (v.weights, v.dy), v.skip_y, trim=False)
+    z = read_z("Z", (v.initial, v.dz), v.skip_z, narrow_when="compact", spacing=widths.narrow_if(v.packed))
+    out = grid.output("R", (v.dest, v.dr), v.skip_r, pitch=v.pitch, full=v.wide)
+    product = out.write(x @ y + z)
+    assert product.equation.lhs.element == 2 and not product.equation.rhs.trim
+    assert str(product.equation.seed.element) == str(widths.narrow_if(v.SET.mode.id2.compact))
+    assert str(product.equation.seed.spacing) == str(widths.narrow_if(v.packed))
     assert evaluate(product.result.element, wide=1) == 8
     other = replace(grid, tile=8)
     with pytest.raises(ValueError, match="same grid"):
-        out.write(x @ other.input("Y", v.weights, v.dy, v.skip_y).via(fill))
+        other_y, = other.loads((fill,))
+        out.write(x @ other_y("Y", (v.weights, v.dy), v.skip_y))
     with pytest.raises(ValueError, match="one-bit control"):
-        grid.input("Z", v.src, v.dz, v.skip_z, narrow_when="pitch").via(initial)
+        read_z("Z", (v.src, v.dz), v.skip_z, narrow_when="pitch")
 
 
 @pytest.mark.parametrize(("stationary", "first"), [("lhs", 15), ("rhs", 35), ("out", 21)])
@@ -101,7 +104,7 @@ def test_one_projection_derives_all_stationary_counts(stationary, first):
     counts = grid.issue(ProductStages("INIT", "USE", "REUSE"), enabled=v.execute).counts
     panels = grid.resident("cache", left_base=v.begin, right_end=v.limit)
     left, right = panels.reads(requires=v.ready)
-    assert panels.ports == {"left_base": "begin", "right_end": "limit"}
+    assert tuple(map(str, panels.endpoints)) == ("begin", "limit")
     assert list(panels.bind(v.ptr, v.limit_reg)) == ["begin", "limit"]
     with pytest.raises(ValueError, match="repeated controller"):
         grid.resident("cache", left_base=v.begin, right_end=v.begin)
@@ -122,11 +125,10 @@ def test_one_projection_derives_all_stationary_counts(stationary, first):
 def test_reduction_groups_keep_dma_minimum_out_of_codebook_repetitions():
     groups = domain.grouped_along(v.depth, elements=n(16), step=v.tiles)
     assert evaluate(groups.constants["tiles"]) == 4
-    port = PitchedPlane(bits("addr", 9, 0), bits("jump", 5, 0), bits("count", 2, 0))
+    port = PitchedPlane(bits("addr", 9, 0), bits("jump", 5, 0), bits("count", 2, 0), beat_bytes=4)
     planes = groups.planes(
         port,
         rows=v.rows,
-        beat_bytes=4,
         lhs=ScalePlane("input", v.a, shift=n(0), when=v.take),
         rhs=ScalePlane("weights", v.b, shift=n(1), when=v.take),
     )

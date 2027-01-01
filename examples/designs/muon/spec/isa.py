@@ -10,7 +10,7 @@ from merlin.contracts.isa.rv32 import InstructionCatalog
 
 from .config import CONFIG, PORT_BITS, SHARED_BASE, SHARED_BYTES
 from .isa_encoding import MuonEncoding, imm, offset, rd, rs1, rs2, rs3
-from .nums import Binary32, fp32
+from .nums import RNE, fp32, fused
 
 global_space = mem.LaneSpace("global", rs1.name, bits=32, port_bits=PORT_BITS)
 external = mem.LaneMemory(global_space)
@@ -19,24 +19,22 @@ load_address = rs1 + imm
 store_address = rs1 + offset
 I32 = mem.AccessType.I32
 warp = WarpControl()
-fd = Binary32(rd)
-fs1, fs2, fs3 = fp32(rs1), fp32(rs2), fp32(rs3)
+fd, fs1, fs2, fs3 = (fp32(reg) for reg in (rd, rs1, rs2, rs3))
 
 # SFUPipe drains pending warps before the L0 cache writes back dirty lines and invalidates clean hits.
 sweep = LaneFence(("global", "shared"), flush=("global",), acquire=("global",), coalesce=True)
 
 
-class MuonISA(InstructionCatalog):
+class MuonISA(InstructionCatalog, encoding=MuonEncoding):
     configuration = CONFIG
-    encoding = MuonEncoding
     padding = Padding()
 
     class Floating:
-        FADD_S      = fd.write(fs1 + fs2)
-        FSUB_S      = fd.write(fs1 - fs2)
-        FMUL_S      = fd.write(fs1 * fs2)
-        FMADD_S     = fd.fma(fs1, fs2, fs3)
-        FMADD_S_DYN = fd.fma(fs1, fs2, fs3, dynamic=True)
+        FADD_S      = fd.write(fs1 + fs2, RNE)
+        FSUB_S      = fd.write(fs1 - fs2, RNE)
+        FMUL_S      = fd.write(fs1 * fs2, RNE)
+        FMADD_S     = fused(fd, fs1, fs2, fs3)
+        FMADD_S_DYN = fused(fd, fs1, fs2, fs3, dynamic=True)
 
     class Memory:
         LW        = rd.write(external.load(load_address, I32))
@@ -76,19 +74,7 @@ class MuonISA(InstructionCatalog):
         FENCE_I      = replace(sweep, invalidate_fetch=True)
         FENCE_SHARED = LaneFence(("shared",))
 
-    def __init__(self) -> None:
-        super().__init__()
-        enc = self.encoding
-        self.lane_arithmetic(enc, multiply=enc.multiply)
-        self.equations(self.Floating, enc.fp, enc.fused)
-        self.equations(self.Memory, enc.load, enc.store)
-        self.equations(self.Branches, enc.branch, enc.relative, enc.jump, enc.indirect)
-        self.equations(self.Warps, enc.control, enc.split, enc.join, enc.pred, enc.sync, enc.status)
-        self.equations(self.Fences, enc.fences)
 
-
-CATALOG = MuonISA()
-ISA = CATALOG.build()
 UNRESOLVED = (
     "The data sweep assumes the hardware L0 cache. Cyclotron memory only acknowledges the request.",
     "WSPAWN covers a fresh prefix from warp zero. Warp reuse and concurrent launches remain open.",

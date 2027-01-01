@@ -13,9 +13,15 @@ from merlin.contracts.controllers import (
     RowBuffer,
     Rows,
 )
-from merlin.contracts.formulas import Formula
 from merlin.contracts.isa.host_interface import table_conditions, table_fields
-from merlin.contracts.isa.operands import Value, update_only
+from merlin.contracts.isa.operands import (
+    InstructionCase,
+    Result,
+    Tile,
+    Value,
+    last,
+    update_only,
+)
 from merlin.contracts.isa.projections import LoadPort
 from merlin.contracts.isa.rocc import (
     Command,
@@ -23,7 +29,7 @@ from merlin.contracts.isa.rocc import (
     Instruction,
     InstructionCatalog,
     SourceRegisters,
-    limit,
+    bits,
     packed,
     word,
 )
@@ -44,35 +50,35 @@ def test_retained_configuration_rebinds_with_its_encoding() -> None:
     ops = isa.family(Layout.rocc)
     for cmd in (Layout.START, Layout.DOT, Layout.AGAIN, Layout.CLEAR, Layout.WAIT):
         ops(cmd, "Test stage")
-    layout = limit(
-        packed(offset=1, keep=1, size=2, output=2, mode=1, stride=3, zero=2, even=2), "size", minimum=2, maximum=2
+    layout = packed(
+        offset=1, keep=1, size=bits(width=2, fixed=2), output=2, mode=bits(width=1, fixed=1),
+        stride=bits(width=3, step=2), zero=bits(width=2, fixed=0), even=bits(width=2, minimum=1, step=2),
     )
-    layout = limit(limit(layout, "mode", minimum=1), "stride", step=2)
-    layout = limit(layout, "zero", maximum=0)
-    layout = limit(layout, "even", minimum=1, step=2)
     bank = SourceRegisters.selected(packed(kind=1)[0], 0, rs1=layout, rs2=None)
 
-    @ops.forms(Layout.SET)(bank)
     def mode(keep: Value, stride: Value):
         "Change output or update only the stride."
         if keep:
             update_only(stride)
 
-    state = Retained.from_catalog(isa, "SET", "mode")
-    assert state == Retained("SEL", "mode", bank, preserve_when="keep")
-    with pytest.raises(ValueError, match="retained setting"):
-        replace(state, preserve_when="mode").full_update(isa)
+    ops(Layout.SET).define(mode, bank, name="mode")
+    state = Retained(isa, "SET", "mode", output="output", stride=4)
+    assert str(state.fields.output) == "SEL.mode.keep0.output"
+    assert state.full_update.controls == {"keep": 0}
+    with pytest.raises(ValueError, match="no such"):
+        _ = state.fields.typo
+    stages = ProductStages("START", "DOT", "AGAIN")
     interface = HostInterface(
-        stages=ProductStages("START", "DOT", "AGAIN"),
         buffer=RowBuffer("local", "sram", Rows(32), Bytes(4)),
-        address_limit=Formula.constant(256),
-        configuration=state.writes("output", stride=4),
+        configuration=state,
         controls=Controls(reset=isa["CLEAR"], wait=isa["WAIT"]),
         loads=(),
         stores=(),
     )
-    first = interface.bind(isa)
-    second = interface.bind(isa)
+    first = interface.bind(isa, stages)
+    second = interface.bind(isa, stages)
+    with pytest.raises(TypeError, match="DMA layout"):
+        _ = first.dma
     assert first.commands is not second.commands
     assert first.commands.operations == second.commands.operations
     assert first.commands.operations["SEL"]["forms"]["mode"]["requires"] == {
@@ -85,11 +91,18 @@ def test_retained_configuration_rebinds_with_its_encoding() -> None:
     }
     for invalid in ({"size": 3}, {"stride": 3}, {"stride": 8}):
         with pytest.raises(ValueError, match="unsupported value"):
-            replace(interface, configuration=state.writes("output", **invalid)).bind(isa)
+            Retained(isa, "SET", "mode", output="output", **invalid)
     with pytest.raises(ValueError, match="update predicate"):
-        state.writes("output", keep=1)
+        Retained(isa, "SET", "mode", output="output", keep=1)
     with pytest.raises(ValueError, match="source field"):
-        state.writes("typo")
+        Retained(isa, "SET", "mode", output="typo")
+    with pytest.raises(ValueError, match="update predicate"):
+        Retained(isa, "SET", "mode", output="stride")
+    isa["SET"].payloads[0] = replace(state.payload, registers=SourceRegisters(rs1=packed(keep=2, output=2)))
+    with pytest.raises(ValueError, match="retained setting"):
+        interface.bind(isa, stages)
+    with pytest.raises(ValueError, match="Boolean"):
+        Retained(isa, "SET", "mode", output="output")
 
 
 def test_load_pitch_ignores_unrelated_retained_operands() -> None:
@@ -98,19 +111,19 @@ def test_load_pitch_ignores_unrelated_retained_operands() -> None:
 
     isa = InstructionCatalog(encoding=Layout())
     fields = SourceRegisters(rs1=packed(slot=2, pitch=6, gain=1))
-    config = Form("setup", "test", fields, {"bank": "slot"})
-    host = {"memory": "host", "stride": ["last", "setup", 3, "pitch"]}
-    rules = [{"reads": [host, ["last", "setup", 1, "gain"]]}]
-    read = Form("fetch", "test", SourceRegisters(), {"cases": rules})
+    config = Form("setup", "test", fields, cases=(InstructionCase([]),), bank="slot")
+    copy = InstructionCase([])
+    copy.write(Tile("local"), Result("move", Tile("host", stride=last.setup[3].pitch), last.setup[1].gain))
+    read = Form("fetch", "test", SourceRegisters(), cases=(copy,))
     isa.instructions.extend(
         [Instruction("SET", Layout.rocc, 0, [config]), Instruction("FETCH", Layout.rocc, 1, [read])]
     )
-    port = LoadPort.resolve(isa, "FETCH")
+    port, = LoadPort.banks(isa, "FETCH")
     assert str(port.pitch) == "SET.setup.slot3.pitch"
     assert str(port.fields.gain) == "SET.setup.slot3.gain"
-    host["stride"] = ["last", "setup", 4, "pitch"]
+    copy.writes[0].reads[0] = Tile("host", stride=last.setup[4].pitch)
     with pytest.raises(ValueError, match="context index"):
-        LoadPort.resolve(isa, "FETCH")
+        LoadPort.banks(isa, "FETCH")
 
 
 def test_table_consumers_must_agree_on_packing_and_state() -> None:

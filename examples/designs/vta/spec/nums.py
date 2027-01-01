@@ -2,16 +2,8 @@
 
 from dataclasses import replace
 
-from merlin.contracts.indexed import (
-    Axis,
-    Equation,
-    Tensor,
-    accumulate,
-    maximum,
-    minimum,
-    signed_shift,
-    sum_over,
-)
+from merlin.contracts import indexed
+from merlin.contracts.indexed import Axis, Equation, Tensor
 from merlin.contracts.kernels import Writeback
 from merlin.contracts.numerics import numerical_contract
 from merlin.contracts.numerics.arithmetic import signed
@@ -29,8 +21,8 @@ def product(cfg: VtaConfig) -> Equation:
     w = Tensor("w", (cfg.block, cfg.block), "int8")
     prior = Tensor("prior", shape, "int32")
     result = Tensor("sum", shape, "int32")
-    dot = sum_over(k, x[b, k] * w[j, k])
-    return Equation(result[b, j], accumulate(prior[b, j], dot), "wrap")
+    dot = indexed.sum_over(k, x[b, k] * w[j, k])
+    return result[b, j].write(indexed.accumulate(prior[b, j], dot), "wrap")
 
 
 def arithmetic(cfg: VtaConfig) -> dict[int, Equation]:
@@ -41,10 +33,10 @@ def arithmetic(cfg: VtaConfig) -> dict[int, Equation]:
     y = Tensor("operand", shape, "int32")[b, j]
     out = Tensor("result", shape, "int32")[b, j]
     return {
-        Encoding.minimum: Equation(out, minimum(x, y), "exact"),
-        Encoding.maximum: Equation(out, maximum(x, y), "exact"),
-        Encoding.add:     Equation(out, x + y, "wrap"),
-        Encoding.shift:   Equation(out, signed_shift(x, y), "wrap"),
+        Encoding.minimum: out.write(indexed.minimum(x, y), "exact"),
+        Encoding.maximum: out.write(indexed.maximum(x, y), "exact"),
+        Encoding.add:     out.write(x + y, "wrap"),
+        Encoding.shift:   out.write(indexed.signed_shift(x, y), "wrap"),
     }
 
 

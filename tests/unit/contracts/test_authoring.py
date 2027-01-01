@@ -57,17 +57,17 @@ def test_spec_rejects_extra_evaluator_files(tmp_path, entry):
 @pytest.mark.parametrize(
     ("file", "before", "after", "error"),
     [
-        ("isa.py", "GemminiISA(InstructionCatalog)", "GemminiISA(object)", "InstructionCatalog"),
-        ("isa.py", "def transfers(command: InstructionFamily, tiles: type[GemminiEncoding.Tiles])", "def transfers(tiles)", "registrar"),
-        ("isa.py", "encoding = GemminiEncoding", "encoding = object", "bind encoding"),
+        ("isa.py", "GemminiISA(InstructionCatalog, encoding=GemminiEncoding)", "GemminiISA(object)", "InstructionCatalog"),
+        ("isa.py", "def transfers(self, op: GemminiEncoding)", "def transfers(tiles)", "selected encoding"),
+        ("isa.py", "encoding=GemminiEncoding", "encoding=object", "bind encoding"),
         ("isa.py", "from .isa_encoding", "from .config", "import GemminiEncoding"),
-        ("isa.py", "ISA = CATALOG.build()", "ISA = []", "export ISA"),
+        ("isa.py", "UNRESOLVED = (", "ISA = []\nUNRESOLVED = (", "derives ISA"),
         ("isa.py", "UNRESOLVED = (", "UNRESOLVED = 'missing comma'\nOTHER = (", "tuple of nonempty strings"),
-        ("isa.py", "@command.instruction(tiles)", "@command.instruction(tiles, funct=3)", "function codes"),
-        ("isa.py", "ISA = CATALOG.build()", "ISA = CATALOG.build()\nISA.reverse()", "final catalog"),
+        ("isa.py", "@command.instruction()", "@command.instruction(funct=3)", "function codes"),
+        ("isa.py", "UNRESOLVED = (", "ISA = CATALOG.build()\nISA.reverse()\nUNRESOLVED = (", "derives ISA"),
         ("app.py", "def application()", "def other()", "application"),
         ("isa_encoding.py", "class GemminiEncoding", "class Other", "GemminiEncoding"),
-        ("sw.py", 'engine = "array"', 'engine = ""', "named engine"),
+        ("sw.py", "name = TARGET", 'name = TARGET\n    engine = ""', "named engine"),
         ("sw.py", "self.cfg.mesh_dim", "self.isa.build()", "assembles catalogs"),
         ("sw.py", "def execution(self)", "def traffic(self)", "derives traffic"),
         ("sw.py", "def compute(self)", "def compute(isa, cfg)", "compute"),
@@ -108,8 +108,9 @@ def test_banks_ports_and_controller_match_the_authored_config():
         replace(cfg, accumulator_bytes=cfg.accumulator_bytes + 1)
     with pytest.raises(ValueError, match="positive"):
         Queue(depth=0, reservations=1)
-    load = Step(isa.CATALOG["CONFIG"], "load")
-    store = Step(isa.CATALOG["CONFIG"], "store")
+    catalog = isa.GemminiISA()
+    load = Step(catalog["CONFIG"], "load")
+    store = Step(catalog["CONFIG"], "store")
     assert load.field("host_stride_bytes", store) == "host_stride_bytes"
     with pytest.raises(ValueError, match="pixel_repeats"):
         load.field("pixel_repeats", store)
@@ -211,14 +212,14 @@ def test_forms_cannot_shadow_each_other():
     catalog = InstructionCatalog(encoding=Encoding)
     choose = catalog.family(Encoding.rocc)(Encoding.CHOOSE)
     registers = SourceRegisters.selected(bits("kind", 0), 1, rs1=(), rs2=None)
-    choose.fields("first", "First form.", registers)
-    choose.fields("second", "Unreachable form.", registers)
+    choose.define("First form.", registers, name="first")
+    choose.define("Unreachable form.", registers, name="second")
     with pytest.raises(ValueError, match="distinct selector"):
         catalog.build()
 
 
 def test_binding_field_must_exist_on_the_selected_operand():
-    source = Fields(isa.GemminiEncoding.Tiles.MVOUT.registers, operand="source")
+    source = Fields(isa.GemminiEncoding.MVOUT.registers, operand="source")
     with pytest.raises(ValueError, match="source_stride"):
         _ = source.stride
     with pytest.raises(TypeError, match="symbolic conditions"):
@@ -226,20 +227,19 @@ def test_binding_field_must_exist_on_the_selected_operand():
 
 
 def test_store_requires_consistent_isa_cases():
-    from copy import deepcopy
     from examples.designs.gemmini.spec import sw
 
-    device = sw.GemminiSoftware(config.CONFIG, deepcopy(isa.CATALOG))
+    device = sw.GemminiSoftware(config.CONFIG, isa.GemminiISA())
     software = device.target()
     unit, = software.dot
     store, = unit.readout.instruction.payloads
-    case = store.behavior["cases"][0]
-    source = case["reads"][0]
-    source["block_stride"] += 1
+    case = store.cases[0]
+    source = case.result.reads[0]
+    case.writes[0].reads[0] = replace(source, block_stride=source.block_stride + 1)
     with pytest.raises(ValueError, match="block stride"):
         device.interface().project(software)
-    source["block_stride"] -= 1
-    case["when"].clear()
+    case.writes[0].reads[0] = source
+    case.conditions.clear()
     with pytest.raises(ValueError, match="readout flag"):
         device.interface().project(software)
 
@@ -298,27 +298,29 @@ def test_word_equations_require_typed_ports_and_symbolic_arithmetic():
 
 def test_row_programs_bind_operands_and_require_distinct_stages():
     from types import SimpleNamespace
-    from merlin.contracts.programming import RowPrograms
+    from merlin.contracts.programming import row_programs
 
-    rows = RowPrograms({"SUM": SimpleNamespace(name="SUM")}, add="SUM")
+    instructions = {"add": SimpleNamespace(name="SUM")}
 
-    @rows
     def twice(row, x):
-        row.total = row.add(x, x)
-        row.offset = row.add(row.total, 1)
+        row.total = x + x
+        row.offset = row.total + 1
 
-    assert rows.records["twice"]["stages"] == [
+    def overwrite(row, x):
+        row.x = x + 1
+
+    def unknown(row, x):
+        row.total = x.missing()
+
+    assert row_programs(instructions, (twice,))["twice"]["stages"] == [
         ["total", "SUM", "x", "x"], ["offset", "SUM", "total", 1]
     ]
     with pytest.raises(ValueError, match="duplicate row name"):
-        @rows
-        def overwrite(row, x):
-            row.x = row.add(x, 1)
-
+        row_programs(instructions, (overwrite,))
     with pytest.raises(AttributeError, match="unknown row"):
-        @rows
-        def unknown(row, x):
-            row.total = row.missing(x)
+        row_programs(instructions, (unknown,))
+    with pytest.raises(ValueError, match="distinct row program"):
+        row_programs(instructions, (twice, twice))
 
 
 def test_model_scoring_requires_bound_observations():
@@ -351,35 +353,41 @@ def test_unpinned_model_is_only_a_probe(name):
 def test_operand_storage_modes_cover_the_selector_table():
     from itertools import product
 
-    from examples.designs.mx_gemmini.spec.nums import Code
+    from examples.designs.mx_gemmini.spec.nums import (
+        Packing,
+        direct_fp6,
+        packed,
+        table_bits,
+    )
     from merlin.contracts.formulas import Symbols
     from merlin.contracts.isa.effect_expression import Expr
 
     q = Symbols()
-    code = Code(q.kind, q.alt, q.lookup)
+    flag = Symbols(flags=True)
     # Encoding order is primary FP8, FP6, FP4. Alternate FP8 and the FP6
     # index path use packed groups. A direct FP6 occupies a byte.
     for kind, alt, lookup in product(range(3), range(2), range(2)):
         env = {"kind": kind, "alt": alt, "lookup": lookup}
         expected = (bool(alt), bool(lookup), True)[kind]
-        assert Expr(str(code.quad), set(env))(env) == expected
-        assert Expr(str(code.table_bits), set(env))(env) == (6 if kind == 1 and lookup else 8)
-        assert Expr(str(code.direct), set(env))(env) == (kind == 1 and not lookup)
-        assert Expr(str(code.primary_fp8()), set(env))(env) == (kind == 0 and not alt)
+        assert Expr(str(packed(q.kind, flag.alt, flag.lookup)), set(env))(env) == expected
+        assert Expr(str(table_bits(q.kind, flag.lookup)), set(env))(env) == (6 if kind == 1 and lookup else 8)
+        assert Expr(str(direct_fp6(q.kind, flag.lookup)), set(env))(env) == (kind == 1 and not lookup)
+        output = {"out_format": kind, "alt": alt}
+        assert Expr(str(Packing.primary_fp8), set(output))(output) == (kind == 0 and not alt)
 
 
 def test_mixed_word_selectors_reject_ambiguity_at_declaration():
-    from merlin.contracts.isa.rv32 import Commands, Match, RV32I
+    from merlin.contracts.isa.rv32 import RV32I
 
     word = RV32I.custom(0x0B, selectors=(RV32I.funct3, RV32I.funct7))
-    group = Commands.cases(word, READ=Match(funct3=1), WRITE=Match(funct3=2, funct7=6))
+    group = word.table(READ={"funct3": 1}, WRITE={"funct3": 2, "funct7": 6})
     assert group.form.word(group.selectors["WRITE"])[1] == 0x0B | (2 << 12) | (6 << 25)
     with pytest.raises(ValueError, match="overlapping"):
-        Commands.cases(word, FIRST=Match(funct3=1), SECOND=Match(funct3=1, funct7=3))
+        word.table(FIRST={"funct3": 1}, SECOND={"funct3": 1, "funct7": 3})
     with pytest.raises(ValueError, match="fit"):
-        Commands.cases(word, OUTSIDE=Match(funct3=8))
+        word.table(OUTSIDE={"funct3": 8})
     with pytest.raises(ValueError, match="unknown selector"):
-        Commands.cases(word, WRONG=Match(absent=2))
+        word.table(WRONG={"absent": 2})
 
 
 def test_type_lint_rejects_unchecked_helpers(tmp_path):

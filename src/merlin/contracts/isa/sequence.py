@@ -13,53 +13,8 @@ from ..views import Record
 from .equations import Equations, LoopInputs, Scalar
 from .launch_rows import RowUse
 from .projections import LoadPort
-from .rocc import Instruction, InstructionCatalog, _bind_port
-from .rocc_binding import Fields, settings
+from .rocc import InstructionCatalog, Sequencer
 from .traversal import Launch, ProductStages
-
-
-class Setup:
-    """Role names shared between an engine and its internal sequencer."""
-
-    def __init__(self, *groups: Setup, **roles: str) -> None:
-        bound: dict[str, str] = {}
-        for group in (*(g.roles for g in groups), roles):
-            for role, name in group.items():
-                _bind_port(bound, role, name)
-        self.roles: Mapping[str, str] = MappingProxyType(bound)
-
-    def instructions(self, isa: InstructionCatalog) -> dict[str, Instruction]:
-        return {role: isa[name] for role, name in self.roles.items()}
-
-
-class Registers:
-    """Bind by command identity even when two settings have identical field names."""
-
-    def __init__(self, isa: InstructionCatalog, launch: str, ports: Setup | None = None) -> None:
-        family = next((group for rule, group in isa.sequencers if rule.launch.name == launch), None)
-        named = family.ports if family else {}
-        self._guard = family.launch_guard if family else None
-        if named and ports is not None:
-            raise ValueError("declare setup ports once, on the ISA or on the sequence")
-        roles = ports.roles if ports is not None else named
-        if not roles:
-            raise ValueError("expected at least one named setup port")
-        if any(hasattr(type(self), key) for key in roles):
-            raise ValueError("setup port shadows a register method")
-        fields = settings(isa, launch, *roles.values())
-        self._groups = dict(zip(roles, fields, strict=True))
-        self._slots = int(isa.controllers[launch]["slots"])
-
-    def rows_per_slot(self, rows: int) -> int:
-        """Capacity for a controller that divides a store evenly among its in-flight launches."""
-        if type(rows) is not int or rows <= 0 or rows % self._slots:
-            raise ValueError("expected a positive whole number of rows in each launch slot")
-        return rows // self._slots
-
-    def __getattr__(self, role: str) -> Fields:
-        if role not in self._groups:
-            raise AttributeError(f"unknown setup port {role}")
-        return self._groups[role]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -88,7 +43,6 @@ class Schedule(ABC):
     local_rows: ClassVar[tuple[RowUse, ...]] = ()
     product_when: ClassVar[Formula | None] = None
     command: ClassVar[str]
-    setup: ClassVar[Setup | None] = None
     source: ClassVar[str]
     when: ClassVar[Formula]
     overwrites: ClassVar[Mapping[str, Scalar]]
@@ -102,9 +56,11 @@ class Schedule(ABC):
             cls.command, cls.source = command, source
 
     def __init__(self, isa: InstructionCatalog, *, products: ProductStages | None = None) -> None:
-        self._isa = isa
+        self.isa = isa
         self._products = products
-        self.registers = Registers(isa, self.command, self.setup)
+        if hasattr(self, "setup"):
+            raise ValueError("declare setup ports once, on the ISA")
+        self.registers = isa.registers(self.command)
 
     @property
     def products(self) -> ProductStages:
@@ -112,20 +68,12 @@ class Schedule(ABC):
             raise ValueError("sequence has no bound product stages")
         return self._products
 
-    def issued(self, *commands: str) -> tuple[str, ...]:
-        """Internal command counts use the same physical names as direct issue."""
-        aliases = {name: rtl for rtl, name in self._isa.aliases.items()}
-        return tuple(aliases.get(self._isa[name].name, name) for name in commands)
-
-    def load_port(self, command: str) -> LoadPort:
+    def load_ports(self, command: str) -> tuple[LoadPort, ...]:
         """Resolve an explicit load's pitch and retained fields inside a sequencer."""
-        return LoadPort.resolve(self._isa, command)
-
-    def load_ports(self, *commands: str) -> tuple[LoadPort, ...]:
-        return tuple(self.load_port(command) for command in commands)
+        return LoadPort.banks(self.isa, command)
 
     @abstractmethod
-    def schedule(self, registers: Registers) -> tuple[LoopInputs, Stage | tuple[Stage, ...]]:
+    def schedule(self, registers: Sequencer) -> tuple[LoopInputs, Stage | tuple[Stage, ...]]:
         """Sample this launch's registers and issue its stages in dependency order."""
 
     def expand(self) -> Launch:
@@ -142,7 +90,7 @@ class Schedule(ABC):
             )
         when, rows = self.when, self.local_rows
         read, write = reads[0], writes[0]
-        guard = self.registers._guard
+        guard = self.registers.launch_guard
         if guard is not None:
             def checked(condition: Formula | None) -> Formula:
                 return guard if condition is None else all_of(guard, condition)
@@ -160,44 +108,6 @@ class Schedule(ABC):
             counts=Equations(*(s.counts for s in stages)),
             overwrites=dict(self.overwrites),
             reads=read, writes=write,
-        )
-
-
-class Sequencer(Schedule):
-    """Separate input binding and issue when the two use different register groups."""
-
-    @abstractmethod
-    def inputs(self) -> LoopInputs: ...
-
-    @abstractmethod
-    def stages(self) -> Stage | tuple[Stage, ...]: ...
-
-    def schedule(self, registers: Registers) -> tuple[LoopInputs, Stage | tuple[Stage, ...]]:
-        return self.inputs(), self.stages()
-
-
-class Sequence(Sequencer):
-    """Single-stage form with independent equation and effect methods."""
-
-    counts: ClassVar[Mapping[str, Scalar]]
-
-    @abstractmethod
-    def equations(self) -> Equations: ...
-
-    @abstractmethod
-    def reads(self) -> Record: ...
-
-    @abstractmethod
-    def writes(self) -> Record: ...
-
-    def stages(self) -> tuple[Stage, ...]:
-        return (
-            Stage(
-                equations=self.equations(),
-                counts=self.counts,
-                reads=self.reads(),
-                writes=self.writes(),
-            ),
         )
 
 

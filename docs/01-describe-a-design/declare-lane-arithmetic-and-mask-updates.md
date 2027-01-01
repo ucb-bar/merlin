@@ -4,33 +4,42 @@ A [lane](declare-vector-lanes-and-thread-groups.md) computes one result per **ac
 
 ## Arithmetic on each lane
 
-The bundled Muon and Vortex designs declare their integer arithmetic with one call. From Muon's [`isa.py`](../../examples/designs/muon/spec/isa.py):
+Muon and Vortex use the register and immediate equations of `RV32Arithmetic` on each active thread. Muon changes register positions and word width in [its encoding](../../examples/designs/muon/spec/isa_encoding.py). Its [ISA](../../examples/designs/muon/spec/isa.py) selects that layout once.
 
 ```python
-enc = self.encoding
-self.lane_arithmetic(enc, multiply=enc.multiply)
+class MuonISA(InstructionCatalog, encoding=MuonEncoding):
+    configuration = CONFIG
+    padding = Padding()
 ```
 
-`lane_arithmetic` binds RV32 integer arithmetic to register and immediate fields, even in a wider instruction word. Other encodings can bind an operation directly.
+[Relay](../../tests/fixtures/designs/relay/spec/isa.py) uses 16-bit lanes. The destination sits between the sources in the word. Subtraction still reads north first.
 
 ```python
-self.issue.lanes(name, LaneEquation(WordOp.SUB, "z", "x", "y", bits=8))
+class RelayISA(InstructionCatalog, encoding=RelayEncoding):
+    lane_bits = CONFIG.bits
+
+    class Arithmetic:
+        LOW      = south.write(north.minimum(east, signed=True))
+        SCALE    = south.write(north * east)
+        DISTANCE = south.write(north - east)
+        COMBINE  = south.write(north + east)
+        HIGH     = south.write(north.maximum(east, signed=True))
 ```
 
-The three operands are destination, left and right. They must differ. `bits` is 8, 16 or 32.
+Use `Lane` for each register port. A fixed integer lane has 8, 16 or 32 bits. [RVV](../../examples/designs/rvv/spec/isa.py) uses the same subtraction syntax with a live element width and mask.
 
 Muon reads floating values from the same registers. In [`nums.py`](../../examples/designs/muon/spec/nums.py) the binary32 view rounds once, to nearest even by default. In **`isa.py`** each mnemonic selects its arithmetic.
 
 ```python
 class Floating:
-    FADD_S      = fd.write(fs1 + fs2)
-    FSUB_S      = fd.write(fs1 - fs2)
-    FMUL_S      = fd.write(fs1 * fs2)
-    FMADD_S     = fd.fma(fs1, fs2, fs3)
-    FMADD_S_DYN = fd.fma(fs1, fs2, fs3, dynamic=True)
+    FADD_S      = fd.write(fs1 + fs2, RNE)
+    FSUB_S      = fd.write(fs1 - fs2, RNE)
+    FMUL_S      = fd.write(fs1 * fs2, RNE)
+    FMADD_S     = fused(fd, fs1, fs2, fs3)
+    FMADD_S_DYN = fused(fd, fs1, fs2, fs3, dynamic=True)
 ```
 
-`self.equations(self.Floating, enc.fp, enc.fused)` checks source order. `Kernel.pointwise` in [`sw.py`](../../examples/designs/muon/spec/sw.py) uses these equations directly. A mapping that changes the operation or rounding fails validation.
+Each equation binds to the encoding with the same mnemonic. The catalog checks source order and rejects missing or duplicate equations. `Kernel.pointwise` in [`sw.py`](../../examples/designs/muon/spec/sw.py) uses these equations directly. A mapping that changes the operation or rounding fails validation.
 
 `merlin design support` writes `lane_registers.json`. Each instruction gets five CPU cases, one of them spelled out, and a digest of all five:
 

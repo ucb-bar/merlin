@@ -1,7 +1,6 @@
 from merlin.contracts.applications import Matmul, workloads
 from merlin.contracts.isa.operands import Tile
-from merlin.contracts.isa.rocc import InstructionCatalog, packed, whole, word
-from merlin.contracts.isa.rocc import SourceRegisters
+from merlin.contracts.isa.rocc import Command, InstructionCatalog, SourceRegisters, packed, whole, word
 from merlin.contracts.model import Design
 from merlin.contracts.numerics.integer import Readout, equation, signed_reduction
 from merlin.contracts.numerics.quantizer import SymmetricQuantization
@@ -27,27 +26,32 @@ def raw(value: 16) -> 16:
     return value
 
 
+class Codes:
+    PERCH = Command(9, SourceRegisters(whole("pointer"), packed(slot=1)))
+    PECK = Command(37, rs1=packed(extend=1))
+    CHIRP = Command(68, rs1=whole("pointer"))
+
+
 def build():
     catalog = InstructionCatalog()
     issue = catalog.family(word(0x5B, xlen=64))
 
-    @issue("PERCH", funct=9,
-           operands=SourceRegisters(whole("pointer"), packed(slot=1)))
-    def perch(pointer, slot):
+    @issue.instruction(Codes)
+    def PERCH(pointer, slot):
         """Replace one of the two five-byte rows."""
         Tile("pair", slot, 1, 5, stride=1)[:] = Tile(
             "host", pointer, 1, 5, stride=5, format="operand"
         )
 
-    @issue("PECK", funct=37, operands=SourceRegisters(rs1=packed(extend=1)))
-    def peck(extend):
+    @issue.instruction(Codes)
+    def PECK(extend):
         """Dot the two rows, replacing or extending the latched sum."""
         a = Tile("pair", 0, 1, 5, stride=1)
         b = Tile("pair", 1, 1, 5, stride=1, transposed=True)
         Tile("total", 0, 1, 1, stride=1, accumulate=extend)[:] = a @ b
 
-    @issue("CHIRP", funct=68, operands=SourceRegisters(rs1=whole("pointer")))
-    def chirp(pointer):
+    @issue.instruction(Codes)
+    def CHIRP(pointer):
         """Store the signed latch as one aligned halfword."""
         Tile("host", pointer, 1, 1, stride=2, format="accumulator",
              aligned=True)[:] = Tile("total", 0, 1, 1, stride=1)

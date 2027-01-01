@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from .lane_memory import LaneTransfer
     from .rv32 import Operand, RegisterOperand
     from .vector_memory import StripTransfer
-    from .vector_ops import SetLength
+    from .vector_ops import LaneExpression, SetLength
 
 
 @dataclass(frozen=True)
@@ -40,21 +40,81 @@ class LaneEquation:
         if not isinstance(self.operation, WordOp) or type(self.bits) is not int or self.bits not in (8, 16, 32):
             raise ValueError("expected a typed integer operation and 8, 16 or 32-bit lanes")
 
+    @property
+    def description(self) -> str:
+        return f"{self.destination} = {self.operation.value}({self.left}, {self.right}) [{self.bits} bits]"
+
     def record(self) -> Record:
         return {"destination": self.destination, "left": self.left, "right": self.right,
                 "equation": self.operation.equation(self.bits)}
 
 
-def register_layout(ports: list[Record], fields: dict[str, OperandField]) -> tuple[str, bool]:
-    bank, zero = ports[0]["register_file"], ports[0]["hardwired_zero"]
-    if not isinstance(bank, str) or not bank or type(zero) is not bool:
-        raise ValueError("missing register bank or zero policy")
+def register_fields(mode: Record) -> dict[str, OperandField]:
+    """Apply the same effect boundary when a single operation is read outside a full catalog."""
+    from .encoding import register_effects
+
+    register_effects(mode)
+    fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
+    if len(fields) != len(mode["operands"]):
+        raise ValueError("duplicate operand field")
+    return fields
+
+
+def register_bank(ports: tuple[RegisterOperand, ...]) -> tuple[str, bool]:
+    if not ports:
+        raise ValueError("expected a register operand")
+    bank, zero = ports[0].register_file, ports[0].hardwired_zero
+    if (not isinstance(bank, str) or not bank or type(zero) is not bool
+            or any(p.span != 1 or p.register_file != bank or p.hardwired_zero is not zero for p in ports)):
+        raise ValueError("inconsistent register layout or bank")
+    return bank, zero
+
+
+def _registers(ports: list[Record], fields: dict[str, OperandField]) -> tuple[RegisterOperand, ...]:
+    from .rv32 import RegisterOperand
+
+    result = []
     for port in ports:
         f = fields[port["field"]]
-        if (port["span"] != 1 or port["register_file"] != bank or port["hardwired_zero"] is not zero
-                or (port["offset"], port["width"]) != (f.offset, f.width)):
+        if (port["offset"], port["width"]) != (f.offset, f.width):
             raise ValueError("inconsistent register layout or bank")
-    return bank, zero
+        result.append(RegisterOperand(f, port["register_file"], port["access"], port["span"],
+                                      port["hardwired_zero"], port.get("wait_for_readers", True)))
+    return tuple(result)
+
+
+def register_layout(ports: list[Record], fields: dict[str, OperandField]) -> tuple[str, bool]:
+    return register_bank(_registers(ports, fields))
+
+
+def register_inputs(
+    mode: Record, *, literal: str | None = None,
+) -> tuple[tuple[RegisterOperand, ...], tuple[OperandField, ...]]:
+    """Read register ports and the pieces of a signed displacement or arithmetic literal."""
+    fields = register_fields(mode)
+    ports = _registers(mode["register_operands"], fields)
+    names = [p.name for p in ports]
+    if names != [key for key in fields if key in names]:
+        raise ValueError("control ports must follow operand order")
+    parts: tuple[OperandField, ...] = ()
+    domains = mode["operand_domains"] if literal is None else mode.get("operand_domains", ())
+    if domains:
+        domain, = domains
+        if literal is not None and (literal in names or domain["name"] != literal):
+            raise ValueError("unexpected literal on register operation")
+        parts = tuple(fields[key] for key in domain["fields"])
+        width = sum(f.bit_width for f in parts)
+        if (not 1 <= width <= 64 or domain["signed"] is not True
+                or type(domain["step"]) is not int or domain["step"] != 1
+                or (domain["minimum"], domain["maximum"]) != (-(1 << (width - 1)), (1 << (width - 1)) - 1)):
+            raise ValueError("expected a signed byte displacement")
+        names.extend(domain["fields"])
+    elif literal is not None and literal not in names:
+        parts = (fields[literal],)
+        names.append(literal)
+    if len(names) != len(fields) or set(names) != fields.keys():
+        raise ValueError("operands must be distinct and complete")
+    return ports, parts
 
 
 @dataclass(frozen=True)
@@ -110,16 +170,27 @@ class RegisterPorts:
         raise ValueError("no independent register sources and observable destination for this equation")
 
     @classmethod
+    def bind(cls, ports: tuple[RegisterOperand, ...]) -> RegisterPorts:
+        reads = tuple(p.name for p in ports if p.access == "read")
+        writes = tuple(p.name for p in ports if p.access == "write")
+        if len(writes) != 1 or len(reads) + 1 != len(ports) or len(set(reads + writes)) != len(ports):
+            raise ValueError("expected distinct register inputs and one destination")
+        return cls(reads, writes[0], *register_bank(ports))
+
+    @classmethod
+    def decode(cls, mode: Record, fields: dict[str, OperandField]) -> RegisterPorts:
+        return cls.bind(_registers(mode["register_operands"], fields))
+
+    @classmethod
     def read(cls, mode: Record) -> RegisterPorts:
-        ports = mode.get("register_operands", [])
-        fields = {field["name"]: OperandField(**field) for field in mode["operands"]}
-        reads = tuple(p["field"] for p in ports if p["access"] == "read")
-        writes = tuple(p["field"] for p in ports if p["access"] == "write")
-        if (not reads or len(writes) != 1 or len(reads) + 1 != len(ports)
-                or len(ports) != len(fields) or set(reads + writes) != fields.keys()
-                or mode.get("operand_domains") or mode.get("mask_control") or mode.get("payloads")):
+        fields = register_fields(mode)
+        if (not mode.get("register_operands") or mode.get("operand_domains")
+                or mode.get("mask_control") or mode.get("payloads")):
+            raise ValueError(f"{mode['id']}: expected direct register operands")
+        ports = cls.decode(mode, fields)
+        if not ports.sources or {*ports.sources, ports.destination} != fields.keys():
             raise ValueError(f"{mode['id']}: expected only register inputs and one register destination")
-        return cls(reads, writes[0], *register_layout(ports, fields))
+        return ports
 
 
 @dataclass(frozen=True)
@@ -139,41 +210,19 @@ class LaneBinding:
             body = row["equation"]
             validate_scalar(body)
             rule = LaneEquation(WordOp(body["name"]), row["destination"], row["left"], row["right"], body["result"][0])
-            if rule.record() != row or mode.get("payloads"):
+            if rule.record() != row:
                 raise ValueError("invalid equation or indirect operand")
-            return cls._bind(rule, mode)
+            ports, immediate = register_inputs(mode, literal=rule.right)
+            expected = {rule.destination: "write", rule.left: "read"}
+            if not immediate:
+                expected[rule.right] = "read"
+            if {p.name: p.access for p in ports} != expected:
+                raise ValueError("register directions differ from equation")
+            if sum(f.bit_width for f in immediate) > rule.bits:
+                raise ValueError("literal exceeds the lane width")
+            return cls(rule, *register_bank(ports), immediate, bool(mode.get("operand_domains")))
         except (KeyError, IndexError, TypeError, ValueError) as error:
             raise ValueError(f"{mode['id']}: invalid lane operation ({error})") from error
-
-    @classmethod
-    def _bind(cls, rule: LaneEquation, mode: Record) -> LaneBinding:
-        fields = {field["name"]: OperandField(**field) for field in mode["operands"]}
-        ports = mode["register_operands"]
-        expected = {rule.destination: "write", rule.left: "read"}
-        if any(port["field"] == rule.right for port in ports):
-            expected[rule.right] = "read"
-        if len(ports) != len(expected) or {p["field"]: p["access"] for p in ports} != expected:
-            raise ValueError("register directions differ from equation")
-        bank, zero = register_layout(ports, fields)
-        immediate: tuple[OperandField, ...] = ()
-        domains = mode.get("operand_domains", [])
-        if rule.right not in expected:
-            if domains:
-                domain, = domains
-                immediate = tuple(fields[name] for name in domain["fields"])
-                n = sum(f.bit_width for f in immediate)
-                if (domain["name"] != rule.right or domain["signed"] is not True or domain["step"] != 1
-                        or not n or (domain["minimum"], domain["maximum"]) != (-(1 << (n - 1)), (1 << (n - 1)) - 1)):
-                    raise ValueError("expected an unscaled signed immediate")
-            else:
-                immediate = (fields[rule.right],)
-        elif domains:
-            raise ValueError("unexpected literal on register operation")
-        names = [*expected, *(f.name for f in immediate)]
-        if (len(names) != len(fields) or set(names) != set(fields)
-                or sum(f.bit_width for f in immediate) > rule.bits):
-            raise ValueError("operands do not partition the word or exceed the lane width")
-        return cls(rule, bank, zero, immediate, bool(domains))
 
     def literal(self, fields: dict[str, int]) -> int | None:
         if not self.immediate:
@@ -218,10 +267,10 @@ class MaskOp(Enum):
                 allowed = {(1, 0), (1, 1)}
             case MaskOp.JOIN:
                 allowed = {(0, 0), (1, 0)}
-        fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
+        fields = register_fields(mode)
         names = [p["field"] for p in ports]
-        if (counts not in allowed or sum(counts) != len(ports) or "lane_operation" in mode
-                or mode.get("payloads") or mode["mask_control"] != action.name.lower()
+        if (counts not in allowed or sum(counts) != len(ports)
+                or mode["mask_control"] != action.name.lower()
                 or names != [k for k in fields if k in names]):
             raise ValueError(f"{mode['id']}: invalid mask control ports")
         if ports:
@@ -269,38 +318,26 @@ class WarpOp(Enum):
         compare = WordOp.SLT if self in (WarpOp.LT, WarpOp.GE) else WordOp.SLTU
         return bool(compare.evaluate(left, right, bits)) == (self in (WarpOp.LT, WarpOp.LTU))
 
+    def check(self, width: int, ports: tuple[RegisterOperand, ...], parts: tuple[OperandField, ...]) -> None:
+        register_bank(ports)
+        reads = 2 if self.conditional or self.spawns else int(self == WarpOp.INDIRECT)
+        writes = int(not self.conditional and not self.spawns)
+        if (width % 8 or len(ports) != reads + writes or sum(p.access == "read" for p in ports) != reads
+                or sum(p.access == "write" for p in ports) != writes):
+            raise ValueError("unexpected ports or conflicting effects")
+        if self == WarpOp.ACTIVE or self.spawns:
+            if parts:
+                raise ValueError("unexpected control displacement")
+        elif not 1 <= sum(f.bit_width for f in parts) <= 64:
+            raise ValueError("expected a signed byte displacement")
+
     @classmethod
     def read(cls, mode: Record) -> WarpOp:
         try:
             action = cls[mode["warp_operation"].upper()]
-            fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
-            ports = mode["register_operands"]
-            register_layout(ports, fields)
-            reads = 2 if action.conditional or action.spawns else int(action == cls.INDIRECT)
-            writes = int(not action.conditional and not action.spawns)
-            if (mode["warp_operation"] != action.name.lower() or mode["width"] % 8
-                    or len(ports) != reads + writes
-                    or sum(p["access"] == "read" for p in ports) != reads
-                    or sum(p["access"] == "write" for p in ports) != writes
-                    or any(k in mode for k in ("mask_control", "lane_operation", "local_barrier", "lane_transfer",
-                                               "payloads", "scalar", "vector_operation", "vector_transfer"))):
-                raise ValueError("unexpected ports or conflicting effects")
-            operands = [p["field"] for p in ports]
-            if operands != [key for key in fields if key in operands]:
-                raise ValueError("control ports must follow operand order")
-            domains = mode["operand_domains"]
-            if action == cls.ACTIVE or action.spawns:
-                if domains:
-                    raise ValueError("unexpected control displacement")
-            else:
-                delta, = domains
-                operands.extend(delta["fields"])
-                bits = sum(fields[k].bit_width for k in delta["fields"])
-                if (not 1 <= bits <= 64 or delta["signed"] is not True or delta["step"] != 1
-                        or (delta["minimum"], delta["maximum"]) != (-(1 << (bits - 1)), (1 << (bits - 1)) - 1)):
-                    raise ValueError("expected a signed byte displacement")
-            if len(operands) != len(fields) or set(operands) != fields.keys():
-                raise ValueError("control operands must be distinct and complete")
+            if mode["warp_operation"] != action.name.lower():
+                raise ValueError("invalid warp operation name")
+            action.check(mode["width"], *register_inputs(mode))
             return action
         except (AttributeError, KeyError, IndexError, TypeError, ValueError) as error:
             raise ValueError(f"{mode['id']}: invalid warp control ({error})") from error
@@ -321,7 +358,7 @@ def displacement(mode: Record, values: dict[str, int]) -> int:
 @dataclass(frozen=True)
 class PortEffect:
     """An operation paired with the operands its equation uses, in word order."""
-    effect: str | MaskOp | WarpOp | LocalBarrier | LaneTransfer | StripTransfer | SetLength | Exchange
+    effect: str | MaskOp | WarpOp | LocalBarrier | LaneTransfer | StripTransfer | SetLength | Exchange | LaneExpression
     ports: tuple[Operand, ...]
 
 

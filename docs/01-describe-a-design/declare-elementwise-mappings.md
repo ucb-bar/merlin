@@ -20,48 +20,81 @@ Both are exact on signed integers. The memory they run in must hold the sum with
 
 ## Lane operations
 
-A lane operation works on BF16 words, and you say how each one rounds. The first entries in [Atlas](../../examples/designs/atlas/spec/nums.py) show the choices.
+The identifier in `isa.py` is the instruction mnemonic. For example,
+[Atlas](../../examples/designs/atlas/spec/isa.py) declares
+`VADD_BF16 = dst.write(lhs + rhs)`. The plus sign selects addition.
+[Its arithmetic](../../examples/designs/atlas/spec/nums.py) names that operation
+`bias` and its multiply `scale`.
 
 ```python
-ELEMENTWISE = dict(
-    relu=lane_function("clear_negative_bf16", "relu", "result"),
-    pack_fp8=lane_function("scaled_e4m3_rne", "pack", "operand"),
-    peak=lane("row_max_total_broadcast"),
-    sum=lane("row_sum_f32_tree_broadcast", rounding="nearest_even", nan=NAN),
-    maximum=lane("maximum"),
-    minimum=lane("minimum"),
-    subtract=lane("subtract", rounding="truncate", nan=NAN),
+subtract=bf16.subtract(rounding="truncate"),
+scale=bf16.multiply(),
+bias=bf16.add(rounding="truncate"),
 ```
 
-`lane` names a built-in operation. One that rounds, such as add, subtract, multiply or the row sum, computes in binary32 and rounds once, so it states its rounding and the NaN word it produces. Maximum, minimum and the row maximum are exact. `lane_function` points at a `@word_equation` function in the same file, such as `relu` and `pack`.
+Atlas rounds products to nearest even and truncates sums and differences.
+[MX](../../examples/designs/mx_gemmini/spec/nums.py) rounds all three to
+nearest even. Each `VPU` declares its BF16 defaults, table references and
+exceptions together. Both use `bf16.tree_sum(FP32)` across each row. Atlas
+also sums down each column with `bf16.serial_sum(FP32, initial=0, rounding="truncate")`.
+Starting from positive zero matters for columns of negative zeros.
+
+`direct_lanes` binds the operators to the declared
+arithmetic. A composite has no single opcode.
+
+`lane` names a built-in operation. One that rounds, such as add, subtract, multiply or the row sum, computes in binary32 and rounds once, so it states its rounding and the NaN word it produces. Maximum, minimum and the row maximum are exact. Atlas defines each word equation once. The function name becomes its name in the numerical contract.
 
 ```python
-@word_equation
+words = WordEquations()
+
+
+@words.equation
 def relu(x: Word) -> Word:
-    return select(x >= BF16_SIGN, 0, x)
+    return select(x >= BF16.sign_mask, 0, x)
 ```
 
-The function works on the raw 16-bit word. A set sign bit selects zero.
+A set sign bit selects zero. To use this equation for a lane, pass the function itself.
 
-Loading a design checks a few limits. A lane function reads one 16-bit lane and at most one parameter for the whole tile, a literal byte or a signed cell. It holds at most 128 different expressions. A row operation that broadcasts its result needs a power-of-two width. An instruction with a scalar immediate declares no NaN word.
+```python
+relu=words.lane("clear_negative_bf16", relu),
+```
+
+A lane function takes a 16-bit lane and at most one tile parameter.
+The expression limit is 128 distinct nodes. A broadcast reduction requires a
+power-of-two width. A scalar immediate has no NaN word.
 
 The [software view](../../examples/designs/atlas/spec/sw.py) selects the
-instruction groups for the vector unit.
+instructions it offers. It uses the same arithmetic table as the ISA. A separate table with the same operation names and different rounding is rejected.
 
 ```python
-lanes = LaneOps.select(isa, (*isa.vector_operations, *isa.permutations))
+def vector(self) -> hw.VectorUnit:
+    cfg, isa = self.cfg, self.isa
+    return hw.VectorUnit.lanes(
+        isa, isa.vector_operations + isa.permutations,
+        width=cfg.tile, rows=cfg.tile, simd=SIMD(cfg.bf16_lanes),
+        arithmetic=nums.VPU.ops, equations=nums.ROW_EQUATIONS,
+        internal=("exp2", "cube", "log2"), auxiliary=("transpose",),
+    )
 ```
 
 ## Row programs
 
-A row program chains several instructions over one row. Each stage names an instruction and reads the inputs, earlier results or a literal 16-bit lane word.
+Each arithmetic step has its own rounding. In [softmax](../../src/merlin/contracts/numerics/rows.py)
+the exponential feeds both the sum and the final product.
+
+```python
+r.exp = r.clamped.exp()
+r.sum = r.exp.row_sum(self.zero)
+r.scale = r.sum.reciprocal()
+r.out = r.exp * r.scale
+```
 
 ## Move groups
 
-A move group copies bits into complete tiles through views, slices, transposes and concatenations. The compiler calls
+A move group copies bits through views, slices, transposes and concatenations. The compiler calls
 [`mark`](../../src/merlin/compiler/discovery/moves.py) to identify the
 operations in a group.
 
-After every rewrite Merlin proves the marks again. A region is a candidate only when the operations that still carry its mark copy the same elements to the same outputs. Any other region stays on the host. A region that lost all its marks leaves no refusal, so count the marks you made. The mark does not record which tensors a region reads, so only a check of values shows a swapped source. The module docstring of [`moves.py`](../../src/merlin/compiler/discovery/moves.py) has the full rule.
+Merlin rechecks each mark after a rewrite. Compare values too. A mark omits input identities, so exchanging two sources can preserve the mark.
 
 Next → [Declare storage, transfers and timing](declare-storage-transfers-and-timing.md)

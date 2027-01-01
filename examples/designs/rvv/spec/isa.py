@@ -1,32 +1,31 @@
 """RVV operations in decode order. Arithmetic reads vs2 first, then vs1."""
 
 from merlin.contracts.isa.lane_ops import PortEffect
-from merlin.contracts.isa.rv32 import InstructionCatalog, Operand, RegisterOperand
-from merlin.contracts.isa.vector_memory import StripTransfer
-from merlin.contracts.isa.vector_ops import FloatOp, Lane, set_length
+from merlin.contracts.isa.rv32 import InstructionCatalog
+from merlin.contracts.isa.vector_ops import FloatOp, Lane, VectorMemory, set_length
 from merlin.contracts.numerics.words import WordOp
 
 from . import isa_encoding as fields
 from .isa_encoding import RvvEncoding, avl, nf, rd, rs1, rs2, vm, vs3, vtype10, vtype11
 
 vd, vs2, vs1 = Lane(fields.vd), Lane(fields.vs2), Lane(fields.vs1)
+memory = VectorMemory(segments_minus_one=nf, mask=vm, max_registers=8, restart=True, byteorder="little")
 
 
-def records(bits: int, *, stride: RegisterOperand | None = None,
-            offsets: Lane | None = None) -> tuple[PortEffect, PortEffect]:
-    index = offsets.port if offsets else None
-    transfer = StripTransfer(
-        bits, segments_minus_one=nf.name, bypass=vm.name, max_registers=8,
-        alignment=bits // 8, restart=True, byteorder="little",
-        byte_stride=stride.name if stride else None, ordered_index=index.name if index else None,
+def transfers(bits: int) -> tuple[PortEffect, ...]:
+    """Ordered indexing uses bits for unsigned byte offsets and SEW for data."""
+    return (
+        vd.write(memory.load(rs1, bits)),
+        memory.store(rs1, vs3, bits),
+        vd.write(memory.load(rs1, bits, stride=rs2)),
+        memory.store(rs1, vs3, bits, stride=rs2),
+        vd.write(memory.ordered_gather(rs1, vs2, index_bits=bits)),
+        memory.ordered_scatter(rs1, vs3, vs2, index_bits=bits),
     )
-    address = tuple(port for port in (rs1, stride, index) if port is not None)
-    operands: tuple[Operand, ...] = (*address, nf, vm)
-    return PortEffect(transfer, (vd.port, *operands)), PortEffect(transfer, (vs3, *operands))
 
 
-class RvvISA(InstructionCatalog):
-    encoding = RvvEncoding
+class RvvISA(InstructionCatalog, encoding=RvvEncoding):
+    mask = vm
 
     class Configuration:
         VSETIVLI = set_length(rd, avl, vtype10)
@@ -68,10 +67,8 @@ class RvvISA(InstructionCatalog):
         VFSUB_VV = vd.write(vs2.apply(FloatOp.SUB, vs1))
         VFMUL_VV = vd.write(vs2.apply(FloatOp.MUL, vs1))
 
-        # Low SEW bits of the integer product.
-        VMUL_VV = vd.write(vs2 * vs1)
+        VMUL_VV = vd.write(vs2 * vs1)  # Low SEW bits.
 
-        # Widen vs2 by the ratio in the mnemonic.
         VZEXT_VF8 = vd.write(vs2.extend(8, signed=False))
         VSEXT_VF8 = vd.write(vs2.extend(8, signed=True))
         VZEXT_VF4 = vd.write(vs2.extend(4, signed=False))
@@ -80,36 +77,12 @@ class RvvISA(InstructionCatalog):
         VSEXT_VF2 = vd.write(vs2.extend(2, signed=True))
 
     class Memory:
-        # rs1 points to the first record. Each field has its own register group.
-        # Ordered gather and scatter encode the offset width. SEW sets the data width.
-        VLE8,     VSE8     = records(8)
-        VLSE8,    VSSE8    = records(8, stride=rs2)
-        VLOXEI8,  VSOXEI8  = records(8, offsets=vs2)
-
-        VLE16,    VSE16    = records(16)
-        VLSE16,   VSSE16   = records(16, stride=rs2)
-        VLOXEI16, VSOXEI16 = records(16, offsets=vs2)
-
-        VLE32,    VSE32    = records(32)
-        VLSE32,   VSSE32   = records(32, stride=rs2)
-        VLOXEI32, VSOXEI32 = records(32, offsets=vs2)
-
-        VLE64,    VSE64    = records(64)
-        VLSE64,   VSSE64   = records(64, stride=rs2)
-        VLOXEI64, VSOXEI64 = records(64, offsets=vs2)
-
-    def __init__(self) -> None:
-        super().__init__()
-        enc = self.encoding
-        self.equations(self.Configuration, enc.immediate, enc.length, enc.registers)
-        self.equations(
-            self.Arithmetic, enc.arithmetic, enc.reductions, enc.floating, enc.multiply, enc.extend, bypass=vm,
-        )
-        self.equations(self.Memory, enc.loads, enc.stores, enc.strided_loads, enc.strided_stores, enc.gather, enc.scatter)
+        VLE8,  VSE8,  VLSE8,  VSSE8,  VLOXEI8,  VSOXEI8  = transfers(8)
+        VLE16, VSE16, VLSE16, VSSE16, VLOXEI16, VSOXEI16 = transfers(16)
+        VLE32, VSE32, VLSE32, VSSE32, VLOXEI32, VSOXEI32 = transfers(32)
+        VLE64, VSE64, VLSE64, VSSE64, VLOXEI64, VSOXEI64 = transfers(64)
 
 
-CATALOG = RvvISA()
-ISA = CATALOG.build()
 UNRESOLVED = (
     "Fault-only-first, unordered indexing and overlapping strided stores are outside this profile.",
     "Floating flags describe architectural results. Check the implementation's status path separately.",

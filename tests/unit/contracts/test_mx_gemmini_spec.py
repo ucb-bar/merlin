@@ -3,6 +3,7 @@
 import hashlib
 import json
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -118,6 +119,16 @@ def test_requantization_uses_complete_beats(dim, beat):
         encode_payload(mode, form["name"], operands)
 
 
+def test_product_with_same_format_but_different_truncation_is_not_admitted(monkeypatch):
+    from examples.designs.mx_gemmini.spec import config, isa, nums, sw
+
+    device = sw.MxGemminiSoftware(config.CONFIG, isa.MxGemminiISA(config.CONFIG))
+    dot = nums.fp8_dot
+    monkeypatch.setattr(nums, "fp8_dot", replace(dot, product=replace(dot.product, fraction_bits=2)))
+    with pytest.raises(ValueError, match="no mapping for fp8"):
+        device.compute()
+
+
 def test_store_visibility_and_binding_across_mesh_sizes():
     from examples.designs.mx_gemmini.spec.config import MxGemminiConfig
     from examples.designs.mx_gemmini.spec.isa import MxGemminiISA
@@ -142,7 +153,7 @@ def test_store_visibility_and_binding_across_mesh_sizes():
         if dim == 32:
             assert not updates["dispatched"]
             assert [product.name for product in model.compute().matrix] == ["projection"]
-            assert all(case["block"]["packing"] == 1 for case in model.isa["SPAD_REQUANT"].payloads[0].behavior["cases"])
+            assert all(case.block["packing"] == 1 for case in model.isa["SPAD_REQUANT"].payloads[0].cases)
             assert model.isa["MX_LOAD_LUT"].payloads[0].availability == "disabled"
         else:
             enable, disable = updates["dispatched"]["codebook_enabled"]

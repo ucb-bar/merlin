@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field
 
+from ..isa.operands import Result, Tile, Value
 from ..views import Numerics, Record
 from . import numerical_contract
 from .arithmetic import unsigned
 from .blocks import BlockScale, PackedFormat
-from .declarations import BinaryFloat, external_reduction
+from .declarations import BinaryFloat, Term, external_reduction
+
+# Model identifiers describe the packed ABI. The tile dialect checks the full arithmetic contract.
+BYTE_REFERENCE = "mx_fp8_block_reference"
+PAIR_REFERENCE = "mx_packed_block_reference"
 
 
 def _dtype(fmt: BinaryFloat) -> str:
@@ -41,6 +46,9 @@ class Truncate:
         if self.saturate is not None and (type(self.saturate) is not int or self.saturate < 1):
             raise ValueError("expected a positive saturation magnitude")
 
+    def __call__(self, product: Term) -> Term:
+        return Term(self, (product,))
+
     @property
     def key(self) -> str:
         """Stable model identifier used for exact reference admission."""
@@ -60,79 +68,12 @@ class Truncate:
 
 
 @dataclass(frozen=True)
-class LaneSchedule:
-    """Every group is (lane count, exponent bits, fraction bits). Fill the tail with the accumulator."""
-
-    meshes: tuple[int, ...]
-    groups: tuple[tuple[int, int, int], ...] = ()
-
-    def expand(self, mesh: int, accumulator: BinaryFloat) -> tuple[tuple[int, int], ...]:
-        if mesh not in self.meshes or type(mesh) is not int or mesh < 1:
-            raise ValueError("unknown mesh width")
-        lane_bits = accumulator.exponent_bits, accumulator.fraction_bits
-        prefix: list[tuple[int, int]] = []
-        for count, exponent, fraction in self.groups:
-            if (
-                any(type(x) is not int for x in (count, exponent, fraction))
-                or count < 1
-                or exponent < 1
-                or fraction < 0
-                or 1 + exponent + fraction > accumulator.bits
-            ):
-                raise ValueError("invalid lane count or precision")
-            if len(prefix) + count >= mesh:
-                raise ValueError("the last lane must use accumulator precision")
-            prefix.extend([(exponent, fraction)] * count)
-        return tuple(prefix) + (lane_bits,) * (mesh - len(prefix))
-
-
-@dataclass(frozen=True)
-class _LaneGroup:
-    placement: str
-    count: int
-    format: BinaryFloat
-
-
-def first(count: int, fmt: BinaryFloat) -> _LaneGroup:
-    return _LaneGroup("first", count, fmt)
-
-
-def next_(count: int, fmt: BinaryFloat) -> _LaneGroup:
-    return _LaneGroup("next", count, fmt)
-
-
-def remaining(fmt: BinaryFloat) -> _LaneGroup:
-    return _LaneGroup("remaining", 0, fmt)
-
-
-class LanePrecision:
-    """An ordered prefix of lane formats followed by accumulator precision."""
-
-    def __init__(self, *groups: _LaneGroup) -> None:
-        if (len(groups) < 2 or groups[0].placement != "first" or groups[-1].placement != "remaining"
-                or any(g.placement != "next" for g in groups[1:-1])):
-            raise ValueError("expected first, optional intermediate groups and remaining lanes")
-        self.prefix = tuple((g.count, *_precision(g.format)) for g in groups[:-1])
-        self.tail = groups[-1].format
-
-    def schedule(self, *meshes: int, accumulator: BinaryFloat) -> LaneSchedule:
-        if accumulator != self.tail:
-            raise ValueError("remaining lanes must use the accumulator format")
-        result = LaneSchedule(meshes, self.prefix)
-        for mesh in meshes:
-            result.expand(mesh, accumulator)
-        return result
-
-
-@dataclass(frozen=True)
 class BlockProduct:
     """One externally evaluated reduction. Direct bytes carry trailing scales. Pairs use a scale plane."""
 
     name: str
     format: PackedFormat
     product: Truncate
-    engine: str
-    unsupported: str
 
     @property
     def operand_name(self) -> str:
@@ -140,16 +81,19 @@ class BlockProduct:
 
     def reduction(self, accumulator: BinaryFloat, codec: str) -> Record:
         fmt, result = self.format, _dtype(accumulator)
-        if not self.name.isidentifier() or not self.engine.isidentifier():
-            raise ValueError("expected named reduction and evaluator")
+        if not self.name.isidentifier():
+            raise ValueError("expected a named reduction")
+        engine = BYTE_REFERENCE if fmt.elements_per_byte == 1 else PAIR_REFERENCE
         policy: Record = {
-            "model": {"engine": self.engine, "version": 1},
+            "model": {"engine": engine, "version": 1},
             "product": self.product.key,
             "scale_domain": "paired_exponent_in_normal_range",
             "output_domain": f"normal_or_zero_{result}",
         }
         if fmt.elements_per_byte == 1:
             dtype, scale = fmt.operand.layout.lower(), codec.lower()
+            reason = ("MX block-scaled arithmetic uses the selected packed block contract. "
+                      "The scalar integer reference does not evaluate it.")
             policy.update(
                 activation=f"{dtype}_codes_with_final_{scale}_column",
                 weight=f"{dtype}_codes_with_final_{scale}_row",
@@ -157,6 +101,7 @@ class BlockProduct:
                 input_domain=f"finite_{dtype}_codes_and_finite_{scale}_scales",
             )
         elif fmt.elements_per_byte == 2:
+            reason = "The block-scaled recurrence is evaluated by the typed tile reference."
             policy.update(
                 format=fmt.name + ("_lut" if fmt.tile else ""),
                 execute_format=fmt.config_code,
@@ -175,7 +120,7 @@ class BlockProduct:
             accumulator=result,
             result=result,
             policy=policy,
-            unsupported=self.unsupported,
+            unsupported=reason,
         )
 
 
@@ -197,19 +142,78 @@ class BlockRounding:
             raise ValueError("poison must be a byte")
 
 
+@dataclass(frozen=True)
+class Codes:
+    scales: Scales
+    encoding: PackedFormat
+    storage: str
+    codec: str
+    table: tuple[Value, Value, Value, Value] | None
+
+
+@dataclass(frozen=True)
+class Scales:
+    source: Tile
+    scale: BlockScale
+
+
 @dataclass(frozen=True, kw_only=True)
 class ScaledDot:
     """Divide inputs by scale, RNE at each add, restore scale and accumulate rounded tiles."""
 
     accumulator: BinaryFloat
     scale: BlockScale
-    lanes: tuple[LaneSchedule, ...]
+    accumulate: Callable[[tuple[Term, ...], tuple[Term, ...], Term, Term, Term, Truncate], Term]
+    _lanes: tuple[tuple[BinaryFloat, ...], ...] = field(init=False)
     direct: BlockProduct
     pairs: tuple[BlockProduct, ...] = ()
     intermediate: BinaryFloat | tuple[int, int] | None = None
     mixed_with: PackedFormat | None = None
     alternate_codecs_require: str | None = None
     conversion: Mapping[str, BlockRounding] | None = None
+    operation: str | None = None
+
+    def __call__(self, a: Tile, b: Tile, *, scales: tuple[Value, Value, Value]) -> Result:
+        """Bind the two panels and their row, column and reduction scale indices."""
+        if not self.operation or not self.operation.isidentifier():
+            raise ValueError("name the scaled product before using it in an instruction")
+        if len(scales) != 3 or not all(isinstance(v, Value) for v in scales):
+            raise ValueError("expected three scale indices")
+        return Result(None, a, b, *scales, identity=self.operation)
+
+    def _precision_row(self, width: int, truncate: Truncate) -> tuple[BinaryFloat, ...]:
+        """Lower a finite dot only if the ordered, rounded reduction represents every step."""
+        a = tuple(Term(("lhs", i)) for i in range(width))
+        b = tuple(Term(("rhs", i)) for i in range(width))
+        sa, sb, seed = Term("scale_a"), Term("scale_b"), Term("previous")
+        result = self.accumulate(a, b, sa, sb, seed, truncate)
+        if not isinstance(result, Term):
+            raise TypeError("expected a rounded dot result")
+        add, = result.inputs(self.accumulator)
+        previous, scaled = add.inputs("add")
+        restored, = scaled.inputs(self.accumulator)
+        left, scale_b = restored.inputs("multiply")
+        partial, scale_a = left.inputs("multiply")
+        if previous is not seed or scale_a is not sa or scale_b is not sb:
+            raise ValueError("expected both scales before accumulation")
+        row = []
+        for x, y in reversed(tuple(zip(a, b, strict=True))):
+            fmt = partial.op
+            if not isinstance(fmt, BinaryFloat) or fmt.bits > self.accumulator.bits:
+                raise ValueError("expected one lane format per term within accumulator precision")
+            _precision(fmt)
+            update, = partial.inputs(fmt)
+            carry, term = update.inputs("add")
+            partial, = carry.inputs(fmt)
+            product, = term.inputs(fmt)
+            raw, = product.inputs(truncate)
+            lhs, rhs = raw.inputs("multiply")
+            if lhs is not x or rhs is not y:
+                raise ValueError("dot operands must be paired in term order")
+            row.append(fmt)
+        if type(partial.op) is not int or partial.op != 0 or partial.operands or row[0] != self.accumulator:
+            raise ValueError("expected a zero seed and accumulator precision in the last lane")
+        return tuple(reversed(row))
 
     def __post_init__(self) -> None:
         if (
@@ -225,16 +229,13 @@ class ScaledDot:
         ):
             if len(set(keys)) != len(self.products):
                 raise ValueError("duplicate format, selector or reduction")
-        meshes = [m for row in self.lanes for m in row.meshes]
-        if (
-            not meshes
-            or len(set(meshes)) != len(meshes)
-            or set(meshes) != {m for f in self.formats for m in f.decoder_meshes}
-        ):
-            raise ValueError("expected one lane schedule per decoder mesh")
-        for row in self.lanes:
-            for mesh in row.meshes:
-                row.expand(mesh, self.accumulator)
+        lanes: dict[int, tuple[BinaryFloat, ...]] = {}
+        for product in self.products:
+            for width in product.format.decoder_meshes:
+                row = self._precision_row(width, product.product)
+                if lanes.setdefault(width, row) != row:
+                    raise ValueError("lane precision must agree across products of the same width")
+        object.__setattr__(self, "_lanes", tuple(lanes[w] for w in sorted(lanes)))
         if self.intermediate is not None:
             e, m = _precision(self.intermediate)
             if type(e) is not int or type(m) is not int or e < 1 or m < 0 or e + m + 1 >= self.accumulator.bits:
@@ -267,6 +268,31 @@ class ScaledDot:
                 return fmt
         raise ValueError(f"unknown projection profile {name!r}")
 
+    def quantizer(self, fmt: PackedFormat, storage: str, *, finite_only: bool = False) -> Callable[..., tuple[Codes, Scales]]:
+        """Use the same direct, indexed or intermediate rounding path as the dot product."""
+        if not self.conversion or fmt not in self.formats or not storage.isidentifier():
+            raise ValueError("expected a declared format, storage and conversion policy")
+        if finite_only and fmt != self.direct.format:
+            raise ValueError("finite-only output requires the direct format")
+        codec = fmt.operand.layout.lower()
+        if fmt.tile:
+            codec += "_index"
+        elif fmt.elements_per_byte > 1 and self.intermediate is not None:
+            e, m = _precision(self.intermediate)
+            codec += f"_via_e{e}m{m}"
+        elif finite_only:
+            codec += "fn"
+
+        def convert(source: Tile, *, table: tuple[Value, Value, Value, Value] | None = None) -> tuple[Codes, Scales]:
+            if (table is None) != (fmt.tile is None):
+                raise ValueError("codebook port and encoding disagree")
+            if table is not None and (len(table) != 4 or not all(isinstance(v, Value) for v in table)):
+                raise ValueError("expected a table base, count, width and row exponent")
+            scales = Scales(source, self.scale)
+            return Codes(scales, fmt, storage, codec, table), scales
+
+        return convert
+
     def reductions(self) -> dict[str, Record]:
         return {op.name: op.reduction(self.accumulator, self.scale.exponent_codec) for op in self.products}
 
@@ -283,7 +309,6 @@ class ScaledDot:
         if zero_seed:
             policy["initial_accumulator"] = {op.name: "zero" for op in zero_seed}
         storage = unsigned(lane_bits)
-        # LaneSchedule guarantees that the final lane is also the widest.
         if lane_bits < self.accumulator.bits:
             raise ValueError("lane storage is narrower than a declared arithmetic lane")
         ports: dict[str, BinaryFloat | Record] = {op.operand_name: op.format.operand for op in self.products}
@@ -301,11 +326,7 @@ class ScaledDot:
     def policy(self, mesh: int, projection: PackedFormat, *, vector: BinaryFloat) -> Record:
         if type(mesh) is not int or projection not in self.formats or mesh not in projection.decoder_meshes:
             raise ValueError("decoder projection format and mesh have no upstream workload profile")
-        lanes = {
-            str(width): [list(pair) for pair in row.expand(width, self.accumulator)]
-            for row in self.lanes
-            for width in row.meshes
-        }
+        lanes = {str(len(row)): [list(_precision(fmt)) for fmt in row] for row in self._lanes}
         output = _dtype(self.accumulator).upper()
         policy: Record = {
             "selected_projection": projection.name,

@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from ..formulas import Formula
-from ..hardware.configuration import BankedMemory
 from ..views import Record
 from .access import WindowCopies
 from .effects import _record
-from .rocc import Command, InstructionCatalog, InstructionForm, SourceRegisters
-from .traversal import Launches, ProductLoop, ProductStages
+from .rocc import Command, InstructionForm, SourceRegisters
+from .traversal import Launch, Launches, ProductStages
 
 
 class Fields:
@@ -21,40 +21,30 @@ class Fields:
             if registers.registers is None:
                 raise ValueError(f"{registers.name}: choose one register layout")
             registers = registers.registers
-        self._aliases = dict(registers.aliases)
-        self._words = registers.rs1 or (), registers.rs2 or ()
-        self._fields = {item.name for item in registers.fields}
-        self._prefix = (scope + "." if scope else "") + (operand + "_" if operand else "")
-        self._operand = operand
-
-    @classmethod
-    def bank(cls, registers: SourceRegisters) -> Fields:
-        """Each load context gets its own value when the binding is resolved."""
-        return cls(registers, scope="{bank}")
+        self._layout = registers
+        self._scope = scope + "." if scope else ""
+        self._operand = operand + "_" if operand else ""
 
     def __getattr__(self, field: str) -> Formula:
         return self[field]
 
     def __getitem__(self, field: str) -> Formula:
-        field = self._aliases.get(field, field)
-        name = f"{self._operand}_{field}" if self._operand else field
-        if name not in self._fields:
-            raise ValueError(f"{name}: no such field in the bound layout")
-        return Formula.symbol(self._prefix + field)
+        origin = self._layout.locate(self._operand + field)
+        return Formula.symbol(self._scope + origin.encoding.name, origin=origin)
 
 
 def register_words(group: Fields) -> tuple[tuple[Formula, ...], tuple[Formula, ...]]:
     """Read a pair of source words in the order of the declared fields."""
-    first, second = group._words
-    if not first or not second or len(group._fields) != len(first) + len(second):
+    first, second = group._layout.rs1, group._layout.rs2
+    if not first or not second:
         raise ValueError("expected two nonempty words with distinct fields")
     return tuple(group[f.name] for f in first), tuple(group[f.name] for f in second)
 
 
 def register_pair(group: Fields) -> tuple[Formula, Formula]:
     """Two scalar ports carried in source register order, independent of their field names."""
-    left, right = group._words
-    if len(left) != 1 or len(right) != 1 or left[0].name == right[0].name:
+    left, right = group._layout.rs1, group._layout.rs2
+    if not left or not right or len(left) != 1 or len(right) != 1 or left[0].name == right[0].name:
         raise ValueError("expected distinct single-field source registers")
     return group[left[0].name], group[right[0].name]
 
@@ -66,25 +56,6 @@ def axis_fields(group: Fields, *names: str) -> dict[str, Formula]:
     return {name: group[name] for name in names}
 
 
-def settings(isa: InstructionCatalog, launch: str, *commands: str) -> tuple[Fields, ...]:
-    """The checked register groups sampled by a launch, in the declaration's order by default."""
-    rule = isa.controllers.get(launch)
-    if not rule or rule["kind"] != "launch":
-        raise ValueError(f"{launch} is not a sequencer launch")
-    members = rule["configured_by"]
-    selected = commands or tuple(members)
-    if len(set(selected)) != len(selected) or set(selected) - set(members):
-        raise ValueError(f"expected distinct setup commands of {launch}")
-    groups = []
-    physical = {name: rtl for rtl, name in isa.aliases.items()}
-    for name in selected:
-        forms = isa[name].payloads
-        if len(forms) != 1:
-            raise ValueError(f"{name} requires an explicit payload selection")
-        groups.append(Fields(forms[0].registers, scope=physical.get(name, name)))
-    return tuple(groups)
-
-
 @dataclass
 class RoCCBinding:
     word: InstructionForm
@@ -93,20 +64,12 @@ class RoCCBinding:
     object_base: int
     skip_calls: tuple[str, ...]
     stop_calls: tuple[str, ...]
-    _addresses: Record = field(init=False, default_factory=dict)
+    memories: Mapping[str, str] | None = None
     _roles: Record = field(init=False, default_factory=dict)
     _commands: Record = field(init=False, default_factory=dict)
     _operations: Record = field(init=False, default_factory=dict)
     _limits: Record = field(init=False, default_factory=dict)
     _writes: Record = field(init=False, default_factory=dict)
-
-    def local_addresses(self, memories: dict[str, BankedMemory], *, row: str, select: str, garbage: str | dict[str, int]) -> None:
-        self._addresses = dict(
-            row=row,
-            select=select,
-            garbage=garbage,
-            memories=[[name, memory.rtl] for name, memory in memories.items()],
-        )
 
     def roles(self, **groups: tuple[str, ...]) -> None:
         for role, names in groups.items():
@@ -175,7 +138,7 @@ class RoCCBinding:
             schema="merlin.isa_effects.v1",
             spec=dict(path=".", host_registers="host_gpr"),
             **self.interface(),
-            local_addresses=self._addresses,
+            local_addresses={} if self.memories is None else self.word.local.bind(self.memories),
             roles=self._roles,
             command_effects=self._commands,
             operation_effects=self._operations,
@@ -183,29 +146,20 @@ class RoCCBinding:
             memory_writes=self._writes,
         )
 
-    def products(self, controllers: dict[str, Record], stages: ProductStages, **loops: ProductLoop) -> Record:
+    def products(self, controllers: dict[str, Record], stages: ProductStages, **loops: Launch) -> Record:
         """The same loop owns its issue counts, loads and stores."""
-        launches = {key: rule for key, rule in controllers.items() if rule["kind"] == "launch"}
-        counts = Launches.bind(controllers, stages, **loops).expansions
-        transfers = {key: (loop.reads, loop.writes) for key, loop in loops.items()}
-        result: Record = self.with_loops(controllers=launches, counts=counts, transfers=transfers)
-        return result
-
-    def with_loops(self, *, controllers: Record, counts: Record, transfers: dict[str, tuple[Record, Record]]) -> Record:
-        """Bind each sequencer to its expansion and both directions of memory traffic."""
-        if controllers.keys() != counts.keys() or controllers.keys() != transfers.keys():
-            raise ValueError("loop controllers, issue counts and transfer declarations must agree")
-        doc = self.record()
+        models = Launches.bind(controllers, stages, **loops)
         commands = dict(self._commands)
-        writes = dict(self._writes)
-        reads = {}
         for name, rule in controllers.items():
-            for setting in rule["configured_by"]:
-                commands.setdefault(setting, {})
-            if name in writes:
-                raise ValueError(f"duplicate memory write for {name}")
-            reads[name], writes[name] = transfers[name]
-        result = _record(dict(doc, hardware_loops=counts, command_effects=commands,
-                              memory_reads=reads, memory_writes=writes))
+            if name in models.loops:
+                for setting in rule["configured_by"]:
+                    commands.setdefault(setting, {})
+        result = _record({
+            **self.record(),
+            "hardware_loops": models.expansions,
+            "command_effects": commands,
+            "memory_reads": models.reads(),
+            "memory_writes": models.writes(**self._writes),
+        })
         assert isinstance(result, dict)
         return result

@@ -49,12 +49,13 @@ def test_example_application_scope(root):
 
 
 def test_fresh_catalog_includes_cross_family_rules():
-    from examples.designs.gemmini.spec.isa import CATALOG, ISA, GemminiISA
+    from examples.designs.gemmini.spec.isa import GemminiISA
 
     fresh = GemminiISA()
-    assert fresh.build() == ISA
-    assert fresh.controllers == CATALOG.controllers
-    assert any(form.get("issue_effect") for entry in ISA for form in entry["payloads"])
+    exported = load_design(Path("examples/designs/gemmini/spec")).isa
+    assert fresh.build() == exported["instructions"]
+    assert fresh.controllers == exported["controllers"]
+    assert any(form.get("issue_effect") for entry in fresh.build() for form in entry["payloads"])
 
 
 @pytest.mark.parametrize(("file", "before", "after", "reason"), [
@@ -62,9 +63,10 @@ def test_fresh_catalog_includes_cross_family_rules():
     ("config", "CONFIG = RvvConfig()", "CONFIG = object()", "select CONFIG"),
     ("isa_encoding", "class RvvEncoding:", "class Other:", "RvvEncoding"),
     ("isa_encoding", "class RvvEncoding:", "class ExtraEncoding: pass\nclass RvvEncoding:", "RvvEncoding"),
-    ("isa", "ISA = CATALOG.build()", "CATALOG.issue.reset()\nISA = CATALOG.build()", "inside RvvISA"),
-    ("isa", "encoding = RvvEncoding", "encoding = object", "bind encoding"),
-    ("isa", "CATALOG = RvvISA()", "local = RvvISA()\nCATALOG = local", "construct CATALOG"),
+    ("isa", "UNRESOLVED = (", "CATALOG.issue.reset()\nUNRESOLVED = (", "derives CATALOG"),
+    ("isa", "VSUB_VV   =", "VADD_VV = vd.write(vs2 - vs1)\n        VSUB_VV   =", "duplicate equation for VADD_VV"),
+    ("isa", "encoding=RvvEncoding", "encoding=object", "bind encoding"),
+    ("isa", "UNRESOLVED = (", "local = RvvISA()\nCATALOG = local\nUNRESOLVED = (", "derives CATALOG"),
     ("nums", "def numerics()", "def numerics(width: int)", "callable numerics"),
     ("sw", "def lanes(", "async def helper(self) -> None: pass\n\n    def lanes(", "asynchronous"),
     ("sw", "port = DirectPort(", "port = object(", "expected port = DirectPort"),

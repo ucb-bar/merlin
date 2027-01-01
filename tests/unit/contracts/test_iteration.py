@@ -131,7 +131,7 @@ def test_real_units_and_timing_boundaries(name):
         target.place((first, unit.product_issue("next", timing.last_row_launch + 1)), ())
         # A one-entry variant stalls even when the row port is available.
         limited = replace(unit, tracker=replace(timing, tracker_depth=1))
-        variant = replace(target, dot=(limited,))
+        variant = replace(target, compute=replace(target.compute, matrix=(limited,)))
         with pytest.raises(ValueError, match="tracker is busy"):
             variant.place((first, limited.product_issue("blocked", timing.last_result_cycles - 1)), ())
         variant.place((first, limited.product_issue("free", timing.last_result_cycles)), ())

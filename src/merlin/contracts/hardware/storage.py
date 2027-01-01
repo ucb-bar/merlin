@@ -3,8 +3,34 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ..programming import ElementFormat
 
 KiB = 1024
+
+
+@dataclass(frozen=True)
+class TileEntry:
+    """A rectangular block of elements held in one addressable entry."""
+
+    rows: int
+    columns: int
+    element: ElementFormat
+
+    def __post_init__(self) -> None:
+        extents = self.rows, self.columns, self.element.bits
+        if not all(type(n) is int and n > 0 for n in extents) or self.elements * self.element.bits % 8:
+            raise ValueError("a storage entry must contain whole elements and bytes")
+
+    @property
+    def elements(self) -> int:
+        return self.rows * self.columns
+
+    @property
+    def bytes(self) -> int:
+        return self.elements * self.element.bits // 8
 
 
 @dataclass(frozen=True)

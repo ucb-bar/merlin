@@ -7,7 +7,7 @@ from typing import Literal
 
 from ..views import Record
 from .fields import OperandField
-from .lane_ops import register_layout
+from .lane_ops import register_fields, register_layout
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ class TransferBinding:
     def read(cls, mode: Record) -> TransferBinding:
         try:
             rule = StripTransfer(**mode["vector_transfer"])
-            fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
+            fields = register_fields(mode)
             ports = mode["register_operands"]
             scalars = [p for p in ports if p["hardwired_zero"]]
             scalar, = (p for p in scalars if p["field"] != rule.byte_stride)
@@ -88,8 +88,7 @@ class TransferBinding:
             if (len(fields) != len(keys) or set(keys) != fields.keys() or scalar_file == vector_file
                     or len(scalars) != 1 + int(rule.byte_stride is not None)
                     or any(p["access"] != "read" for p in scalars) or vector["access"] not in ("read", "write")
-                    or fields[rule.bypass].bit_width != 1 or mode.get("payloads") or mode.get("operand_domains")
-                    or any(k in mode for k in ("mask_control", "lane_operation", "scalar", "vector_operation"))):
+                    or fields[rule.bypass].bit_width != 1 or mode.get("operand_domains")):
                 raise ValueError("expected one address, vector, count and mask field")
             return cls(rule, scalar["field"], vector["field"], vector["access"] == "read",
                        scalar_file, vector_file, fields)

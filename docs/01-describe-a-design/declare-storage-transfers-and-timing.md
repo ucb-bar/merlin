@@ -30,7 +30,7 @@ keeps the DMA limit at the bus width.
 ```python
 scratchpad_format = "packed_byte", 8
 scratchpad_mapping = "contiguous_rows"
-accumulator_format = "bf16", BF16
+accumulator_format = "bf16", DMA.accumulator.element
 auxiliary = ("scale_memory",)
 dma_unordered = ("load", "store")
 ```
@@ -57,7 +57,7 @@ When an instruction itself touches host memory, describe the bytes with a typed 
 ```python
 def execution(self) -> hw.Execution:
     return hw.Execution.reserved(
-        rows=self.rows.transfer(flush="FLUSH", repeat="pixel_repeats"), ingress="rocc_ready_valid",
+        rows=self.rows, ingress="rocc_ready_valid",
         load=hw.RowEvent.WRITTEN, store=hw.RowEvent.DISPATCHED, extensions=("zba", "zbb", "zbs"),
         visibility="Bind the final host memory write and its visibility to the software completion event.",
     )

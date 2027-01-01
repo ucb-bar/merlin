@@ -6,6 +6,7 @@ from typing import Literal
 
 from ..views import Record
 from .effects import action, bind_controls
+from .rocc import Instruction
 from .traversal import Launches
 
 Role = Literal["load", "store", "move", "compute", "config", "sync", "control"]
@@ -14,9 +15,9 @@ Role = Literal["load", "store", "move", "compute", "config", "sync", "control"]
 class Traffic:
     """Declare each command once. A missing effect remains unknown, an empty effect is explicit."""
 
-    def __init__(self, instructions: list[Record], aliases: dict[str, str]) -> None:
+    def __init__(self, instructions: list[Instruction], aliases: dict[str, str]) -> None:
         self._instructions = instructions
-        self._catalog = {row["id"]: row for row in instructions}
+        self._catalog = {op.name: op for op in instructions}
         if len(self._catalog) != len(instructions):
             raise ValueError("duplicate instruction")
         self._aliases = aliases
@@ -83,9 +84,7 @@ class Traffic:
     def check_operations(self) -> None:
         """Every protocol field must be present on the selected, available payload."""
         for name, operation in self._actions.items():
-            row = self._catalog[self._aliases.get(name, name)]
-            forms = {form["name"]: form for form in row["payloads"]
-                     if form.get("availability") not in ("disabled", "reserved")}
+            forms = self._catalog[self._aliases.get(name, name)].available
             if "forms" in operation:
                 selected = operation["forms"]
             else:
@@ -94,7 +93,7 @@ class Traffic:
             for key, step in selected.items():
                 if key not in forms:
                     raise ValueError(f"{name}: unavailable form {key}")
-                declared = {f["name"] for reg in forms[key]["registers"] for f in reg["fields"]}
+                declared = {field.name for field in forms[key].registers.fields}
                 for field in (*step["fields"].values(), *step["requires"]):
                     if field.removeprefix(key + ".") not in declared:
                         raise ValueError(f"{name}.{key}: unknown protocol field {field}")

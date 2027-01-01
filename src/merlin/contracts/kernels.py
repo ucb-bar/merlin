@@ -12,7 +12,7 @@ from merlin.common.digest import canonical_sha256
 from .dataflow import Engine
 from .indexed import Equation
 from .isa.fields import OperandField
-from .isa.lane_ops import LaneBinding, RegisterPorts
+from .isa.lane_ops import LaneBinding, LaneEquation, RegisterPorts
 from .isa.microcode import AddressProgram
 from .isa.vector_ops import MapLanes, VectorBinding, vector_engine
 from .numerics.words import WordOp
@@ -68,8 +68,7 @@ class Kernel:
     @classmethod
     def lanes(cls, name: str, equation: Equation, instruction: Instruction) -> Kernel:
         """Bind a pointwise equation to the read ports followed by the destination."""
-        row = instruction.record(0)
-        ports = VectorBinding.read(row).ports if "vector_operation" in row else RegisterPorts.read(row)
+        ports = instruction.lane_ports
         fields = (*ports.sources, ports.destination)
         tensors = (*equation.inputs, equation.output.tensor)
         views = tuple(f"{t.dtype}_{key}" for t, key in zip(tensors, fields, strict=True))
@@ -90,30 +89,29 @@ class Kernel:
     def words(cls, catalog: InstructionCatalog, equations: tuple[Equation, ...], *,
               prefix: str = "", suffix: str = "") -> tuple[Kernel, ...]:
         """Bind active integer lanes by their operation, never by mnemonic spelling."""
-        matches: dict[tuple[str, str | None], list[str]] = {}
-        for mode in catalog.build():
-            if mode.get("availability", "available") != "available":
+        matches: dict[tuple[str, str | None], list[Instruction]] = {}
+        for op in catalog.instructions:
+            rule = op.parallel
+            if not isinstance(rule, LaneEquation | MapLanes) or not isinstance(rule.operation, WordOp):
                 continue
-            if "lane_operation" in mode:
-                binding = LaneBinding.read(mode)
-                if not binding.immediate and (kind := binding.rule.operation.indexed):
-                    key = kind, f"int{binding.rule.bits}"
-                    matches.setdefault(key, []).append(mode["id"])
-            elif "vector_operation" in mode:
-                rule = VectorBinding.read(mode).rule
-                if (isinstance(rule, MapLanes) and isinstance(rule.operation, WordOp)
-                        and (kind := rule.operation.indexed)):
-                    matches.setdefault((kind, None), []).append(mode["id"])
+            dtype = None
+            if isinstance(rule, LaneEquation):
+                if rule.right not in {p.name for p in op.registers}:
+                    continue
+                dtype = f"int{rule.bits}"
+            if kind := rule.operation.indexed:
+                matches.setdefault((kind, dtype), []).append(op)
         result = []
         for eq in equations:
             if (eq.output.tensor.dtype not in ("int8", "int16", "int32", "int64")
                     or any(t.dtype != eq.output.tensor.dtype for t in eq.inputs)
                     or {eq.numerical_policy, *eq.input_policies} != {"wrap"}):
                 raise ValueError("expected a same-width wrapping signed word equation")
-            names = matches.get((eq.op, eq.output.tensor.dtype), []) + matches.get((eq.op, None), [])
-            if len(names) != 1:
+            choices = matches.get((eq.op, eq.output.tensor.dtype), []) + matches.get((eq.op, None), [])
+            if len(choices) != 1:
+                names = [op.name for op in choices]
                 raise ValueError(f"{eq.op}: expected one register equation, found {names}. Select with Kernel.lanes")
-            result.append(cls.lanes(f"{prefix}{eq.op}{suffix}", eq, catalog[names[0]]))
+            result.append(cls.lanes(f"{prefix}{eq.op}{suffix}", eq, choices[0]))
         return tuple(result)
 
     def __post_init__(self) -> None:

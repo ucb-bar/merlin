@@ -44,21 +44,18 @@ class SpanEncoding:
 ### isa.py
 
 ```python
+from merlin.contracts.isa.operands import family
 from merlin.contracts.isa.rv32 import InstructionCatalog
 from .isa_encoding import SpanEncoding
 
 
-class SpanISA(InstructionCatalog):
-    encoding = SpanEncoding
-
-    def __init__(self) -> None:
-        super().__init__()
-        transfer = self.family(self.encoding.transfers)
+class SpanISA(InstructionCatalog, encoding=SpanEncoding):
+    @family
+    def transfers(self, op: type[SpanEncoding]) -> None:
+        transfer = self.family(op.transfers)
         transfer("PUBLISH", "Write size + 1 bytes starting at base.")
 
 
-CATALOG = SpanISA()
-ISA = CATALOG.build()
 UNRESOLVED = ("Data source and physical completion require separate qualification.",)
 ```
 

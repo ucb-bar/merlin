@@ -10,7 +10,7 @@ from ..views import Record
 if TYPE_CHECKING:
     from ..isa.dma_effects import Channel
     from ..isa.projections import BlockOutputs
-    from ..isa.registers import ProductCommands
+    from ..isa.registers import RegisterProducts
 
 
 @dataclass(frozen=True)
@@ -34,7 +34,7 @@ class WordImage:
     product_policy: str
     pack_policy: str
 
-    def bind(self, dma: Channel, matrix: ProductCommands, *, delay: str, capacity: int, tile: int) -> Record:
+    def bind(self, dma: Channel, matrix: RegisterProducts, *, delay: str, capacity: int, tile: int) -> Record:
         if not self.layouts or min(capacity, tile) <= 0 or capacity % 4:
             raise ValueError("expected layouts, a tile size and a whole number of instruction words")
         return {

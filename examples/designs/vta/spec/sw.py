@@ -1,60 +1,45 @@
 """Tile storage and ordered micro-op addressing from hardware/xilinx/src/vta.cc."""
 
+from dataclasses import replace
+
 from merlin.contracts.architecture import Compute, PacketArchitecture, Storage
-from merlin.contracts.isa.microcode import AddressProgram, Broadcast
+from merlin.contracts.isa.microcode import AddressProgram, AddressTable, Broadcast
 from merlin.contracts.kernels import Kernel
 from merlin.contracts.programming import Memory
 
 from .config import VtaConfig
 from .isa import VtaISA
-from .isa_encoding import VtaEncoding
+from .isa_encoding import IMMEDIATE_BITS, VtaEncoding
 from .nums import ARITHMETIC, WRITEBACK, arithmetic, product
+
+
+def microcode(table: AddressTable, *operands: str) -> AddressProgram:
+    """For each outer and inner iteration, visit [begin, end) in ascending order."""
+    return AddressProgram("microcode", table, "begin", "end", table.strides("outer", "inner"), operands)
 
 
 class VtaSoftware(PacketArchitecture[VtaConfig, VtaISA]):
     name = "vta"
     unresolved = ("Global DMA visibility, pipeline overlap and completion timing require execution evidence.",)
-    engine = "compute"
 
     def storage(self) -> Storage:
         cfg = self.cfg
-        elements = cfg.batch * cfg.block
-
-        def byte_tiles(name: str, capacity: int, lanes: int) -> Memory:
-            # HLS splits byte tiles across the row. All slices share one address.
-            return Memory(name, capacity, lanes, lanes, "byte", banks=1)
-
+        tile, weights = cfg.batch * cfg.block, cfg.block ** 2
         return Storage((
-            byte_tiles("input", cfg.input_bytes, elements),
-            byte_tiles("weight", cfg.weight_bytes, cfg.block ** 2),
-            Memory("acc", cfg.acc_bytes, 4 * elements, elements, "word"),
-            byte_tiles("output", cfg.acc_bytes // 4, elements),
+            Memory("input", cfg.input_bytes, tile, tile, "byte", banks=1),
+            Memory("weight", cfg.weight_bytes, weights, weights, "byte", banks=1),
+            Memory("acc", cfg.acc_bytes, 4 * tile, tile, "word"),
+            Memory("output", cfg.acc_bytes // 4, tile, tile, "byte", banks=1),
             Memory("microcode", cfg.uop_bytes, 4, 1, "word"),
         ))
 
     def compute(self) -> Compute:
-        update = Kernel(
-            "tile_update", product(self.cfg), "GEMM", inputs=("input", "weight", "acc"), output="acc",
-            writeback=WRITEBACK, program=PRODUCT,
-        )
-        lanes = (
-            Kernel(eq.op, eq, "ALU", inputs=("acc", "acc"), output="acc",
-                   writeback=ARITHMETIC, program=lane_update(function))
-            for function, eq in arithmetic(self.cfg).items()
-        )
+        gemm = microcode(VtaEncoding.addresses, "src", "weight", "dst")
+        alu = microcode(VtaEncoding.pair, "dst", "src")
+        immediate = Broadcast("src", "use_immediate", "immediate_bits", IMMEDIATE_BITS, signed=True, reads_row=True)
+        update = Kernel("tile_update", product(self.cfg), "GEMM", ("input", "weight", "acc"), "acc", WRITEBACK, gemm)
+        lanes = []
+        for code, equation in arithmetic(self.cfg).items():
+            program = replace(alu, select=("function", code), broadcast=immediate)
+            lanes.append(Kernel(equation.op, equation, "ALU", ("acc", "acc"), "acc", ARITHMETIC, program))
         return Compute(indexed=(update, *lanes))
-
-
-# A micro-op stores the destination first. GEMM consumes it last as the running sum.
-PRODUCT = AddressProgram(
-    "microcode", VtaEncoding.addresses, "begin", "end",
-    loops=VtaEncoding.addresses.strides("outer", "inner"), operands=("src", "weight", "dst"),
-)
-
-
-def lane_update(function: int) -> AddressProgram:
-    return AddressProgram(
-        "microcode", VtaEncoding.pair, "begin", "end",
-        loops=VtaEncoding.pair.strides("outer", "inner"), operands=("dst", "src"), select=("function", function),
-        broadcast=Broadcast("src", "use_immediate", "immediate_bits", bits=VtaEncoding.immediate_bits, signed=True, reads_row=True),
-    )

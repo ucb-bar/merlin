@@ -30,8 +30,13 @@ def test_word_packing_moves_only_fields_that_cross_the_boundary() -> None:
     values = {"source": 3, "length": 9, "count": 8}
     assert port.pack("fill", values) == b"\x89\x0e"
     assert port.unpack(b"\x89\xee") == ("fill", values)
+    even = bits(width=4, step=2, maximum=10)
+    sizes = packed(offset=2, word_bits=8, source=3, length=even, count=even)
+    assert sizes[1:] == (bits("length", 11, 8, step=2, maximum=10), bits("count", 15, 12, step=2, maximum=10))
     with pytest.raises(ValueError, match="word size"):
         packed(word_bits=8, length=9)
+    with pytest.raises(ValueError, match="packed field"):
+        packed(length=bits(11, 8))
 
 
 def test_vta_memory_packet_and_dependencies() -> None:

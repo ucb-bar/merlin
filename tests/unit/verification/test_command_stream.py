@@ -130,7 +130,8 @@ def described(body):
     """The cases of a command with these lines. They are text because pytest gives every `assert` in this file a reason."""
     space = {"assume": operands_module.assume}
     exec("def command(rows, columns):\n    " + "\n    ".join(body), space)
-    return operands_module.describe(space["command"])
+    cases, forbidden = operands_module.trace(space["command"])
+    return [case.record() for case in cases], forbidden
 
 
 def test_a_rule_needs_a_reason_and_a_limit_of_the_spec_does_not():

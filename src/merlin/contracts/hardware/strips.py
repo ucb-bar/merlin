@@ -5,8 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 
-from ..isa.encoding import validate_fields
-from ..isa.fields import OperandField
+from ..isa.fields import OperandField, validate_fields
 from ..views import Record
 
 

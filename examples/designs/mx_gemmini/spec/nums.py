@@ -1,18 +1,19 @@
 """MX products, lane precision and the layout of packed operands and results."""
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from types import MappingProxyType
+from typing import ClassVar
 
 from merlin.contracts import formulas, unsigned
-from merlin.contracts.formulas import Formula, all_of, any_of, implies, negate, select
+from merlin.contracts.formulas import Formula, all_of, implies, select
 from merlin.contracts.isa.equations import Equations
 from merlin.contracts.isa.rocc_binding import Fields
 from merlin.contracts.numerics import declarations as fmt
 from merlin.contracts.numerics import scaled
 from merlin.contracts.numerics.blocks import E8M0, PackedFormat, PackedLayout
-from merlin.contracts.numerics.declarations import LUT, Float, ScalarArithmetic
+from merlin.contracts.numerics.declarations import LUT, Float, ScalarArithmetic, Term
 from merlin.contracts.numerics.dot import LaneSequence, direct_lanes
-from merlin.contracts.numerics.scaled import BlockProduct, first, next_, remaining
+from merlin.contracts.numerics.scaled import BlockProduct
 from merlin.contracts.views import Numerics, Record
 
 from . import config
@@ -44,128 +45,106 @@ FP4_QUAD = PackedFormat(
 )
 
 RAW = "raw"
-PACKED = "mx_packed_block_reference"
-TILE_REFERENCE = "The block-scaled recurrence is evaluated by the typed tile reference."
+
+E4M4 = Float(e=4, m=4)
+E4M5 = Float(e=4, m=5)
+E4M6 = Float(e=4, m=6)
+prefix = (E4M4,) * 8 + (E4M5,) * 2 + (E4M6,) * 5
 
 
-class MxGemminiMath:
-    """Truncate a * b before adding it to the sum.
-
-    In each lane, R rounds to that lane's format, ties to even.
-    The update is R(R(previous) + R(product)). Restore the block
-    scale before accumulating tiles in BF16.
-    """
-
-    fp8 = scaled.Truncate(fraction_bits=3, flush_below_exp=-16, saturate=448)
-    fp6 = scaled.Truncate(fraction_bits=3, saturate=448)
-    fp4 = scaled.Truncate(fraction_bits=3)
-
-    # Only the 16- and 32-lane meshes use a reduced-precision prefix.
-    precision = scaled.LanePrecision(
-        first(8, Float(e=4, m=4)),
-        next_(2, Float(e=4, m=5)),
-        next_(5, Float(e=4, m=6)),
-        remaining(BF16),
-    )
-    lanes = (
-        scaled.LaneSchedule((4, 8)),
-        precision.schedule(16, 32, accumulator=BF16),
-    )
-
-    # mx_fp_math.h truncates bit 8. NearestFinder keeps it. The hardware
-    # converter emits 0x7f before slicing a poisoned lane to its width.
-    conversion = MappingProxyType({
-        "spike": scaled.BlockRounding(magnitude_bits=8),
-        "verilator": scaled.BlockRounding(magnitude_bits=9, poison=0x7F),
-    })
-
-    single = BlockProduct(
-        "mx_fp8", FP8_SINGLE, fp8, engine="mx_fp8_block_reference",
-        unsupported="MX block-scaled arithmetic uses the selected packed block contract. "
-                    "The scalar integer reference does not evaluate it.",
-    )
-    quad = BlockProduct("mx_fp4", FP4_QUAD, fp4, PACKED, TILE_REFERENCE)
-    indexed = BlockProduct("mx_fp6_lut", FP6_LUT, fp6, PACKED, TILE_REFERENCE)
-
-    # FP4 packing rounds to E3M1 first. The multiplier still receives E2M1.
-    dot = scaled.ScaledDot(
-        accumulator=BF16, scale=E8M0_SCALE, intermediate=Float(e=3, m=1),
-        lanes=lanes, conversion=conversion,
-        direct=single, pairs=(indexed, quad),
-        mixed_with=FP6_LUT, alternate_codecs_require="mx_flex_scales",
-    )
+def lane_precision(dim: int) -> tuple[fmt.BinaryFloat, ...]:
+    if dim <= 8:
+        return (BF16,) * dim
+    return prefix + (BF16,) * (dim - len(prefix))
 
 
-DOT = MxGemminiMath.dot
-SELECTED = DOT.select(PROJECTION)
+def accumulate(
+    a: tuple[Term, ...], b: tuple[Term, ...], scale_a: Term, scale_b: Term,
+    previous: Term, truncate: scaled.Truncate,
+) -> Term:
+    """One ordered dot on decoded operands. The two scales are shared across a block."""
+    partial = Term(0)
+    for k, precision in enumerate(lane_precision(len(a))):
+        product = truncate(a[k] * b[k])
+        x = precision.round(partial)
+        y = precision.round(product)
+        partial = precision.round(x + y)
+
+    scaled_sum = BF16.round(partial * scale_a * scale_b)
+    return BF16.round(previous + scaled_sum)
 
 
-# VpuMath.scala rounds a * 1 ± b and a * b once to BF16, preserving subnormals.
-VPU = ScalarArithmetic(format=BF16, rounding="nearest_even", operations=("add", "multiply"))
+# mx_fp_math.h truncates bit 8. NearestFinder keeps it. The hardware
+# converter emits 0x7f before slicing a poisoned lane to its width.
+conversion = MappingProxyType({
+    "spike": scaled.BlockRounding(magnitude_bits=8),
+    "verilator": scaled.BlockRounding(magnitude_bits=9, poison=0x7F),
+})
 
+fp8_dot = BlockProduct("mx_fp8", FP8_SINGLE, scaled.Truncate(fraction_bits=3, flush_below_exp=-16, saturate=448))
+fp4_dot = BlockProduct("mx_fp4", FP4_QUAD, scaled.Truncate(fraction_bits=3))
+fp6_lut_dot = BlockProduct("mx_fp6_lut", FP6_LUT, scaled.Truncate(fraction_bits=3, saturate=448))
 
-def rounded(operation: str) -> Record:
-    return fmt.lane(operation, format="bf16", rounding=VPU.rounding, nan=0x7FC0)
-
-
-# One result per BF16 input. MX zeros exp(x ≤ −128) and flushes reciprocal underflow.
-TABLES = fmt.BF16_LUT.references(
-    format="bf16", sign_insensitive=("rsqrt",),
-    exp="bef18c66d85d243adcc00e195886204f658a09641e9ead73bfa1bf87eea2caa8",
-    reciprocal="3afcfb6444f4cfb1294539129d5e7f33028e83d74b41e39be2daff552ddd3bb3",
-    rsqrt="7badbc5277c26e3ef3329c52dbfcfd35000ef98bdeb69ceba98a3da7b3873db4",
+# FP4 packing rounds to E3M1 first. The multiplier still receives E2M1.
+dot = scaled.ScaledDot(
+    operation="block_scaled_product", accumulator=BF16, scale=E8M0_SCALE, intermediate=Float(e=3, m=1),
+    accumulate=accumulate, conversion=conversion, direct=fp8_dot, pairs=(fp6_lut_dot, fp4_dot),
+    mixed_with=FP6_LUT, alternate_codecs_require="mx_flex_scales",
 )
-ELEMENTWISE = dict(
-    add=rounded("add"),
-    subtract=rounded("subtract"),
-    multiply=rounded("multiply"),
-    maximum=fmt.lane("maximum", format="bf16"),
-    row_max=fmt.lane("row_max_total_broadcast", format="bf16"),
-    row_sum=rounded("row_sum_f32_tree_broadcast"),
-    **TABLES,
-)
-
-# Pair adjacent lanes in FP32. Fold physical rows in order and round only at the end of a group.
-EXP_SUB = LaneSequence("subtract", then="exp")
-DIRECT = direct_lanes(
-    ELEMENTWISE, "add", *TABLES, "row_max", "row_sum", "maximum",
-    sub="subtract", mul="multiply", **VPU.lanes(adds="add", muls="multiply"),
-    row_abs_max=LaneSequence("row_max", magnitude=True),
-    exp_sub=EXP_SUB, exp_sum=replace(EXP_SUB, secondary="row_sum"),
-)
+SELECTED = dot.select(PROJECTION)
+quantize_fp8 = dot.quantizer(FP8_SINGLE, "operand", finite_only=True)
+quantize_fp4 = dot.quantizer(FP4_QUAD, "packed_byte")
+fp6_indices = dot.quantizer(FP6_LUT, "packed_byte")
 
 
-v = formulas.Symbols()
+class VPU:
+    """VpuMath.scala rounds a * 1 ± b and a * b once, preserving subnormals."""
+
+    format = BF16
+    bf16 = fmt.BF16Lanes(format="bf16", rounding="nearest_even", nan=0x7FC0)
+    scalar = ScalarArithmetic(format, bf16.rounding, ("add", "multiply"))
+
+    # One result per BF16 input. MX zeros exp(x ≤ −128) and flushes reciprocal underflow.
+    tables = fmt.BF16_LUT.references(
+        format="bf16", sign_insensitive=("rsqrt",),
+        exp="bef18c66d85d243adcc00e195886204f658a09641e9ead73bfa1bf87eea2caa8",
+        reciprocal="3afcfb6444f4cfb1294539129d5e7f33028e83d74b41e39be2daff552ddd3bb3",
+        rsqrt="7badbc5277c26e3ef3329c52dbfcfd35000ef98bdeb69ceba98a3da7b3873db4",
+    )
+
+    elementwise: ClassVar[dict[str, Record]] = dict(
+        add=bf16.add(),
+        subtract=bf16.subtract(),
+        multiply=bf16.multiply(),
+        maximum=bf16.maximum,
+        row_max=bf16.row_max,
+        row_sum=bf16.tree_sum(FP32),
+        **tables,
+    )
+
+    # Pair adjacent lanes in FP32. Fold physical rows in order and round at group end.
+    exp_sub = LaneSequence("subtract", then="exp")
+    ops = direct_lanes(
+        elementwise, **scalar.lanes,
+        row_abs_max=LaneSequence("row_max", magnitude=True),
+        exp_sub=exp_sub, exp_sum=replace(exp_sub, secondary="row_sum"),
+    )
 
 
-@dataclass(frozen=True)
-class Code:
+v, flag = formulas.Symbols(), formulas.Symbols(flags=True)
+
+
+def direct_fp6(fmt: Formula, lut: Formula) -> Formula:
+    return (fmt == MX_FP6) & ~lut
+
+
+def packed(fmt: Formula, alternate: Formula, lut: Formula) -> Formula:
     """Direct FP6 occupies a byte. An FP6 table index occupies a nibble."""
+    return ((fmt != MX_FP8) | alternate) & ~direct_fp6(fmt, lut)
 
-    format: Formula
-    alternate: Formula
-    lookup: Formula
 
-    @property
-    def direct(self) -> Formula:
-        return all_of(self.format == FP6_LUT.config_code, negate(self.lookup))
-
-    @property
-    def quad(self) -> Formula:
-        packed = any_of(self.format != FP8_SINGLE.config_code, self.alternate)
-        return all_of(packed, negate(self.direct))
-
-    @property
-    def table_bits(self) -> Formula:
-        indexed = all_of(self.format == FP6_LUT.config_code, self.lookup)
-        return select(indexed, FP6.bits, FP8.bits)
-
-    def accepts_table(self, base: Formula) -> Formula:
-        return implies(base != 0, all_of(self.lookup, self.format == FP6_LUT.config_code))
-
-    def primary_fp8(self, *conditions: Formula) -> Formula:
-        """A live codebook can turn FP8 output into sub-byte indices."""
-        return all_of(self.format == FP8_SINGLE.config_code, negate(self.alternate), *conditions)
+def table_bits(fmt: Formula, lut: Formula) -> Formula:
+    return select((fmt == MX_FP6) & lut, FP6.bits, FP8.bits)
 
 
 def output_pitch(*, full: Formula, bf16: Formula, packed: Formula) -> Formula:
@@ -176,49 +155,53 @@ def output_pitch(*, full: Formula, bf16: Formula, packed: Formula) -> Formula:
 class Packing:
     """Packing equations shared by host readout, matrix products and convolution."""
 
-    activation = Code(v.fmt_a, v.alt, v.uselut)
-    weight = Code(v.fmt_w, v.alt_w, v.uselut)
-    output = Code(v.out_format, v.alt, v.uselut)
-    separate = any_of(v.bf16, output.primary_fp8(), output.direct)
-    byte_codes = any_of(output.direct, output.primary_fp8(formulas.UNKNOWN))
+    primary_fp8 = (v.out_format == MX_FP8) & ~flag.alt
+    direct = direct_fp6(v.out_format, flag.uselut)
+    separate = flag.bf16 | primary_fp8 | direct
+    # A live codebook can turn FP8 output into sub-byte indices.
+    byte_codes = direct | all_of(v.out_format == MX_FP8, ~flag.alt, formulas.UNKNOWN)
 
-    @classmethod
-    def formats(cls, mode: Fields) -> Equations:
+    @staticmethod
+    def formats(mode: Fields) -> Equations:
         """Decode the retained format bits. The weight path can invert the alternate flag."""
         return Equations(
             fmt_a=mode.a_format, fmt_w=mode.b_format, alt=mode.alt_format, uselut=mode.lut,
-            alt_w=(mode.alt_format + mode.weight_alt_xor) % 2, out_format=mode.out_format,
-            act_quad=cls.activation.quad, weight_quad=cls.weight.quad,
+            alt_w=mode.alt_format ^ mode.weight_alt_xor, out_format=mode.out_format,
+            act_quad=packed(v.fmt_a, flag.alt, flag.uselut),
+            weight_quad=packed(v.fmt_w, flag.alt_w, flag.uselut),
             bf16=v.out_format == FULL_PRECISION, beat=(1 + v.bf16) * v.sw.mesh_dim * v.bytes.bf16,
         )
 
     # Pairs occupy one iteration. A lookup table forces a packed index.
     pairing = Equations(
-        narrow_act=any_of(v.act_quad, v.A_lut != 0),
-        narrow_type=any_of(v.weight_quad, v.B_lut != 0),
-        shared=all_of(negate(v.narrow_act), negate(v.narrow_type)),
-        ipair=negate(v.narrow_act), pair=negate(v.narrow_type),
+        narrow_act=flag.act_quad | (v.A_lut != 0),
+        narrow_type=flag.weight_quad | (v.B_lut != 0),
+        shared=~flag.narrow_act & ~flag.narrow_type,
+        ipair=~flag.narrow_act, pair=~flag.narrow_type,
     )
 
     lookups = (
         ("activation codebooks", v.A_lut, v.act_books, v.lut_bits_a),
         ("weight codebooks", v.B_lut, v.weight_books, v.lut_bits_b),
     )
-    tables_valid = activation.accepts_table(v.A_lut), weight.accepts_table(v.B_lut)
-    no_tables = v.A_lut == 0, v.B_lut == 0, negate(v.uselut)
+    tables_valid = (
+        implies(v.A_lut != 0, flag.uselut & (v.fmt_a == MX_FP6)),
+        implies(v.B_lut != 0, flag.uselut & (v.fmt_w == MX_FP6)),
+    )
+    no_tables = v.A_lut == 0, v.B_lut == 0, ~flag.uselut
     dim = v.DIM
     # MxGeom.W column groups occupy one physical accumulator row.
-    fold = config.entries_per_row(dim, v.sw.scale_block) // dim
+    fold = config.Accumulator.width(dim, v.sw.scale_block) // dim
     bf16_rows_per_tile = dim * v.bytes.bf16 * (1 + v.narrow_act) * (1 + v.narrow_type)
 
     # One accumulator row holds a quad or four singles. The 16-lane store
     # groups four single-width column tiles into two complete chunks.
-    accumulator_rows = select(v.narrow_type, dim, dim // config.RESULTS_PER_ENTRY)
-    singles = all_of(v.fmt_w == FP8_SINGLE.config_code, v.I % v.T == 0, v.J % 4 == 0)
+    accumulator_rows = select(v.narrow_type, dim, dim // config.Accumulator.entry.elements)
+    singles = (v.fmt_w == MX_FP8) & (v.I % v.T == 0) & (v.J % 4 == 0)
     full_groups = all_of(
-        dim == 16, v.fmt_a == v.fmt_w, negate(v.alt), negate(v.alt_w),
-        negate(v.uselut), v.A_lut == 0, v.B_lut == 0, negate(v.reuse_tiled), negate(v.layernorm),
-        any_of(v.fmt_w == FP4_QUAD.config_code, singles),
+        dim == 16, v.fmt_a == v.fmt_w, ~flag.alt, ~flag.alt_w,
+        ~flag.uselut, v.A_lut == 0, v.B_lut == 0, ~flag.reuse_tiled, ~flag.layernorm,
+        (v.fmt_w == MX_FP4) | singles,
     )
 
     # Byte offsets for advancing one output tile along I or J.
@@ -227,13 +210,13 @@ class Packing:
         quad_nd=select(v.pair, v.J, 2 * v.J),
         C_row_tile=output_pitch(full=2 * row, bf16=4 * row, packed=v.quad_nd * dim),
         C_col_tile=output_pitch(full=dim * dim // 2, bf16=4 * dim, packed=dim // 8),
-        tag_paired=any_of(all_of(v.weight_quad, negate(v.act_quad)), v.shared),
-        tag_split=any_of(v.act_quad, v.weight_quad, v.shared),
+        tag_paired=(flag.weight_quad & ~flag.act_quad) | flag.shared,
+        tag_split=flag.act_quad | flag.weight_quad | flag.shared,
         P=(1 + v.tag_paired) * v.S,
     )
 
-    store = Equations(byte_codes=byte_codes, tsplit=all_of(v.reuse_tiled, v.stores_spad, v.ipair, v.byte_codes))
-    mirror = output.primary_fp8(negate(v.uselut))
+    store = Equations(byte_codes=byte_codes, tsplit=flag.reuse_tiled & flag.stores_spad & flag.ipair & flag.byte_codes)
+    mirror = primary_fp8 & ~flag.uselut
 
     @classmethod
     def tables(cls, groups: Formula) -> Equations:
@@ -243,7 +226,7 @@ class Packing:
         books = formulas.maximum(weight_columns >> v.G, 1)
         repeats = select(v.lut_per_k_block, groups, 1)
         return Equations(
-            lut_bits_a=cls.activation.table_bits, lut_bits_b=cls.weight.table_bits,
+            lut_bits_a=table_bits(v.fmt_a, flag.uselut), lut_bits_b=table_bits(v.fmt_w, flag.uselut),
             act_books=activation_rows >> v.G,
             weight_books=books * repeats,
         )
@@ -255,7 +238,7 @@ class Packing:
         groups = j * (1 + v.weight_quad) * lanes // v.sw.scale_block
         grouped = groups * v.walk_rows * 2 * lanes
         packed = j // 2 * i * lanes
-        wraps = all_of(i == 0, j != 0)
+        wraps = (i == 0) & (j != 0)
         return Equations(
             scale_base=base, scale_tiles_i=rows, scale_tiles_j=columns,
             walk_rows=select(v.act_quad, i, formulas.ceil_div(i, 2)),
@@ -264,8 +247,8 @@ class Packing:
 
 
 def numerics(dim: int = CONFIG.dim, projection: PackedFormat = SELECTED) -> Numerics:
-    return DOT.contract(
-        config.IMAGE.namespace, dim, projection, vector=BF16, zero_seed=(DOT.direct,), elementwise=ELEMENTWISE,
+    return dot.contract(
+        config.IMAGE.namespace, dim, projection, vector=VPU.format, zero_seed=(dot.direct,), elementwise=VPU.elementwise,
         raw_readout=RAW,
         lane_bits=BF16.bits, extra_formats={"reference": FP32, "packed_byte": unsigned(8), "scale_byte": unsigned(8)},
         unresolved=(

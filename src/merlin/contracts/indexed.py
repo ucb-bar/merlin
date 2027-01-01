@@ -146,6 +146,10 @@ class Access:
     def __mul__(self, other: Access) -> Operation:
         return Operation("mul", (self, other))
 
+    def write(self, value: Access | Operation, policy: str) -> Equation:
+        """Assign one indexed result with an explicit arithmetic policy."""
+        return Equation(self, value, policy)
+
     def _map(self, axes: tuple[Axis, ...]) -> IndexMap:
         rows = tuple(tuple(dict(i.terms).get(a, 0) for a in axes) for i in self.indices)
         return IndexMap(len(axes), rows, tuple(i.offset for i in self.indices))

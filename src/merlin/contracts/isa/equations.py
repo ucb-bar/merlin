@@ -8,7 +8,7 @@ from typing import Self
 
 from ..formulas import Formula
 from ..views import Record
-from .effects import hardware_loop, region
+from .effects import region
 
 Scalar = int | Formula
 
@@ -170,21 +170,6 @@ class Window:
         return Transfer(name, base, width, *steps[-1], repeat=steps[:-1])
 
 
-@dataclass(frozen=True)
-class Axes:
-    shape: tuple[Formula | str, ...]
-    addresses: tuple[Formula | str, ...] = ()
-    strides: tuple[Formula | str, ...] = ()
-
-    def __post_init__(self) -> None:
-        if not self.shape:
-            raise ValueError("a controller needs a shape")
-        for group in (self.shape, self.addresses, self.strides):
-            names = set(map(str, group))
-            if len(names) != len(group) or not all(n.isidentifier() for n in names):
-                raise ValueError("expected distinct named axes")
-
-
 @dataclass(frozen=True, kw_only=True)
 class LoopInputs:
     """Bind each named input once, preserving the order of the hardware ports."""
@@ -198,7 +183,8 @@ class LoopInputs:
             raise ValueError("a controller input cannot belong to two port groups")
         if not all(isinstance(value, Formula) for value in self.values.values()):
             raise TypeError("expected symbolic controller inputs")
-        _ = self.axes  # Validate identifiers before expansion.
+        if not self.shape or any(not name.isidentifier() for name in self.values):
+            raise ValueError("expected a shape and named controller inputs")
 
     @classmethod
     def panels(cls, shape: Mapping[str, Formula], **ports: Formula | tuple[Formula, Formula]) -> LoopInputs:
@@ -213,32 +199,8 @@ class LoopInputs:
         return cls(shape=shape, addresses=addresses, strides=strides)
 
     @property
-    def axes(self) -> Axes:
-        return Axes(tuple(self.shape), tuple(self.addresses), tuple(self.strides))
-
-    @property
     def values(self) -> dict[str, Formula]:
         return {**self.shape, **self.addresses, **self.strides}
-
-
-@dataclass(frozen=True)
-class Controller:
-    source: str
-    slots: int
-    product_order: tuple[str, ...]
-
-    def expand(self, *, axes: Axes, values: Record, when: Formula, counts: dict[str, Scalar],
-               overwrites: Record, resets: Record | None = None, configured_by: list[str] | None = None) -> Record:
-        for name, count in counts.items():
-            if not name.isidentifier() or not (isinstance(count, Formula) or type(count) is int and count >= 0):
-                raise ValueError(f"invalid command count for {name}")
-        result: Record = hardware_loop(
-            source=self.source, slots=self.slots, configured_by=configured_by, shape=list(axes.shape),
-            addresses=list(axes.addresses) or None, strides=list(axes.strides) or None,
-            values=values, product_order=list(self.product_order), unrolls_when=when,
-            unrolls_to=counts, overwrites=overwrites, resets=resets,
-        )
-        return result
 
 
 @dataclass(frozen=True)

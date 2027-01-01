@@ -1,23 +1,19 @@
 """The transfer semantics determine effect expressions, independently of the device."""
 
-from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
 from merlin.contracts.isa.dma_effects import AlignedDMA
 from merlin.contracts.isa.effect_expression import Expr
+from merlin.contracts.isa.operands import Tile, Value, last
 
 
 def moves(width):
-    def transfer(source, destination):
-        return dict(cases=[dict(op="move", when=[], reads=[source], writes=[destination])])
-
-    flags = dict(transposed=False, accumulate=False, null_is_zero=False, stride=None, block_stride=None,
-                 format=None, through=None, copy=None)
-    address = ["+", ["<<", ["last", "Select", "page"], 20], ["this", "offset"]]
-    host = dict(flags, memory="host", rows=1, columns=["low", ["this", "span"], width], at=address)
-    local = dict(flags, memory="buffer", rows=None, columns=None, at=["this", "cursor"])
-    return transfer(host, local), deepcopy(transfer(local, host))
+    address = (last.Select.page << 20) + Value("this", "offset")
+    host = Tile("host", address, rows=1, columns=Value("this", "span").low(width))
+    local = Tile("buffer", Value("this", "cursor"))
+    return (host, local), (local, host)
 
 
 def derive(load, store, *, alias=None):
@@ -64,9 +60,10 @@ def test_explicit_alias_preserves_alignment_and_the_last_row():
 
 def test_reject_disagreement_or_noncontiguous_copy():
     load, store = moves(15)
-    store["cases"][0]["writes"][0]["columns"][-1] = 14
+    _, store = moves(14)
     with pytest.raises(ValueError, match="reverse"):
         derive(load, store)
-    load["cases"][0]["reads"][0]["stride"] = 5
+    host, local = load
+    host = replace(host, stride=5)
     with pytest.raises(ValueError, match="contiguous"):
-        derive(load, store)
+        derive((host, local), (local, host))

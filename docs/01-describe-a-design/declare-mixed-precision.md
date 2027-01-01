@@ -9,12 +9,12 @@ Both [Atlas engines](../../examples/designs/atlas/spec/nums.py) use the same
 E4M3, BF16, FP32 = fmt.E4M3, fmt.BF16, fmt.FP32
 ```
 
-The systolic array (`AtlasMath.mxu0`) rounds after each **multiply-add**.
+The systolic array (`mxu0`) rounds each product and running sum to BF16.
 The tree (`mxu1`) aligns products to a common exponent, sums integers
 and rounds once. A push from FP8 uses the E8M0 encoding of one.
 
 ```python
-sums(accumulator, engine)[:] = convert("seed_fp8", mreg(source), E8M0_ONE)
+VMATPUSH_AFP8 = C.write(ops.seed_fp8(packed_src, E8M0_ONE), "Seed from FP8.")
 ```
 
 A pop to FP8 uses the scale register selected by the instruction.
@@ -24,7 +24,7 @@ scale = last.SELI["scale_register"].scale_bits
 ```
 
 ```python
-mreg(destination)[:] = convert("narrow_fp8", sums(accumulator, engine), scale)
+VMATPOP_FP8 = packed_dst.write(ops.narrow_fp8(C, scale), "Scale and narrow the accumulator.")
 ```
 
 Rounding can carry into the exponent. The scale already includes the
@@ -43,72 +43,57 @@ The two paths differ at the top code. Packing clamps the magnitude to
 
 ## Mixed precision
 
-[MX-Gemmini](../../examples/designs/mx_gemmini/spec/nums.py) declares product
-truncation separately from the precision of the running sum.
+[MX-Gemmini](../../examples/designs/mx_gemmini/spec/nums.py) specifies the order of
+the dot product because the running sum is rounded. Each iteration consumes
+the previous result. Nothing here sets an issue rate.
 
 ```python
-class MxGemminiMath:
-    """Truncate a * b before adding it to the sum.
+def accumulate(
+    a: tuple[Term, ...], b: tuple[Term, ...], scale_a: Term, scale_b: Term,
+    previous: Term, truncate: scaled.Truncate,
+) -> Term:
+    """One ordered dot on decoded operands. The two scales are shared across a block."""
+    partial = Term(0)
+    for k, precision in enumerate(lane_precision(len(a))):
+        product = truncate(a[k] * b[k])
+        x = precision.round(partial)
+        y = precision.round(product)
+        partial = precision.round(x + y)
 
-    In each lane, R rounds to that lane's format, ties to even.
-    The update is R(R(previous) + R(product)). Restore the block
-    scale before accumulating tiles in BF16.
-    """
-
-    fp8 = scaled.Truncate(fraction_bits=3, flush_below_exp=-16, saturate=448)
-    fp6 = scaled.Truncate(fraction_bits=3, saturate=448)
-    fp4 = scaled.Truncate(fraction_bits=3)
-
-    # Only the 16- and 32-lane meshes use a reduced-precision prefix.
-    precision = scaled.LanePrecision(
-        first(8, Float(e=4, m=4)),
-        next_(2, Float(e=4, m=5)),
-        next_(5, Float(e=4, m=6)),
-        remaining(BF16),
-    )
-    lanes = (
-        scaled.LaneSchedule((4, 8)),
-        precision.schedule(16, 32, accumulator=BF16),
-    )
+    scaled_sum = BF16.round(partial * scale_a * scale_b)
+    return BF16.round(previous + scaled_sum)
 ```
 
-The 4- and 8-lane meshes accumulate entirely in BF16. Larger meshes
-use BF16 after the first 15 lanes. Each `BlockProduct` couples a decoder to its
-truncation rule. FP4 packing rounds to E3M1 first. Multiplication uses E2M1.
+The loop specifies an order of **rounding**. Each step consumes the previous
+rounded sum. Changing the order can change the bits. The loop leaves the
+pipeline depth, number of physical multipliers and cycle count open.
+The scale belongs to the block. The two halves of the block use the same
+scales, with one BF16 update per half.
 
 ```python
-quad = BlockProduct("mx_fp4", FP4_QUAD, fp4, PACKED, TILE_REFERENCE)
-indexed = BlockProduct("mx_fp6_lut", FP6_LUT, fp6, PACKED, TILE_REFERENCE)
+E4M4 = Float(e=4, m=4)
+E4M5 = Float(e=4, m=5)
+E4M6 = Float(e=4, m=6)
+prefix = (E4M4,) * 8 + (E4M5,) * 2 + (E4M6,) * 5
+
+
+def lane_precision(dim: int) -> tuple[fmt.BinaryFloat, ...]:
+    if dim <= 8:
+        return (BF16,) * dim
+    return prefix + (BF16,) * (dim - len(prefix))
 ```
 
-In the [selector table](../../examples/designs/mx_gemmini/spec/isa.py),
-each column corresponds to one field in `CONFIG.execute`.
+The first 15 terms use reduced precision on the wider meshes.
+For FP4, packing rounds to E3M1 first. Multiplication uses E2M1.
 
-```python
-math = nums.MxGemminiMath
-self.modes = (math.single, math.quad, math.indexed) if cfg.mixed_products else (math.single,)
-formats = {p.format.config_code: p for p in self.modes}
+A fixed FP4 or FP6 product can use a 4- or 8-lane mesh. Switching
+formats between K blocks requires at least 16 lanes and a build that
+supports both formats.
 
-# A and B use the same format. Only indexed FP6 enables lookup. Neither input uses an alternate.
-fields = mode.a_format, mode.b_format, mode.lut, mode.alt_format, mode.weight_alt_xor
-products = {
-    (code, code, int(code == FP6_LUT.config_code), 0, 0): issue_rules.ProductMode(product.name)
-    for code, product in formats.items()
-}
-self.issue.reductions("COMPUTE_PRELOADED", "COMPUTE_ACCUMULATE", select=fields, cases=products)
-```
-
-Loops select the output independently. An enabled format requantizes.
-Full precision returns the raw accumulator.
-
-```python
-outputs = {**dict.fromkeys(formats), FULL_PRECISION: nums.RAW}
-self.issue.reductions(
-    "LOOP_WS", "LOOP_CONV_WS", select=fields, cases=products, readout=(mode.out_format, outputs),
-)
-```
-
-If the allowed outputs depend on the inputs, list the legal combinations
-in `cases` instead. An omitted combination stays unknown.
+The [instruction declaration](../../examples/designs/mx_gemmini/spec/isa.py)
+selects a product using the two input formats, the lookup enable and the
+alternate format bits from `CONFIG.execute`. The selectors must match a
+declared case. The hardware loops select their output separately. Full
+precision returns the raw accumulator.
 
 Next → [Share lookup tables between designs](share-lookup-tables.md)

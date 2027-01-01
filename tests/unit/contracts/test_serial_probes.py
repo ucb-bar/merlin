@@ -80,6 +80,14 @@ def test_writeback_checks_slots_logic_dependencies_and_stalls():
     trace.finish()
 
 
+def _output(name, operation):
+    from merlin.contracts.isa.operands import Result, Tile
+    from merlin.contracts.isa.rv32 import Instruction, InstructionForm
+
+    out = Tile("out")
+    return Instruction(name, "test", InstructionForm(0x0B), (), {}, body=out.write(Result(None, out, identity=operation)))
+
+
 def test_standalone_writeback_pool_uses_declared_counts():
     from merlin.contracts.hardware.completion import (
         CompletionTrace,
@@ -87,7 +95,7 @@ def test_standalone_writeback_pool_uses_declared_counts():
         validate_pools,
     )
 
-    pool = WritebackPool("out", 3, {"SEND": "stream"}, (2, 7))
+    pool = WritebackPool("out", 3, (_output("SEND", "stream"),), (2, 7))
     pools = {pool.name: pool.record()}
     validate_pools(pools, {"SEND"})
     trace = CompletionTrace(pools)
@@ -97,7 +105,7 @@ def test_standalone_writeback_pool_uses_declared_counts():
     with pytest.raises(ValueError, match="unknown or ambiguous"):
         validate_pools(pools, {"RECV"})
     with pytest.raises(ValueError, match="invalid resource"):
-        validate_pools({"bad": WritebackPool("bad", 1, {"SEND": "stream"}, (0,)).record()}, {"SEND"})
+        validate_pools({"bad": WritebackPool("bad", 1, (_output("SEND", "stream"),), (0,)).record()}, {"SEND"})
 
 
 def test_visibility_is_distinct_from_service_and_cannot_be_double_counted():
@@ -107,7 +115,7 @@ def test_visibility_is_distinct_from_service_and_cannot_be_double_counted():
         Writes,
     )
 
-    pool = WritebackPool("parallel", 1, {"X": "x"}, (Writes(2, after=3), 2))
+    pool = WritebackPool("parallel", 1, (_output("X", "x"),), (Writes(2, after=3), 2))
     pools = {pool.name: pool.record()}
     trace = CompletionTrace(pools)
     trace.issue("first", "X")

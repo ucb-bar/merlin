@@ -16,10 +16,8 @@ class VortexEncoding(RV32Arithmetic):
     multiply = RV32I.alu.table(MUL=(0, 1))
 
     # Loads and stores use the I and S displacements respectively.
-    I_TYPE = RV32I.load_word.with_operands(rd, rs1, imm)
-    S_TYPE = RV32I.store_word.with_operands(rs1, rs2, offset)
-    load  = I_TYPE.select(LB=0, LH=1, LW=2, LBU=4, LHU=5)
-    store = S_TYPE.select(SB=0, SH=1, SW=2)
+    load  = RV32I.loads(imm)
+    store = RV32I.stores(offset)
 
     predecessor = bits("predecessor", 27, 24)
     successor = bits("successor", 23, 20)

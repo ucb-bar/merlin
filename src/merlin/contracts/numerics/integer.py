@@ -12,31 +12,23 @@ from typing import Any, Protocol, overload
 from ..indexed import Axis, Equation, lane_arithmetic, signed_extrema
 from ..views import Numerics, requirements
 from . import numerical_contract
-from .arithmetic import ScalarEvaluator, signed, signed_bounds
+from .arithmetic import ScalarEvaluator, signed, signed_bounds, wrap
+from .declarations import Term
 from .quantizer import SymmetricQuantization
 from .readout import INTEGER_SHIFTS, RECTIFIED, SCALED, WRAPPED
 
 
-@dataclass(frozen=True, eq=False)
-class _Term:
-    node: list
-
-    def __add__(self, other):
-        return _Term(["addi", self.node, other.node])
-
-    def __mul__(self, other):
-        return _Term(["muli", self.node, other.node])
-
-    def __bool__(self):
-        raise ValueError("scalar equations cannot branch on symbolic values")
-
-    def __eq__(self, other):
-        raise ValueError("scalar equations require explicit comparison semantics")
+def _integer(term: Term) -> list:
+    if not isinstance(term.op, str):
+        raise TypeError("expected an integer port or operation")
+    if not term.operands:
+        return ["arg", term.op]
+    return [{"add": "addi", "multiply": "muli"}[term.op], *map(_integer, term.operands)]
 
 
 @dataclass(frozen=True)
 class _Result:
-    value: _Term
+    value: Term
     bits: int
 
 
@@ -52,13 +44,12 @@ class Int:
     def __call__(self, value: int) -> int: ...
 
     @overload
-    def __call__(self, value: _Term) -> _Result: ...
+    def __call__(self, value: Term) -> _Result: ...
 
-    def __call__(self, value: int | _Term) -> int | _Result:
-        if isinstance(value, _Term):
+    def __call__(self, value: int | Term) -> int | _Result:
+        if isinstance(value, Term):
             return _Result(value, self.bits)
-        sign = 1 << (self.bits - 1)
-        return (value + sign) % (2 * sign) - sign
+        return wrap(value, self.bits, is_signed=True)
 
 
 @dataclass(frozen=True)
@@ -157,7 +148,7 @@ def _trace(function: _EquationBody, inputs: tuple[Int, ...]) -> ScalarEvaluator:
             raise ValueError("a scalar port requires a name and width, without a default")
         bits = width(inputs[index].bits if inputs else p.annotation)
         args.append([p.name, bits, True])
-    value: object = function(*(_Term(["arg", name]) for name, _, _ in args))
+    value: object = function(*(Term(name) for name, _, _ in args))
     if inputs:
         if not isinstance(value, _Result):
             raise TypeError("explicit signed ports require a result cast")
@@ -165,9 +156,9 @@ def _trace(function: _EquationBody, inputs: tuple[Int, ...]) -> ScalarEvaluator:
         value = value.value
     else:
         result = [width(ports.return_annotation), True]
-    if not isinstance(value, _Term):
+    if not isinstance(value, Term):
         raise TypeError("a scalar equation must return an expression over its ports")
-    record = dict(name=function.__name__, arguments=args, result=result, expression=value.node)
+    record = dict(name=function.__name__, arguments=args, result=result, expression=_integer(value))
     return ScalarEvaluator(record)
 
 

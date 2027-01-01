@@ -163,6 +163,9 @@ CURRENT_LIBRARY_MODULES = (
     "merlin.contracts.index_map",         # affine access relations in the semantic model
     "merlin.contracts.views",             # shared record types used by instruction operands
     "merlin.contracts.isa.operands",      # from which the configuration passes build their adapter
+    "merlin.contracts.formulas",
+    "merlin.contracts.isa.fields",
+    "merlin.contracts.numerics.declarations",
     "merlin.compiler.target.common.transfers",
     "merlin.compiler.target.common.movement.windows",
     "merlin.compiler.target.systolic.dense.replay",

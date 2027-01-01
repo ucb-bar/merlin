@@ -28,6 +28,29 @@ def geometry(name):
     return system(name).component("matrix").tile
 
 
+def test_outer_product_names_and_effects_are_independent():
+    from merlin.contracts.isa.fields import bits
+    from merlin.contracts.isa.tile_words import TileOp as tile
+
+    bank, x, y = bits("slot", 4), bits("lhs", 7, 6), bits("rhs", 9, 8)
+
+    class Words:
+        CLEAR = tile.zero(1, bank)
+        DOT = tile.accumulate_outer(2, bank, x, y)
+        GET = tile.read_row(3, bank, x.renamed("index"), y.renamed("vector"))
+
+    def bind(isa, **changes):
+        return OuterAccumulator.encoded(isa, operand_bits=4, accumulator_bits=16, slots=(0, 1), **changes)
+
+    unit = bind(Words, mnemonic=str.lower)
+    assert unit.commands == ("clear", "dot", "get")
+    assert unit.encoding.update.encode(slot=1, lhs=2, rhs=1) == 0x192
+    with pytest.raises(ValueError, match="distinct tile effect"):
+        bind(type("Duplicate", (), {"X": Words.DOT, "Y": Words.DOT}))
+    with pytest.raises(ValueError, match="all tile setters"):
+        bind(Words, signed=(1, 2))
+
+
 def test_panel_groups_follow_the_declared_axis_and_aliases():
     vector = ScalableVector(16).mode(register_bits=128, dlen=32, element_bits=8, active=2)
     unit = OuterAccumulator(8, 32, (0,), "add", "row", zero="reset",
