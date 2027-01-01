@@ -1,14 +1,21 @@
 """Expand bounded, nested affine walks over a table of local addresses."""
 
-from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from __future__ import annotations
+
+import ast
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar, copy_context
+from dataclasses import asdict, dataclass, field, replace
+from inspect import signature
 from itertools import product
 from math import prod
 from typing import Literal
 
+from ..formulas import Formula, Symbols
+from ..indexed import Equation
 from ..views import Record
 from .encoding import decode, encode, padding, validate_modes
-from .fields import OperandField
+from .fields import OperandField, packed
 
 
 @dataclass(frozen=True)
@@ -30,6 +37,16 @@ class AddressTable:
                 or sum(c.bit_width for c in self.columns) + self.ignored.bit_count() != self.width):
             raise ValueError("expected an explicitly partitioned address word")
         validate_modes([self._mode()])
+
+    @classmethod
+    def packed(cls, width: int, byteorder: Literal["little", "big"], **columns: int) -> AddressTable:
+        """Low-to-high address fields with unused high bits ignored."""
+        if type(width) is not int or any(type(w) is not int or w <= 0 for w in columns.values()):
+            raise ValueError("expected positive address widths")
+        used = sum(columns.values())
+        if used > width or not 0 < width <= 128:
+            raise ValueError("address columns exceed the table word")
+        return cls(width, byteorder, packed(**columns), ignored=(1 << width) - (1 << used))
 
     def _mode(self) -> Record:
         mode = {"id": "addresses", "encoding": "word", "width": self.width, "priority": 0,
@@ -179,7 +196,7 @@ class AddressProgram:
         return row
 
     @classmethod
-    def read(cls, row: Record) -> "AddressProgram":
+    def read(cls, row: Record) -> AddressProgram:
         try:
             table = AddressTable(row["width"], row["byteorder"], tuple(OperandField(**c) for c in row["columns"]),
                                  row.get("ignored", 0))
@@ -192,3 +209,99 @@ class AddressProgram:
         if row != program.record():
             raise ValueError("unexpected address program fields")
         return program
+
+
+@dataclass(frozen=True)
+class TileValue:
+    """A loaded operand. Its address is a table column plus one stride for each enclosing loop."""
+
+    memory: str
+    column: str
+    strides: tuple[str, ...]
+    broadcast: Broadcast | None = None
+
+    def or_immediate(self, value: Formula, *, when: Formula, bits: int, signed: bool, reads_row: bool) -> TileValue:
+        """Use a packet immediate instead of the row. The hardware may still read the row."""
+        return replace(self, broadcast=Broadcast(self.column, str(when), str(value), bits, signed, reads_row))
+
+
+@dataclass
+class _Trace:
+    counts: list[str] = field(default_factory=list)
+    source: tuple[str, str, str] = ("", "", "")
+    inside: bool = False
+    loads: list[TileValue] = field(default_factory=list)
+    stores: list[tuple[TileValue, tuple[Equation, tuple[TileValue, ...]]]] = field(default_factory=list)
+
+
+_ACTIVE: ContextVar[_Trace | None] = ContextVar("packet loops", default=None)
+
+
+@dataclass(frozen=True)
+class TileMemory:
+    """A memory as the loops of one packet see it. Slicing selects micro-ops, load and store move tiles."""
+
+    name: str
+    trace: _Trace
+
+    def __getitem__(self, rows: slice) -> tuple[str, str, str]:
+        if rows.step is not None or not isinstance(rows.start, Formula) or not isinstance(rows.stop, Formula):
+            raise ValueError("expected micro-ops from a begin to an end field, in ascending order")
+        return self.name, str(rows.start), str(rows.stop)
+
+    def load(self, addr: Formula) -> TileValue:
+        self.trace.loads.append(self._at(addr))
+        return self.trace.loads[-1]
+
+    def store(self, addr: Formula, value: tuple[Equation, tuple[TileValue, ...]]) -> None:
+        self.trace.stores.append((self._at(addr), value))
+
+    def _at(self, address: Formula) -> TileValue:
+        node, terms = address.node, []
+        while isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            terms.append(ast.unparse(node.right))
+            node = node.left
+        terms.append(ast.unparse(node))
+        columns = [term.removeprefix("uop.") for term in terms if term.startswith("uop.")]
+        products = [sorted(term.split(" * "), key=lambda x: not x.startswith("step")) for term in terms if "uop." not in term]
+        steps = {pair[0]: pair[1] for pair in products if len(pair) == 2}
+        names = [f"step{i}" for i in range(len(self.trace.counts))]
+        if not self.trace.inside or len(columns) != 1 or len(steps) != len(products) or sorted(steps) != names:
+            raise ValueError(f"{self.name}[{address}]: expected a micro-op column plus one stride for each loop")
+        return TileValue(self.name, columns[0], tuple(steps[name] for name in names))
+
+
+def temporal(extent: Formula | tuple[str, str, str]) -> Iterator[Formula]:
+    """Run iterations one after another, over a packet count or a range of micro-ops. Cycles are not declared."""
+    trace = _ACTIVE.get()
+    if trace is None or trace.source[0]:
+        raise ValueError("repetition loops enclose one micro-op loop of a packet")
+    if isinstance(extent, Formula):
+        trace.counts.append(str(extent))
+        yield Formula.symbol(f"step{len(trace.counts) - 1}")
+    else:
+        trace.source, trace.inside = extent, True
+        yield Symbols().uop
+        trace.inside = False
+
+
+def trace_packet(table: AddressTable, body: Callable[..., None], select: tuple[str, int] | None,
+                 ) -> tuple[Equation, tuple[str, ...], str, AddressProgram]:
+    """Run body(packet, *memories) once with symbolic indices. Each argument after the packet names its memory."""
+    trace = _Trace()
+    context = copy_context()
+    context.run(_ACTIVE.set, trace)
+    context.run(body, Symbols(), *(TileMemory(name, trace) for name in list(signature(body).parameters)[1:]))
+    if len(trace.stores) != 1:
+        raise ValueError("expected one tile update")
+    target, (equation, operands) = trace.stores[0]
+    columns = [column.name for column in table.columns]
+    rows = {row.column: row for row in operands}
+    immediates = [row.broadcast for row in operands if row.broadcast]
+    if target.column != columns[0] or rows.get(target.column) != target:
+        raise ValueError("expected one update that reads and writes the first address column")
+    if sorted(rows) != sorted(columns) or not len(trace.loads) == len(operands) == len(columns) or len(immediates) > 1:
+        raise ValueError("expected one loaded operand for each address column and at most one immediate")
+    loops = tuple((count, tuple(rows[key].strides[i] for key in columns)) for i, count in enumerate(trace.counts))
+    program = AddressProgram(trace.source[0], table, *trace.source[1:], loops, tuple(rows), select, *immediates)
+    return equation, tuple(row.memory for row in operands), target.memory, program

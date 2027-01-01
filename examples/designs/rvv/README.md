@@ -1,6 +1,6 @@
 # RVV
 
-The RISC-V **vector instructions** that the Saturn, Kodiak and Iris systems share. It is a complete design, six files, that leaves the width of the vector registers open.
+Saturn, Kodiak and Iris share the RISC-V **vector instructions** in this design. Each system chooses the register width.
 
 ```text
 rvv/spec/                  scalable instructions, arithmetic and an active register slice
@@ -15,8 +15,8 @@ Each child names its parent in `PARENT`. The vector component keeps one implemen
 |---|---|
 | Setting the vector length: `VSETVLI`, `VSETIVLI`, `VSETVL` | The register width. Each system selects it |
 | Integer arithmetic, saturating sums, reductions and widening | A nonzero restart index for arithmetic |
-| Floating add, subtract and multiply | Floating exception flags |
-| Unit-stride and ordered indexed loads and stores of 8 to 64 bits | Fault-only-first and unordered memory access |
+| Floating add, subtract and multiply with architectural exception flags | Physical flag reporting varies by implementation. See [Saturn](../saturn/README.md). |
+| Packed, strided and ordered indexed loads and stores of 8 to 64 bits | Fault-only-first loads, unordered indexing and overlapping strided stores |
 
 `config.py` declares `ScalableVector(registers=32)` and probes an active slice of eight 8-bit elements. A reserved encoding gives a compiler no permission to emit it.
 

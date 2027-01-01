@@ -75,11 +75,11 @@ def transfer(cpu: VectorRegisters, name: str, fields: dict[str, int], binding: T
     encoded = cpu.mode(rule.element_bits, mode.group * rule.element_bits / mode.element_bits)
     data = mode if rule.ordered_index else encoded
     segments = fields[rule.segments_minus_one] + 1
-    stride = data.group.numerator
+    span = data.group.numerator
     first = fields[binding.registers]
-    if stride * segments > rule.max_registers:
+    if span * segments > rule.max_registers:
         raise ValueError(f"{name}: segment groups exceed the register transfer limit")
-    groups = tuple(data.registers(first + i * stride) for i in range(segments))
+    groups = tuple(data.registers(first + i * span) for i in range(segments))
     offsets = None
     if rule.ordered_index:
         start = fields[rule.ordered_index]
@@ -96,21 +96,19 @@ def transfer(cpu: VectorRegisters, name: str, fields: dict[str, int], binding: T
     activity = data.activity(setting.length, start=cpu.start, predicate=predicate,
                              mask_agnostic=setting.masked and not binding.store,
                              tail_agnostic=setting.tails and not binding.store)
-    reg = fields[binding.base]
-    base = cpu.scalars.get(reg) if reg else 0
-    if activity.active and (type(base) is not int or not 0 <= base < 1 << cpu.xlen):
-        raise ValueError(f"{name}: missing or invalid base register {reg}")
     if memory.base + len(memory.data) > 1 << cpu.xlen:
         raise ValueError("memory window exceeds the address space")
     size = data.element_bits // 8
+    base = cpu.scalar(name, fields[binding.base]) if activity.active else 0
+    stride = cpu.scalar(name, fields[rule.byte_stride]) if rule.byte_stride and activity.active else segments * size
+    written: set[int] = set()
     lanes = [list(cpu.vectors.read(g.start, data)) for g in groups]
     completed: list[Access] = []
     fault = None
     for lane in range(cpu.start, setting.length):
         if not activity.active >> lane & 1:
             continue
-        assert base is not None
-        offset = offsets[lane] if offsets is not None else lane * segments * size
+        offset = offsets[lane] if offsets is not None else lane * stride
         if offset is None:
             raise ValueError(f"{name}: unknown offset at active lane {lane}")
         record = []
@@ -122,6 +120,12 @@ def transfer(cpu: VectorRegisters, name: str, fields: dict[str, int], binding: T
             if address < memory.base or address + size > memory.base + len(memory.data):
                 fault = VectorFault("access", lane, j, address)
                 break
+            if binding.store and rule.byte_stride:
+                # Strided lanes have no defined last writer. Check active bytes after XLEN wrap.
+                span_bytes = range(address, address + size)
+                if not written.isdisjoint(span_bytes):
+                    raise ValueError(f"{name}: overlapping strided stores have no defined order")
+                written.update(span_bytes)
             value = lanes[j][lane] if binding.store else int.from_bytes(memory.read(address, size), rule.byteorder)
             if value is None:
                 raise ValueError(f"{name}: unknown store data at lane {lane}, segment {j}")

@@ -12,6 +12,42 @@ def value(term, **env):
     return Expr(str(term), set(env))(env)
 
 
+def test_a_reset_starts_one_bound_even_across_different_writers():
+    from types import SimpleNamespace
+
+    from merlin.contracts.isa.effect_memory import EffectError, WriteCursors, footprints
+
+    setup = SimpleNamespace(fields=[{"name": "restart", "bits": [3, 1]}], registers={})
+    writer = SimpleNamespace(fields=[{"name": "send", "bits": [0, 1]}], registers={})
+    layouts = {"ARM": setup, "PUSH": writer, "DRAIN": writer}
+    design = SimpleNamespace(software={"configuration": {}}, configuration={}, numerics={"formats": {}})
+    region = {"address": 48, "row_bytes": 8, "when": "send", "cursor_reset": "ARM.restart"}
+    doc = {name: {"regions": [region]} for name in ("PUSH", "DRAIN")}
+    writes = footprints(doc, layouts, set(layouts), design)
+    cursors = WriteCursors(writes)
+
+    def send(command, active=1):
+        return writes[command].evaluate({"send": active}, 255, cursors=cursors)
+
+    assert "unbounded" in send("DRAIN")
+    cursors.observe("ARM", {"restart": 1}, {"restart"})
+    assert "unbounded" in send("PUSH")
+    cursors.observe("ARM", {"restart": 1}, set())
+    assert send("PUSH", 0)["ranges"] == []
+    assert send("DRAIN")["ranges"] == [[48, 56]]
+    assert "unbounded" in send("PUSH")
+    cursors.observe("ARM", {"restart": 1}, set())
+    assert "unbounded" in send("DRAIN", None) and "unbounded" in send("DRAIN")
+    cursors = WriteCursors(writes, at_origin=True)
+    assert send("DRAIN")["ranges"] == [[48, 56]]
+    assert "unbounded" in send("PUSH")
+    cursors.observe("ARM", {"restart": 1}, set())
+    assert send("PUSH")["ranges"] == [[48, 56]]
+    region["cursor_reset"] = "ARM.unknown"
+    with pytest.raises(EffectError, match="cursor reset"):
+        footprints(doc, layouts, set(layouts), design)
+
+
 @pytest.mark.parametrize("paired", [0, 1])
 def test_pair_axis_preserves_lane_count(paired):
     q = Symbols()
@@ -101,6 +137,10 @@ def test_dual_store_selects_only_full_second_beats_and_rounds_metadata():
     assert not value(first["requires"], x=6)
     assert value(tags_out["row_bytes"], nbytes=7) == 9
     assert not value(tags_out["when"], fancy=0, send=1)
+    limited = replace(tags, address_bits=8).write(q.send)
+    assert value(limited["requires"], tags=246, nbytes=7)
+    assert not value(limited["requires"], tags=249, nbytes=7)
+    assert not value(limited["requires"], tags=244, nbytes=7)
     with pytest.raises(ValueError, match="distinct"):
         replace(layout, columns=q.fancy)
     with pytest.raises(ValueError, match="even"):

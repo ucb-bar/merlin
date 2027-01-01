@@ -59,10 +59,11 @@ def test_gemmini_mx_accumulator_rows_are_words_of_two_memories_and_one_command_i
     scratchpad, accumulator = m.memory("scratchpad"), m.memory("accumulator")
     assert (scratchpad.banks, scratchpad.rows_per_bank) == (4, 4096)
     # AsymmetricTwoPortSyncMem writes both 512-bit memories at one address: a 128-byte row each word,
-    # and the undeclared partition is the two accumulator instances of 256 rows
+    # and the declared partition agrees with the two accumulator instances of 256 rows
     assert (accumulator.banks, accumulator.rows_per_bank, accumulator.row_bytes) == (2, 256, 128)
     assert m.provenance["memory.accumulator.banks"] == (
-        "rtl:storage.AsymmetricTwoPortSyncMem.banks (2 instance(s) x 1 bank(s) x 256 x 1024 bits, "
+        "software.memories.accumulator.banks = rtl:storage.AsymmetricTwoPortSyncMem.banks "
+        "(2 instance(s) x 1 bank(s) x 256 x 1024 bits, "
         "each word 2 memories side by side)")
     assert m.provenance["memory.accumulator.row_bits"].startswith("1024 = ")
     # the design marks MX_READ_SMEM disabled: no module of this elaboration decodes funct 28

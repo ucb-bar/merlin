@@ -1,14 +1,14 @@
 """A two-bank store exercises port timing without a target scheduler."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import pytest
 
-from merlin.contracts.hardware.bank_ports import BankPort, Occupancy
+from merlin.contracts.hardware.bank_ports import BankPort, Occupancy, RowWriters
 from merlin.contracts.hardware.storage import BankedMemory
 from merlin.contracts.isa.bank_schedule import BankSchedule
 from merlin.contracts.isa.setting_effects import schedule_words
-from merlin.tools.cca.bank_timing import bank_timing
+from merlin.tools.cca.bank_timing import ScalarAccesses, bank_timing
 
 PORT = BankPort.contiguous(
     "tiles", BankedMemory(128, 2, 8, "tile_store"),
@@ -24,6 +24,32 @@ ISA = {"instructions": [
 def event(pc, name, start, end):
     key = "local_reads" if name == "USE" else "local_writes"
     return {"pc": pc, "name": name, "effects": {key: [{"memory": "tiles", "rows": [start, end]}]}}
+
+
+def test_shared_writers_need_room_for_the_last_pipeline_results():
+    writers = RowWriters("SCAN", "tiles", units=3, depth=6, stall_at=5, in_flight=2, interlock_read_banks=True)
+    first = range(32, 40), range(8)
+    second = range(16, 24), range(8, 16)
+    assert writers.contend(16, first, second)
+    assert not replace(writers, stall_at=4).contend(16, first, second)
+    assert not writers.contend(16, first, (range(40, 48), second[1]))
+    assert not writers.contend(16, first, (first[1], second[1]))
+    assert not writers.contend(8, first, second)
+
+
+def test_scalar_lanes_use_the_same_rows_as_pending_copies():
+    local = ScalarAccesses(replace(PORT, wrap_scalar=True, align_scalar_down=True))
+    local.observe({"issues": 2, "local_reads": [], **event(0, "FILL", 0, 1)["effects"]})
+    with pytest.raises(ValueError, match="pending channel 2"):
+        local.address(1, 129, 4, False)
+    assert local.address(2, 137, 4, True) == 8
+    local.observe({"completes": 2})
+    assert local.address(3, 131, 2, True) == 2
+    assert local.address(4, 131, 1, False) == 3
+    assert set(local.written) == {0, 1}
+    assert PORT.scalar_address(3, 2) == 3
+    with pytest.raises(ValueError, match="invalid row"):
+        PORT.scalar_address(129, 1)
 
 
 def test_physical_geometry_and_interval_boundaries():

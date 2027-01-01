@@ -8,8 +8,7 @@ import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from merlin.contracts.controllers import WindowCopies
-from merlin.contracts.isa.access import LocalTiles
+from merlin.contracts.isa.access import LocalTiles, WindowCopies
 from merlin.tools.cca.row_versions import RowVersions
 from merlin.tools.circt.controller import decode, run_controller
 from tests.integration.contracts.row_reference.window import reader, zero_fill

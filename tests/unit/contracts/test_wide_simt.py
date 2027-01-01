@@ -14,7 +14,7 @@ from merlin.contracts.hardware.divergence import (
 from merlin.contracts.hardware.families import describe, read_family
 from merlin.contracts.io import load_design
 from merlin.contracts.isa.encoding import ReservedBitsError, decode, encode
-from merlin.contracts.isa.rv32 import Commands, InstructionForm, Match
+from merlin.contracts.isa.rv32 import Commands, InstructionForm
 from merlin.contracts.kernels import kernels
 from merlin.testgen.qualification.indexed import evaluate
 from merlin.testgen.qualification.resources import describe as resources
@@ -49,9 +49,9 @@ def test_wide_fixed_selector_and_width_rejections():
     word = (1 << 63) + 1
     form = InstructionForm(1, width=64)
     assert form.word({"word": word}) == (2**64 - 1, word)
-    Commands.cases(form, STOP=Match(word=word))
+    Commands.by(form, "word", STOP=word)
     with pytest.raises(ValueError, match="invalid instruction"):
-        Commands.cases(InstructionForm(1), STOP=Match(word=word))
+        Commands.by(InstructionForm(1), "word", STOP=word)
     with pytest.raises(ValueError, match="byte-aligned"):
         InstructionForm(1, width=63)
 
@@ -60,8 +60,9 @@ def test_barrier_legality_depends_on_occupancy(design):
     report = resources(design)["lane_probes"]["threads"]
     assert report["launches"] == [{"warps": 1, "threads": 16}, {"warps": 8, "threads": 128}]
     group = read_family(report["declaration"])
-    assert group == Warp(16, 8, first="taken", leader="first", block=BlockLimits(8, 16, 16, barrier_scope="cluster"),
-                         selection=LanePredicate(bit=0, fallback=True), uniform_frame=True)
+    limits = BlockLimits(8, 16, 16, barrier_scope="cluster", rename_slots=254)
+    assert group == Warp(16, 8, first="taken", leader="first", block=limits,
+                         selection=LanePredicate(bit=0, fallback=True), uniform_frame=True, branch="any")
     for invalid in (0, 9, True):
         with pytest.raises(ValueError, match="occupancy"):
             group.threads(invalid)
@@ -85,11 +86,11 @@ def test_barrier_legality_depends_on_occupancy(design):
 def test_pointwise_policy_and_boundaries(design):
     from merlin.contracts.numerics.integer import Int, ThreadMath, Wrap
 
-    word = ThreadMath(word=Int(16))
+    word = ThreadMath(word=Int(16), integer=Wrap())
     assert word.threads(7) == ThreadMath(Int(16), Wrap()).threads(7)
     assert len(replace(word, integer=Wrap(signed_minmax=True)).threads(7)) == 5
     with pytest.raises(TypeError, match="thread word"):
-        ThreadMath(word=16)
+        ThreadMath(word=16, integer=Wrap())
     eq = {k.name: k.equation for k in kernels(design)}
     x = np.full(16, 2**31 - 1, np.int32)
     y = np.full(16, 2, np.int32)
@@ -116,8 +117,15 @@ def test_global_and_shared_words_use_the_active_lane_register(design):
     for key, prefix in (("memory_reads", "LW"), ("memory_writes", "SW")):
         effects = footprints(doc[key], layouts, set(layouts), design)
         for name, space in ((prefix, "global"), (prefix + "_SHARED", "shared")):
-            for base, expected in ((32, 16), (8, 0xFFFFFFF8)):
+            # The core computes base - 16 in 32 bits. The tile forwards the low 31.
+            for base, expected in ((32, 16), (8, 0x7FFFFFF8), (0x40000020, 0x40000010),
+                                   (0x80000020, 16), (0xC0000020, 0x40000010)):
                 result = effects[name].evaluate({"rs1": base, "imm_low": 0xFFFFF0, "imm_high": 255}, 0xFFFFFFFF)
+                if space == "shared":
+                    expected &= ~0x40000000
+                    if expected >= 128 * 1024:
+                        assert "unbounded" in result
+                        continue
                 assert result["ranges"] == [[expected, expected + 4]]
                 assert result["regions"][0]["name"] == space
 

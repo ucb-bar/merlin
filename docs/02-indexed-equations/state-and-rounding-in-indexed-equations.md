@@ -24,6 +24,6 @@ A fused **multiply-add** computes `x*y + c` and rounds once. Rounding the produc
 WRITEBACK = Writeback(clear="reset", readout="output", bits=8, before_clear=True)
 ```
 
-The equation gives the updated sum. `Writeback` says what happens next: the `reset` field clears the state, the output is its low eight bits, and `before_clear=True` takes the output before the clear. When the instruction walks its operands through a program of its own, bind an `AddressProgram` to the kernel, as the same design's [`sw.py`](../../examples/designs/vta/spec/sw.py) does.
+The equation gives the updated sum. `Writeback` says what happens next: the `reset` field clears the state, the output is its low eight bits, and `before_clear=True` takes the output before the clear. When the instruction walks its operands through microcode, write that walk as loops and pass it to `Kernel.microcoded`, as the same design's [`sw.py`](../../examples/designs/vta/spec/sw.py) does. Each argument after the packet is the memory of that name, `temporal` runs its iterations one after another, and `load` and `store` move one tile. Merlin runs each loop body once and reads the strides and the operand order from the addresses.
 
 Next: [Match a program against indexed equations](match-a-program-against-indexed-equations.md)

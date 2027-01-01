@@ -73,6 +73,7 @@ class Layout:
     register_operands: tuple[dict, ...] = ()
     limits: dict[str, range] = field(default_factory=dict)
     unavailable: frozenset[str] = frozenset()
+    padded_registers: dict[str, tuple[dict, ...]] = field(default_factory=dict)
 
     def setting_error(self, form: str | None, fields: dict, relative: set) -> str | None:
         """An unknown selector cannot preserve old settings. Check only the selected bank."""
@@ -279,8 +280,9 @@ def _spec_layout(instruction: dict, host: str, state=None) -> Layout:
                               for op in instruction.get("register_operands", ())
                               if op["register_file"] != host)
     unavailable = frozenset(p["name"] for p in payloads if p.get("availability") in ("disabled", "reserved"))
+    padded = {p["name"]: tuple(r for r in p["registers"] if "padding" in r) for p in payloads}
     return Layout(registers, tuple(writes), tuple(fields), tuple(forms), instruction["id"], register_operands,
-                  limits, unavailable)
+                  limits, unavailable, padded)
 
 
 def _selector_names(spec, by_bits, named, anonymous):
@@ -377,7 +379,8 @@ def _spec_layouts(spec: dict, description: Path, patterns: list[Pattern], field_
                               "reference_limit": rule.get("unsupported")}
                        for name, rule in design.numerics.get("reductions", {}).items()},
         "forms": {i["id"]: [{k: form.get(k) for k in ("name", "op", "effect", "reads", "writes", "covers",
-                                                         "cases", "then", "registers")}
+                                                         "cases", "then", "registers")} |
+                              {k: form[k] for k in ("isolate_when",) if k in form}
                              for form in i.get("payloads") or [i]] for i in instructions if i["id"] in joined},
     }
     if "stream" in design.isa:
@@ -412,18 +415,39 @@ def binding_document(description: Path) -> dict:
     return _call_bundled(path.parent, "command_binding")[0]
 
 
-def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared_only=False) -> Target:
+def _snapshot_origin(reference: Path, design, doc: dict) -> tuple[str, str]:
+    """Only the caller may choose a package to attest a data-only snapshot."""
+    from merlin.contracts.authored import _call_bundled, bundled
+
+    reference = Path(reference).resolve()
+    if not bundled(reference):
+        raise CommandBindingError("select a bundled reference design")
+    (source, binding), _ = _call_bundled(reference, "bound_design")
+    # Preserve declaration order and distinguish integers, floats and booleans.
+    views, snapshot = source.record(), design.record()
+    if source.rtl is None or views != snapshot or json.dumps(views) != json.dumps(snapshot):
+        raise CommandBindingError("snapshot differs from the reference design or has no RTL declaration")
+    if json.dumps(binding) != json.dumps(doc):
+        raise CommandBindingError("snapshot differs from the reference command binding")
+    return source.rtl
+
+
+def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared_only=False,
+                         reference: Path | None = None) -> Target:
     """A design's target description, joined with its RTL facts and, when it names one, its design description.
 
     With ``spec``, the description's instructions give the host register width, the word bits the RTL
     catalog leaves out (such as an opcode decoded outside the accelerator), the registers
     each command reads and writes, and its operand fields and payload forms. ``facts_dir`` may be an
-    already loaded :class:`FactSet`; the target then records no facts directory.
+    already loaded :class:`FactSet`. For a flat export, supply its original bundled package as
+    ``reference`` to check both the views and the ordered equations before joining RTL facts.
     """
     description = Path(description)
     if description.is_dir():
         description = binding_path(description)
     doc = binding_document(description)
+    if reference is not None and (description.suffix != ".json" or doc.get("spec", {}).get("path") != "."):
+        raise CommandBindingError("a reference requires an exported binding and its local snapshot")
     if doc.get("schema") not in {"merlin.command_binding", "merlin.cca_target", "merlin.isa_effects.v1"}:
         raise CommandBindingError(f"{description}: expected merlin.isa_effects.v1, merlin.command_binding or merlin.cca_target")
     facts = facts_dir if isinstance(facts_dir, FactSet) else FactSet.read(Path(facts_dir) / "facts.json")
@@ -484,9 +508,11 @@ def load_command_binding(description: Path, facts_dir: Path | FactSet, *, shared
         # A data-only target may borrow a word format. A controller binding
         # or an inferred hardware label must match the actual design and top.
         rtl = doc["spec"].get("rtl")
-        bound = rtl is not None or doc["schema"] == "merlin.isa_effects.v1" or spec_info.get("names_from_encoding")
-        if bound and ((facts.design, facts.top) != design.rtl
-                      or rtl is not None and (rtl.get("name"), rtl.get("top")) != design.rtl):
+        origin = design.rtl if reference is None else _snapshot_origin(reference, design, doc)
+        bound = (reference is not None or rtl is not None or doc["schema"] == "merlin.isa_effects.v1"
+                 or spec_info.get("names_from_encoding"))
+        if bound and ((facts.design, facts.top) != origin
+                      or rtl is not None and (rtl.get("name"), rtl.get("top")) != origin):
             raise CommandBindingError("RTL selectors require matching design and top")
         if bound:
             if width != rtl_width:

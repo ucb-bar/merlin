@@ -8,7 +8,7 @@ SPEC=examples/designs/gemmini/spec
 merlin design lint "$SPEC"
 ```
 
-Plain `lint` reads the source without running it. It catches layout errors such as a missing `ISA` export. `--python` runs Ruff and mypy. Both `--effects` and `inspect` execute the bundled design, so use them only with code you trust.
+Plain `lint` reads the source without running it. It catches layout errors such as a missing instruction class. `--python` runs Ruff and mypy. Both `--effects` and `inspect` execute the bundled design, so use them only with code you trust.
 
 ```sh
 merlin design lint "$SPEC" --python --effects

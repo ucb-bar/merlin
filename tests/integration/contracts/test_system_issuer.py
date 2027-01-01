@@ -271,6 +271,7 @@ def test_checked_call_frame_and_budget(linked_call):
     cluster, sources, elf, digest = linked_call
     call = invocation(digest, 1)
     for change in ({"elf_sha256": "0" * 64}, {"stack": [0, 2**32]}, {"initialize": {"mx_issue": "01"}},
+                   {"stack": [0x90000000, 0x90000800]}, {"data_space": "shared", "stack": [0, 4096]},
                    {"active": 0}, {"limit": False}, {"registers": {"scalar_register": {"0": 1}}},
                    {"return_pc": 0x10002110}, {"component": "absent"}):
         with pytest.raises(ValueError):

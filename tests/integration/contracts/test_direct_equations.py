@@ -70,8 +70,10 @@ def test_vector_register_probes_and_tampering(tmp_path):
     replay["test_vector_evidence"](design)
     path = out / report["vector_registers"]
     probes = json.loads(path.read_text())
-    assert len(probes) == 53
-    assert sum(row["cases"] for row in probes.values()) == 1789
+    strided = {f"{op}{bits}" for op in ("VLSE", "VSSE") for bits in (8, 16, 32, 64)}
+    assert all(probes[name]["cases"] == 16 for name in strided)
+    assert len(probes.keys() - strided) == 53
+    assert sum(probes[name]["cases"] for name in probes.keys() - strided) == 1789
     assert all(row["synthetic_width"] for row in probes.values())
     probes["VSRA_VV"]["example"]["values"][0] ^= 1
     path.write_text(json.dumps(probes))

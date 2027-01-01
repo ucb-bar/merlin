@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from merlin.contracts.formulas import maximum
+from merlin.contracts.hardware.bank_ports import RowWriters
 from merlin.contracts.hardware.configuration import DMA, RTL
 from merlin.contracts.hardware.geometry import Geometry
 from merlin.contracts.hardware.images import BlockImage
@@ -12,26 +14,34 @@ from merlin.contracts.hardware.qualification import (
     Sources,
     lines,
 )
-from merlin.contracts.hardware.storage import SRAM, BankedMemory, KiB
+from merlin.contracts.hardware.storage import BankedMemory, KiB, TileEntry
 from merlin.contracts.hardware.windows import ProductWindows, ResultPanels
 from merlin.contracts.isa.ports import HostPort
+from merlin.contracts.numerics.blocks import Index
+from merlin.contracts.numerics.declarations import BF16
 from merlin.contracts.views import Configuration, Record
 
 MESHES = (4, 8, 16, 32)
 FP8_MESHES = (8, 16, 32)
 PACKED_MESHES = (4, 8, 16)
 PROJECTION = "fp8"
-MODEL = "tiny"
 
 # The scale block counts elements. DMA widths and alignments count bytes.
 SCALE_BLOCK = 32
-ACCUMULATOR_LANE_BYTES = 8
+CONV_SLOTS = 2
 SCALE_DMA_BYTES = 32
 HOST_DMA = DMA(max_bytes=64, address_bits=40, beat_bytes=64, aligned_to=1)
 ADDRESS_BITS = HOST_DMA.address_bits
+# Scale and table transfers go directly to TileLink, bypassing the host TLB.
+PHYSICAL_BITS = 32
 OFFSET_BITS = 32
 SCALE_WORD_BYTES = 8
-RESULT_BITS = 16
+# The LUT loader assembles whole 64-bit words independently of the scale port.
+LUT_WORD_BYTES = 8
+LUT_TABLES_PER_BANK = 64
+# A queue per unit, with one write per bank. The fused operation adds a fifth stage.
+VPU_WRITERS = RowWriters("VPU_EXEC", "scratchpad", units=2, depth=8, stall_at=4, in_flight=5, interlock_read_banks=True)
+VISIBILITY = "Fence before host observation. Bind the selected MX hardware and platform completion event."
 
 XLEN = 64
 ROCC_OPCODE = 0x7B
@@ -52,10 +62,28 @@ IMAGE = BlockImage(
 )
 
 
+class Accumulator(BankedMemory):
+    """MxGeom.R keeps at least half a scale block of entries per row."""
+    entry = TileEntry(2, 2, BF16)
+
+    @staticmethod
+    def width(dim: Index, block: Index) -> Index:
+        return maximum(dim, block // 2)
+
+    @property
+    def entries_per_row(self) -> int:
+        return self.lanes(8 * self.entry.bytes)
+
+    @property
+    def columns(self) -> int:
+        return self.entries_per_row * self.entry.columns
+
+
 @dataclass(frozen=True)
 class MxGemminiConfig:
     dim: int = 16
     dma = HOST_DMA
+    scale_elements_per_half = 4096  # Logical capacity per operand, independent of bank placement.
 
     def __post_init__(self) -> None:
         if type(self.dim) is not int or self.dim not in MESHES:
@@ -67,14 +95,11 @@ class MxGemminiConfig:
         return BankedMemory(capacity, banks=4, row_bytes=self.dim, rtl="storage.ScratchpadBank.mem")
 
     @property
-    def accumulator_entries(self) -> int:
-        # MxGeom.R keeps at least half a scale block of entries in a physical word.
-        return max(self.dim, SCALE_BLOCK // 2)
-
-    @property
-    def accumulator(self) -> SRAM:
-        return SRAM(
-            64 * KiB, banks=None, row_bytes=ACCUMULATOR_LANE_BYTES * self.accumulator_entries,
+    def accumulator(self) -> Accumulator:
+        # Standalone uses two banks. ConfigsMx.mesh selects one for the resized arrays.
+        return Accumulator(
+            64 * KiB, banks=2 if self.dim == 16 else 1,
+            row_bytes=Accumulator.width(self.dim, SCALE_BLOCK) * Accumulator.entry.bytes,
             rtl="storage.AsymmetricTwoPortSyncMem.banks",
         )
 
@@ -95,12 +120,7 @@ class MxGemminiConfig:
 
     @property
     def codebook_tables(self) -> int:
-        return 64 if self.mixed_products else 0
-
-    @property
-    def scale_elements_per_half(self) -> int:
-        # Logical capacity per operand and per half, independent of bank placement.
-        return 4096
+        return LUT_TABLES_PER_BANK if self.mixed_products else 0
 
     @property
     def codebooks_per_half(self) -> int:
@@ -113,12 +133,13 @@ class MxGemminiConfig:
     @property
     def windows(self) -> ProductWindows:
         # LoopMatmul and ExecuteController share four quadrants of each result panel.
+        acc = self.accumulator
         panels = ResultPanels(
-            rows=2 * self.dim, columns=2 * self.accumulator_entries, rows_per_word=2,
-            full_column_groups=self.dim < self.accumulator_entries,
+            rows=acc.entry.rows * self.dim, columns=acc.columns, rows_per_word=acc.entry.rows,
+            full_column_groups=self.dim < acc.entries_per_row,
         )
         return ProductWindows(
-            group=SCALE_BLOCK, alignment=IMAGE.scale_word_bytes, result="bf16", result_bytes=RESULT_BITS // 8,
+            group=SCALE_BLOCK, alignment=IMAGE.scale_word_bytes, result="bf16", result_bytes=acc.entry.element.bits // 8,
             scale_elements_per_half=self.scale_elements_per_half, codebook_tables=self.codebook_tables,
             panels=panels, scale_count_bits=8,
         )
@@ -133,7 +154,7 @@ def configuration(cfg: MxGemminiConfig) -> Configuration:
 
     native_projection = cfg.windows.projection(cfg.dim, SELECTED.elements_per_byte, multiple_of_eight=True)
     geometry = Geometry(
-        mesh_dim=cfg.dim, projection=PROJECTION, model=MODEL,
+        mesh_dim=cfg.dim, projection=PROJECTION,
         scale_block=SCALE_BLOCK, row_address_bits=cfg.row_bits,
     )
     geometry.rows("scratchpad", cfg.scratchpad)
@@ -141,7 +162,7 @@ def configuration(cfg: MxGemminiConfig) -> Configuration:
     return geometry.export(
         IMAGE.namespace, platform={"native_projection": native_projection}, domains={"mesh_dim": MESHES},
         xlen=XLEN, rocc_opcode=ROCC_OPCODE, dma=cfg.dma,
-        vector_lanes=cfg.scratchpad.lanes(RESULT_BITS), bf16_results_per_row=cfg.accumulator.lanes(RESULT_BITS),
+        vector_lanes=cfg.scratchpad.lanes(BF16.bits), bf16_results_per_row=cfg.accumulator.lanes(BF16.bits),
         codebook_tables=cfg.codebook_tables, codebooks_per_half=cfg.codebooks_per_half,
         mixed_products=cfg.mixed_products, significand_fragment_bits=cfg.significand_fragment_bits,
         unresolved=(("Instruction field widths describe this selected snapshot. "
@@ -157,29 +178,37 @@ CIRCT = RTL(
 if CIRCT.commands != (f"{CIRCT.top}:{HOST.port}_*",):
     raise ValueError("extractor pin must match the host command bus")
 
-# The software-visible ordering fix postdates the VPU and storage evidence.
-CONTROLLER = Sources(CIRCT.name, "6ef699ba", "src/main/scala/gemmini")
-ISSUE = CONTROLLER.cite(
+RTL_SOURCES = Sources(CIRCT.name, "6ef699ba", "src/main/scala/gemmini")
+
+
+def controller(unit: str) -> str:
+    return f"{unit}.scala (gemmini {RTL_SOURCES.revision})"
+
+
+ISSUE = RTL_SOURCES.cite(
     "One ready grant per queue, subject to downstream readiness and dependencies",
     lines("ReservationStation.scala", (618, 646)),
     lines("Controller.scala", (1440, 1453), (1640, 1683)),
 )
-STORE_ORDER = CONTROLLER.cite(
+STORE_ORDER = RTL_SOURCES.cite(
     "mx_ordered_store_configs enabled, only stores that consume a setting wait for it",
     lines("GemminiConfigs.scala", (87, 87)),
     lines("Controller.scala", (1120, 1147), (1154, 1174), (1807, 1814), (1834, 1854)),
     lines("ReservationStation.scala", (441, 445), (495, 501)),
 )
-RTL_SOURCES = Sources(CIRCT.name, "573c801c", "src/main/scala/gemmini")
 VPU_PROFILE = Profile(
     schema="mx_gemmini.target_profile.v2", transport="rocket_rocc", qualification="structural_unqualified",
     revisions={IMAGE.revision_field: CIRCT.top, "mxgen_revision": "MxGen"},
-    sources=(RTL_SOURCES.file("GemminiISA.scala"), RTL_SOURCES.file("vpu/Vpu.scala")),
+    sources=(
+        "chipyard/GemminiConfigs.scala", RTL_SOURCES.file("ConfigsMx.scala"), RTL_SOURCES.file("GemminiISA.scala"),
+        RTL_SOURCES.file("vpu/Vpu.scala"), RTL_SOURCES.file("vpu/VpuMath.scala"),
+    ),
+    source_pins={"MxGemminiRocketConfig": "6e26b38f681deeed9fb2e486f41ad9523acde553a46922c14f8b10a904a5b558"},
 )
 
 
 def select_vpu(cfg: MxGemminiConfig, profile: Record) -> Selection:
-    """Only the DIM16 Rocket VPU profile has a placed backend."""
+    """The DIM16 Rocket build has two BF16 units, each processing one scratchpad row."""
     selected = VPU_PROFILE.select(profile)
     resources = Resources(selected)
     mesh = resources.has_geometry(mesh_rows=cfg.dim, mesh_columns=cfg.dim, tile_rows=1, tile_columns=1)
@@ -187,15 +216,17 @@ def select_vpu(cfg: MxGemminiConfig, profile: Record) -> Selection:
         raise ValueError("MX scalar compiler requires the DIM16 Rocket VPU geometry")
     scratchpad = cfg.scratchpad
     storage = resources.provides(
-        scratchpad_bytes=scratchpad.size, scratchpad_banks=scratchpad.banks, accumulator_bytes=cfg.accumulator.size,
+        scratchpad_bytes=scratchpad.size, scratchpad_banks=scratchpad.banks,
+        accumulator_bytes=cfg.accumulator.size, accumulator_banks=cfg.accumulator.banks,
     )
-    if resources.resource_count("vpu_config", "units") < 1 or scratchpad.row_bytes != cfg.dim or not storage:
+    units = resources.resource_count("vpu_config", "units")
+    lanes = resources.resource_count("vpu_config", "lanes")
+    if units != VPU_WRITERS.units or lanes != scratchpad.lanes(BF16.bits) or not storage:
         raise ValueError("MX VPU profile and selected design disagree on storage or VPU resources")
     return selected
 
 
 UNRESOLVED = (
-    "The source host profile specifies accumulator row capacity but not its bank partition.",
     "The native loop owns weight reuse; a software-visible PE weight-slot count is unspecified.",
     (
         "Native projection uses separate scale and codebook windows per loop half. See "
@@ -218,15 +249,19 @@ MODEL_LIMITS = ModelLimit(IMAGE.model, "sims/functional.json#options/0/binaries/
 
 EFFECT_SOURCES = [
     RTL_SOURCES.cite("tiled A, B end, shared accumulator groups and scratchpad stores",
-                     lines("LoopMatmul.scala", (442, 478), (1623, 1640), (1908, 1955), (2016, 2027))),
+                     lines("LoopMatmul.scala", (441, 473), (1623, 1625), (1674, 1684), (1991, 1996), (2104, 2126))),
     RTL_SOURCES.cite("E8M0 transfer and K group addressing",
-                     lines("Controller.scala", (470, 488)), lines("ScaleFactorMem.scala", (236, 250))),
+                     lines("Controller.scala", (456, 493)),
+                     lines("ScaleFactorMem.scala", (133, 150), (223, 227), (244, 270))),
     RTL_SOURCES.cite("opposite activation half for matmul, half zero for SPAD_REQUANT",
-                     lines("MxRequantizer.scala", (647, 699))),
+                     lines("MxRequantizer.scala", (600, 615), (640, 658)),
+                     lines("SpadRequant.scala", (28, 53))),
+    RTL_SOURCES.cite("VPU row operands, writeback, dependencies and bank arbitration",
+                     lines("vpu/Vpu.scala", (10, 24), (36, 55), (140, 153), (205, 223)),
+                     lines("ReservationStation.scala", (421, 431), (513, 515), (526, 539)),
+                     lines("Scratchpad.scala", (770, 814), (1007, 1013))),
     f"CIRCT: {CONFIG.scale_memory.rtl} and {CONFIG.accumulator.rtl}",
     "spec/isa_encoding.py: VPU_OPS selectors 3 and 4",
     "spec/sw.py: MxGemminiSoftware.vector",
     f"CIRCT: {CONFIG.scratchpad.rtl}",
-    RTL_SOURCES.file("SpadRequant.scala") + ": SpadRequantRows, for full non-LUT E4M3 tiles",
-    RTL_SOURCES.file("MxRequantizer.scala") + f": group * M_rows + row, with {SCALE_DMA_BYTES}-byte scale DMA words",
 ]

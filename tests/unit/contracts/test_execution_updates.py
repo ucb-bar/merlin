@@ -2,11 +2,13 @@
 
 import pytest
 
-from merlin.contracts.architecture import Execution, StoreUpdates
+from merlin.contracts.architecture import Execution
+from merlin.contracts.isa.issue_rules import disabled
 from merlin.contracts.isa.rocc import (
     Command,
     InstructionCatalog,
     SourceRegisters,
+    family,
     packed,
     word,
 )
@@ -19,13 +21,21 @@ def test_ordered_writers_are_distinct_from_dispatch_time_changes():
         CLEAR = Command(2, SourceRegisters())
         OLD = Command(3, SourceRegisters())
 
-    isa = InstructionCatalog(encoding=Layout())
-    setup = isa.family(Layout.rocc)
-    setup(Layout.SET, "Update the destination")
-    setup(Layout.CLEAR, "Clear pending status")
-    setup(Layout.OLD, "No longer available", availability="disabled")
-    destination = StoreUpdates(destination=isa.step("SET", partial=0))
-    flag = StoreUpdates(flag=isa.step("CLEAR"))
+    class Control(InstructionCatalog, encoding=Layout):
+        OLD = disabled("No longer available")
+
+        @family
+        def settings(self, op):
+            self.command(op.SET, "Update the destination")
+            self.command(op.CLEAR, "Clear pending status")
+
+    isa = Control()
+    destination = {"destination": (isa.step("SET", partial=0),)}
+    flag = {"flag": (isa.step("CLEAR"),)}
+
+    def updates(*steps):
+        return Execution.fenced(isa, ingress="host", source="test", ordered={"state": steps}, visibility="Fence")
+
     protocol = Execution.fenced(
         isa, ingress="host", source="test", ordered=destination, dispatched=flag, visibility="Wait for host visibility."
     ).protocol
@@ -38,6 +48,8 @@ def test_ordered_writers_are_distinct_from_dispatch_time_changes():
     with pytest.raises(ValueError, match="both ordered"):
         Execution.fenced(isa, ingress="host", source="test", ordered=destination, dispatched=destination, visibility="Fence")
     with pytest.raises(ValueError, match="unavailable"):
-        StoreUpdates(unknown=isa.step("OLD")).bind(isa)
+        updates(isa.step("OLD"))
     with pytest.raises(ValueError, match="guard"):
-        StoreUpdates(flag=isa.step("SET", partial=2)).bind(isa)
+        updates(isa.step("SET", partial=2))
+    with pytest.raises(ValueError, match="at least one writer"):
+        updates()

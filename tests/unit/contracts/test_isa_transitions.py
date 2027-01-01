@@ -21,7 +21,6 @@ from merlin.contracts.isa.transitions import (
     NoProgress,
     launch,
     validate,
-    wait,
 )
 from merlin.oot import spec_test
 from merlin.oot.grading import dispatch_commands, pass_checks
@@ -31,7 +30,25 @@ from merlin.testgen.qualification.suite import encodings
 from merlin.verification.command_stream import Refuted
 
 
-def engine():
+def test_shared_body_keeps_distinct_mnemonics_and_decode_order():
+    class Layout:
+        LEFT = Command(7, rs1=(bits("index", 3, 0),))
+        RIGHT = Command(3, rs1=(bits("index", 3, 0),))
+        SELECT = Command(1)
+
+    def latch():
+        "Latch an index."
+
+    catalog = InstructionCatalog()
+    command = catalog.family(word(0x2B, xlen=32))
+    command(Layout.LEFT, latch)
+    command(Layout.RIGHT, latch)
+    with pytest.raises(ValueError, match="fixed layout"):
+        command(Layout.SELECT, latch)
+    assert [(op.name, op.payloads[0].name) for op in catalog.instructions] == [("LEFT", "left"), ("RIGHT", "right")]
+
+
+def engine(*, isolate=False):
     class Layout:
         SET = Command(3, rs1=(bits("size", 3, 0), bits("flag", 7)))
         GO = Command(4, rs1=(bits("id", 3, 0),))
@@ -41,8 +58,28 @@ def engine():
     command = catalog.family(word(0x2B, xlen=32))
     command(Layout.SET, effect="Latch the extent and flag.")
     command(Layout.GO, effect="Consume one slot.")
+    if isolate:
+        catalog.issue.isolate("SET", when=Symbols().size == 15)
     rule = launch(["SET"], slots=2, resets={"SET.flag": 0})
     return {"instructions": catalog.build(), "controllers": {"GO": rule}}
+
+
+def test_only_the_last_extent_requires_an_isolated_issue():
+    isa = engine(isolate=True)
+    c = Controllers(isa)
+    c.issue(0, "SET", {"size": 14, "flag": 0})
+    c.issue(1, "GO", {"id": 0})
+    with pytest.raises(ValueError, match="fence required"):
+        c.issue(2, "SET", {"size": 15, "flag": 0})
+    c.live.fence()
+    c.issue(3, "SET", {"size": 15, "flag": 0})
+    with pytest.raises(ValueError, match="fence required"):
+        c.issue(4, "GO", {"id": 0})
+    c.live.fence()
+    assert c.issue(5, "GO", {"id": 0})["values"]["SET.size"] == 15
+    isa["instructions"][0]["payloads"][0]["isolate_when"] = "typo == 15"
+    with pytest.raises(ValueError, match="typo"):
+        validate(isa)
 
 
 def test_ignored_and_reserved_on_one_payload():
@@ -68,6 +105,22 @@ def test_ignored_and_reserved_on_one_payload():
         bad[0]["payloads"][0]["registers"][0]["padding"]["reserved_zero"] = mask
         with pytest.raises(ValueError, match="classify"):
             validate_modes(bad)
+
+
+def test_a_selector_must_be_an_encodable_field_value():
+    modes = engine()["instructions"]
+    form = modes[0]["payloads"][0]
+    size = form["registers"][0]["fields"][0]
+    size.update(minimum=1, maximum=3, step=2)
+    form["selector"] = {"register": "rs1", "field": "size", "value": 2}
+    validate_modes(modes)
+    for value in (0, 1, 2.0, 4):
+        form["selector"]["value"] = value
+        with pytest.raises(ValueError, match="selector"):
+            validate_modes(modes)
+    size["maximum"] = 1
+    with pytest.raises(ValueError, match="empty field domain"):
+        validate_modes(modes)
 
 
 def test_word_policy_and_unclassified_coverage():
@@ -104,6 +157,35 @@ def test_slot_requirements_follow_encoded_writes_and_reject_misalignment():
     for value in (1, 14):
         changed = [*events[:1], dict(events[1], rs1=value), *events[2:]]
         assert command_available(design, None, decoded(design, changed)).status == "fail"
+
+
+def test_setting_read_during_expansion_survives_a_partial_update():
+    from merlin.oot.grading.command_checks import command_available
+
+    isa = engine()
+    mode = deepcopy(isa["instructions"][0])
+    mode.update(id="MODE", match=(5 << 25) | 0x2B, priority=2)
+    isa["instructions"].append(mode)
+    rule = {"when": {"flag": 0}, "fields": ["size"]}
+    isa["controllers"]["GO"]["hold_until_fence"] = {"MODE.set": rule}
+    design = SimpleNamespace(isa=isa)
+    trace = SimpleNamespace(events=[])
+
+    def push(name, value):
+        word = encode(isa["instructions"], name, {"rs1": 1, "rs2": 0, "rd": 0, "xs1": 1, "xs2": 0, "xd": 0})
+        trace.events.append({"op": "rocc", "pc": 0, "insn": word, "rs1": value, "rs2": 0})
+        return command_available(design, trace, decoded(design, trace.events)).status
+
+    push("MODE", 3)
+    push("GO", 0)
+    assert push("MODE", 128 | 7) == "pass"
+    assert push("MODE", 3) == "pass"
+    assert push("MODE", 7) == "fail"
+    trace.events.insert(-1, {"op": "fence"})
+    assert push("MODE", 3) == "pass"
+    rule["fields"] = ["missing"]
+    with pytest.raises(ValueError, match="live fields"):
+        Controllers(isa)
 
 
 def test_progress_is_checked_before_consuming_a_slot():
@@ -177,7 +259,7 @@ def test_disabled_source_cannot_inject_reserved_bits():
 @pytest.mark.parametrize("rule", [
     launch(["SET"], slots=0), launch(["SET", "SET"], slots=2), launch(["MISSING"], slots=1),
     launch(["SET"], slots=1, resets={"SET.flag": 2}), launch(["SET"], slots=1, resets={"GO.id": 0}),
-    launch(["SET"], slots=1, resets={"SET.typo": 0}), wait(["SET"], channel="port"),
+    launch(["SET"], slots=1, resets={"SET.typo": 0}), {"kind": "wait", "issues": ["SET"], "channel": "port", "initial": {}},
 ])
 def test_invalid_controller(rule):
     with pytest.raises(ValueError):

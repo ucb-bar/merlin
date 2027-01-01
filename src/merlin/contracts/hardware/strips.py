@@ -5,8 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 
-from ..isa.encoding import validate_fields
-from ..isa.fields import OperandField
+from ..isa.fields import OperandField, validate_fields
 from ..views import Record
 
 
@@ -30,6 +29,7 @@ class StripControl:
     maximum_bits: int
     mask_register: int
     restart: bool
+    alternate: OperandField | None = None
 
     def __post_init__(self) -> None:
         fields = self.fields
@@ -38,7 +38,7 @@ class StripControl:
             raise ValueError("expected contiguous vector mode fields")
         validate_fields((f.record() for f in fields), 64)
         if (self.tails.width != 1 or self.masked.width != 1 or not 2 <= self.group.bit_width <= 4
-                or self.width.bit_width > 4):
+                or self.width.bit_width > 4 or (self.alternate and self.alternate.width != 1)):
             raise ValueError("expected one-bit policies and bounded vector exponents")
         if (any(type(n) is not int or n not in (8, 16, 32, 64) for n in (self.minimum_bits, self.maximum_bits))
                 or self.maximum_bits < self.minimum_bits
@@ -50,8 +50,17 @@ class StripControl:
             raise ValueError("expected a mask register and an explicit restart policy")
 
     @property
-    def fields(self) -> tuple[OperandField, ...]:
+    def base_fields(self) -> tuple[OperandField, ...]:
         return self.width, self.group, self.tails, self.masked
+
+    @property
+    def fields(self) -> tuple[OperandField, ...]:
+        return (*self.base_fields, self.alternate) if self.alternate is not None else self.base_fields
+
+    @property
+    def alternate_mask(self) -> int:
+        """A format extension can give an otherwise valid base mode another meaning."""
+        return 1 << self.alternate.offset if self.alternate else 0
 
     @property
     def bits(self) -> int:
@@ -82,7 +91,7 @@ class StripControl:
     def decode(self, raw: int) -> tuple[int, Fraction, bool, bool]:
         if type(raw) is not int or raw < 0:
             raise ValueError("expected an unsigned vector mode word")
-        width, group, tails, masked = (raw >> f.offset & ((1 << f.bit_width) - 1) for f in self.fields)
+        width, group, tails, masked = (raw >> f.offset & ((1 << f.bit_width) - 1) for f in self.base_fields)
         sign = 1 << (self.group.bit_width - 1)
         ratio = Fraction(2) ** ((group ^ sign) - sign)
         bits = self.minimum_bits << width
@@ -93,12 +102,14 @@ class StripControl:
     def record(self) -> Record:
         return {"width": self.width.record(), "group": self.group.record(), "tails": self.tails.record(),
                 "masked": self.masked.record(), "minimum_bits": self.minimum_bits, "maximum_bits": self.maximum_bits,
-                "mask_register": self.mask_register, "restart": self.restart}
+                "mask_register": self.mask_register, "restart": self.restart,
+                **({"alternate": self.alternate.record()} if self.alternate else {})}
 
     @classmethod
     def read(cls, row: Record) -> StripControl:
         try:
             result = cls(**{key: OperandField(**row[key]) for key in ("width", "group", "tails", "masked")},
+                         alternate=OperandField(**row["alternate"]) if "alternate" in row else None,
                          minimum_bits=row["minimum_bits"], maximum_bits=row["maximum_bits"],
                          mask_register=row["mask_register"], restart=row["restart"])
         except (TypeError, KeyError) as error:

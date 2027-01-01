@@ -23,11 +23,11 @@ def shared(tmp_path, monkeypatch):
     monkeypatch.setattr(compiler, "bind", forbidden)
     monkeypatch.setattr(word_image, "bind", forbidden)
 
-    def analyze(name, facts, **inputs):
+    def analyze(name, facts, *, write_cursors_at_origin=False, **inputs):
         source, = inputs.values()
         directory = tmp_path / source.parent.name / source.stem
         lift = api.lift(target=DESIGNS / name / "spec", facts=facts, out=directory,
-                        shared_only=True, html=False, **inputs)
+                        shared_only=True, html=False, write_cursors_at_origin=write_cursors_at_origin, **inputs)
         assert {"block_object", "word_image"}.isdisjoint(lift["target"]["spec"])
         observation = api.analyze(directory, directory)["candidate"]
         assert observation["path"]["complete"] and not observation["path"]["assumptions"]
@@ -68,7 +68,7 @@ def test_residency_pair_without_provider(shared):
     reads = []
     for variant in ("reload", "resident"):
         elf = root / variant / "pair.elf"
-        lift, observation = shared("mx_gemmini", facts, elf=elf)
+        lift, observation = shared("mx_gemmini", facts, elf=elf, write_cursors_at_origin=True)
         with gzip.open(elf.parent / "commit.log.gz", "rt", errors="replace") as lines:
             trace = oracle.commands(lines, entry=load_elf(elf).symbols["main"])
         checked = oracle.compare(trace, lift)
@@ -116,8 +116,9 @@ def test_declared_pool_geometry_and_unknown_store_modes():
     target = load_target(DESIGNS / "gemmini/spec", retained("MERLIN_GEMMINI_FACTS"))
     writes = target.memory_writes["STORE_CMD"]
     settings = dict(pool_size=2, pool_stride=2, upper_padding=0, left_padding=0, pool_out_rows=2,
-                    pool_out_columns=3, pool_out_dim=5, out_rows=4, out_columns=6, host_stride_bytes=16)
-    operands = dict(source_read_full=0, source_is_accumulator=1, source_row=16, source_columns=8, host_address=256)
+                    pool_out_columns=3, pool_out_dim=5, out_rows=4, out_columns=6, host_stride_bytes=16, activation=0)
+    operands = dict(source_read_full=0, source_is_accumulator=1, source_row=16, source_columns=8,
+                    source_norm_command=0, host_address=256)
 
     def footprint(config=settings, **changes):
         values = {f"CONFIG_CMD.store.{key}": value for key, value in config.items()}
@@ -139,6 +140,8 @@ def test_declared_pool_geometry_and_unknown_store_modes():
         assert "unbounded" in footprint(settings | change)
     assert "unbounded" in footprint(source_row=511)
     assert "unbounded" in footprint(source_read_full=1)
+    assert "unbounded" in footprint(source_norm_command=None)
+    assert "unbounded" in footprint(settings | {"activation": 2})
 
 
 def test_resume_checked_commands_without_repeating_scheduling(tmp_path):
@@ -168,7 +171,10 @@ def test_resume_checked_commands_without_repeating_scheduling(tmp_path):
 ])
 def test_portable_controller_has_the_same_bound_effects_without_plugins(tmp_path, design, key):
     from merlin.contracts.cli import main
-    from merlin.contracts.isa.command_binding import binding_document
+    from merlin.contracts.isa.command_binding import (
+        CommandBindingError,
+        binding_document,
+    )
     from merlin.tools.cca.lifting import load_target
 
     spec, facts = DESIGNS / design / "spec", retained(key)
@@ -176,11 +182,18 @@ def test_portable_controller_has_the_same_bound_effects_without_plugins(tmp_path
     assert main(["export", str(spec), "--out", str(exported)]) == 0
     assert binding_document(exported) == binding_document(spec)
     original = load_target(spec, facts, shared_only=True)
-    portable = load_target(exported, facts)
+    with pytest.raises(CommandBindingError, match="matching design and top"):
+        load_target(exported, facts)
+    portable = load_target(exported, facts, reference=spec)
     assert "publication_sha256" not in portable.spec
     assert original.effect_identity == portable.effect_identity
     assert original.spec["sha256"] == portable.spec["sha256"]
     assert original.roles == portable.roles
+    changed = binding_document(exported)
+    changed["machine"]["object_base"] = 0x1234
+    (exported / "command-binding.json").write_text(json.dumps(changed))
+    with pytest.raises(CommandBindingError, match="reference command binding"):
+        load_target(exported, facts, reference=spec)
 
 
 def test_rtl_selector_width_must_match_isa():

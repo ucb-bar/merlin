@@ -254,6 +254,10 @@ def _transfers(cpu: VectorRegisters, config: str, name: str) -> list[Record]:
             cpu.vectors.write(control.mask_register, data, [0x55 * ((1 << element) - 1) // 255] * data.capacity)
             args = {binding.registers: reg, binding.base: 1, rule.segments_minus_one: count - 1,
                     rule.bypass: int(not masked)}
+            pitch = count + int(rule.byte_stride is not None)
+            if rule.byte_stride:
+                args[rule.byte_stride] = 2
+                cpu.scalars[2] = pitch * size
             if rule.ordered_index:
                 idx = next((i for i in fields[rule.ordered_index].domain(xlen=cpu.xlen)
                             if i != control.mask_register and i not in range(reg, reg + count)), None)
@@ -262,7 +266,7 @@ def _transfers(cpu: VectorRegisters, config: str, name: str) -> list[Record]:
                 args[rule.ordered_index] = idx
                 cpu.vectors.write(idx, data, [max(0, length - 1 - i) * count * size for i in range(data.capacity)])
             word = encode(cpu.modes, name, args)
-            initial = bytearray((37 * i + 3) % 256 for i in range(data.capacity * count * size))
+            initial = bytearray((37 * i + 3) % 256 for i in range(data.capacity * pitch * size))
             window = MemoryWindow(base, initial.copy())
             matrix = []
             for j in range(count):
@@ -277,7 +281,8 @@ def _transfers(cpu: VectorRegisters, config: str, name: str) -> list[Record]:
                 i, j = divmod(record, count)
                 if i >= length or (masked and i % 2):
                     continue
-                offset = ((length - 1 - i) * count + j if rule.ordered_index else record) * size
+                row_index = length - 1 - i if rule.ordered_index else i
+                offset = (row_index * pitch + j) * size
                 span = slice(offset, offset + size)
                 if binding.store:
                     expected[span] = matrix[j][i].to_bytes(size, rule.byteorder)
@@ -290,6 +295,8 @@ def _transfers(cpu: VectorRegisters, config: str, name: str) -> list[Record]:
                           "active": hex(outcome.activity.active), "accesses": len(outcome.accesses),
                           "bytes": size * len(outcome.accesses), "registers": matrix,
                           "memory_sha256": canonical_sha256(list(expected))})
+            if rule.byte_stride:
+                cases[-1]["stride_bytes"] = pitch * size
     if not cases:
         raise ValueError("no disjoint vector memory witness")
     return cases

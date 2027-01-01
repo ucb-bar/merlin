@@ -47,7 +47,8 @@ def test_a_compiler_for_the_accelerator_passes(tmp_path, capsys):
 def test_a_compiler_for_the_host_core_fails(tmp_path, capsys):
     verdict = _verdict(make_compiler(tmp_path / "r"), tmp_path, capsys, "--count", "2")
     assert not verdict["passed"]
-    assert all("no product row reached a readout" in c["detail"] for c in verdict["checks"])
+    assert all("issued no accelerator command" in c["detail"] for c in verdict["checks"])
+    assert list(verdict["metrics"]["commands_by_program"].values()) == [0, 0]
 
 
 def test_commands_issued_beside_a_host_computation_do_not_pass(tmp_path, capsys):
@@ -60,3 +61,8 @@ def test_commands_issued_beside_a_host_computation_do_not_pass(tmp_path, capsys)
     verdict = _verdict(repo, tmp_path, capsys, "--count", "2")
     assert not verdict["passed"]
     assert all("no product row reached a readout" in c["detail"] for c in verdict["checks"]), verdict["checks"]
+    metrics = verdict["metrics"]
+    assert list(metrics["commands_by_program"].values()) == [1, 1]
+    assert not metrics["host_right_by_program"]
+    for witness, in metrics["witnesses_by_program"].values():
+        assert witness["numerical"] and witness["trace"]["product_readouts"] == 0

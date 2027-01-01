@@ -7,10 +7,15 @@ from collections.abc import Mapping
 
 from ..formulas import Formula
 from ..views import Record
-from .automata import Automaton
 from .effect_expression import Expr
 from .encoding import decode, decode_payload
 from .fields import OperandField
+from .live_settings import (
+    LiveSettings,
+    isolation_guards,
+    issue_forms,
+    validate_settings,
+)
 from .operands import commands, references
 from .rotations import Partitioning, Rotation
 
@@ -36,9 +41,45 @@ def launch(configured_by: list[str] | tuple[str, ...], *, slots: int, resets: Fi
             **({"rotation": rotation.record()} if rotation is not None else {})}
 
 
-def wait(issues: list[str] | tuple[str, ...], *, channel: str, initial: Fields | None = None) -> Record:
-    """A wait completes all earlier issues on its channel. Setting reads come from ISA operands."""
-    return {"kind": "wait", "issues": list(issues), "channel": channel, "initial": dict(initial or {})}
+class ChannelRing:
+    """A wait releases its channel and the slot assigned at issue. Only issues move the cursor."""
+
+    def __init__(self, wait: str, channel: str, slots: int) -> None:
+        if type(slots) is not int or slots < 1:
+            raise ValueError(f"{wait}: expected a positive number of ring slots")
+        self.wait = wait
+        self.channel = channel
+        self.slots = slots
+        self.cursor = 0
+        self.live: dict[int, int] = {}
+
+    def distances(self) -> dict[int, int]:
+        """Issues remaining before each occupied slot reaches the cursor."""
+        return {tag: (slot - self.cursor) % self.slots for tag, slot in self.live.items()}
+
+    def observe(self, command: str, fields: Mapping[str, int]) -> None:
+        tag = fields.get(self.channel)
+        if type(tag) is not int or tag < 0:
+            raise ValueError(f"{command}: expected a constant {self.channel}")
+        if command == self.wait:
+            self.live.pop(tag, None)
+            return
+        if tag in self.live:
+            raise ValueError(f"{command}: channel {tag} still awaits {self.wait}")
+        if self.cursor in self.live.values():
+            raise ValueError(f"{command}: ring slot {self.cursor} still awaits {self.wait}")
+        self.live[tag] = self.cursor
+        self.cursor = (self.cursor + 1) % self.slots
+
+
+def channel_rings(controllers: Record) -> dict[str, ChannelRing]:
+    """Index the same ring by every instruction that advances or drains it."""
+    rings = {}
+    for name, rule in controllers.items():
+        if rule["kind"] == "wait" and "ring_slots" in rule:
+            ring = ChannelRing(name, rule["channel"], rule["ring_slots"])
+            rings.update(dict.fromkeys([name, *rule["issues"]], ring))
+    return rings
 
 
 def _layouts(isa: Record) -> dict[str, Record | None]:
@@ -83,33 +124,34 @@ def validate(isa: Record, memories: Record | None = None) -> None:
     rules = isa.get("controllers", {})
     if not isinstance(rules, dict):
         raise ValueError("expected controller declarations keyed by command")
+    isolation_guards(issue_forms(isa))
     if not rules:
         return
     layouts = _layouts(isa)
     taken: set[str] = set()
-    settings = set()
+    settings: set[str] = set()
     settings_defaults: Fields = {}
     native = {row["id"]: row for row in isa["instructions"]}
     for command, rule in rules.items():
         kind = rule.get("kind") if isinstance(rule, dict) else None
-        if kind == "machine":
-            events = Automaton(rule, layouts).edges.keys()
-            if command not in events or taken.intersection(events):
-                raise ValueError(f"{command}: machine must own its key and exclusive commands")
-            taken.update(events)
-            continue
         if kind == "launch":
-            if (set(rule) - {"progress", "rotation", "requires"} != {"kind", "configured_by", "slots", "resets"}
+            optional = {"progress", "rotation", "requires", "hold_until_fence"}
+            if (set(rule) - optional != {"kind", "configured_by", "slots", "resets"}
                     or type(rule["slots"]) is not int or rule["slots"] <= 0):
                 raise ValueError(f"{command}: invalid launch controller")
+            if "hold_until_fence" in rule:
+                validate_settings(isa, command, rule["hold_until_fence"])
+                settings.update(key.partition(".")[0] for key in rule["hold_until_fence"])
             if "progress" in rule:
                 guard = Expr(rule["progress"], set(layouts.get(command) or {}))
                 if not guard.names:
                     raise ValueError(f"{command}: expected progress to depend on launch fields")
             inputs, defaults = rule["configured_by"], rule["resets"]
         elif kind == "wait":
-            if set(rule) != {"kind", "issues", "channel", "initial"} or not isinstance(rule["channel"], str):
+            if set(rule) - {"ring_slots"} != {"kind", "issues", "channel", "initial"} or not isinstance(rule["channel"], str):
                 raise ValueError(f"{command}: invalid channel controller")
+            if "ring_slots" in rule:
+                ChannelRing(command, rule["channel"], rule["ring_slots"])
             inputs, defaults = rule["issues"], rule["initial"]
         else:
             raise ValueError(f"{command}: unknown controller kind")
@@ -172,20 +214,18 @@ class Controllers:
         self.cursor: defaultdict[str, int] = defaultdict(int)
         self.banks: dict[tuple[str, int], State] = {}
         self.pending: defaultdict[tuple[str, int], list[int]] = defaultdict(list)
+        self.rings = channel_rings(self.rules)
+        self.live = LiveSettings.from_isa(isa)
         self.current: State = {}
         self.reads: dict[str, list[str]] = {}
         self.writes: defaultdict[str, set[str]] = defaultdict(set)
-        self.machines: dict[str, Automaton] = {}
         self.partition: dict[str, Partitioning] = {}
         self.positions: dict[str, dict[str, int | None]] = {}
         self.requirements: dict[str, Expr] = {}
         self.progress: dict[str, Expr] = {}
         self.domains: dict[str, dict[str, range]] = {}
         for name, rule in self.rules.items():
-            if rule["kind"] == "machine":
-                machine = self.machines[name] = Automaton(rule, layouts)
-                self.owner.update(dict.fromkeys(machine.edges, name))
-            elif rule["kind"] == "launch":
+            if rule["kind"] == "launch":
                 self.owner.update(dict.fromkeys(rule["configured_by"], name))
                 if "requires" in rule:
                     self.requirements[name] = _requirement(rule, name, layouts)
@@ -238,8 +278,8 @@ class Controllers:
 
     def issue_word(self, step: int, word: int, *, registers: Mapping[str, int] | None = None,
                    scalar: Mapping[int, int] | None = None) -> Record | None:
-        command, fields, _, _ = self.resolve(word, registers=registers, scalar=scalar)
-        return self.issue(step, command, fields)
+        command, fields, form, _ = self.resolve(word, registers=registers, scalar=scalar)
+        return self.issue(step, command, fields, form=form)
 
     def check_progress(self, command: str, fields: Mapping[str, int]) -> None:
         """Check the launch without selecting, resetting or advancing a slot."""
@@ -254,7 +294,7 @@ class Controllers:
             if ready != 1:
                 raise ValueError(f"{command}: indeterminate launch progress ({guard.text})")
 
-    def issue(self, step: int, command: str, fields: Mapping[str, int]) -> Record | None:
+    def issue(self, step: int, command: str, fields: Mapping[str, int], *, form: str | None = None) -> Record | None:
         """Fields are resolved command operands, including the values read from scalar registers."""
         if command not in self.modes:
             raise ValueError(f"unknown instruction {command}")
@@ -262,20 +302,23 @@ class Controllers:
             if any(type(fields.get(key.partition(".")[2])) is not int for key in self.writes[command]):
                 raise ValueError(f"{command}: incomplete setting")
             updates = {key: (fields[key.partition(".")[2]], step) for key in self.writes[command]}
+            self.live.observe(command, form, fields)
             self.current.update(updates)
             return {"action": "configure", "fields": sorted(updates)}
         owner = self.owner.get(command, command)
         rule = self.rules.get(owner)
         if rule is None:
+            self.live.observe(command, form, fields)
             return None
-        if rule["kind"] == "machine":
-            return self.machines[owner].issue(command, fields)
         if rule["kind"] == "wait":
             channel = fields.get(rule["channel"])
             layout = self.layouts[command][rule["channel"]]
             if type(channel) is not int or not 0 <= channel < 1 << layout["width"]:
                 raise ValueError(f"{command}: invalid channel")
             port = owner, channel
+            self.live.observe(command, form, fields)
+            if command in self.rings:
+                self.rings[command].observe(command, fields)
             if command == owner:
                 return {"action": "complete", "channel": channel, "issues": self.pending.pop(port, [])}
             self.pending[port].append(step)
@@ -292,12 +335,14 @@ class Controllers:
             self.banks[owner, slot] = {k: (v, None) for k, v in rule["resets"].items()}
         bank = self.banks[owner, slot]
         if owner != command:
+            self.live.observe(command, form, fields)
             bank[command] = (1, step)
             bank.update({f"{command}.{k}": (value, step) for k, value in fields.items()})
             return {"action": "configure", "slot": slot}
         snapshot = _snapshot(bank, [*rule["configured_by"], *bank])
         if command in self.requirements and self.requirements[command]({**snapshot["values"], **fields}) != 1:
             raise InvalidSettings(f"{command}: slot {slot} does not establish {self.requirements[command].text}")
+        self.live.observe(command, form, fields)
         if command in self.partition:
             snapshot["rotation"] = self.partition[command].sample(
                 self.positions[command], {**snapshot["values"], **fields},

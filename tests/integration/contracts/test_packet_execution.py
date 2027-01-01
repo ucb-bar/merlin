@@ -140,11 +140,22 @@ def test_lane_writeback(function, immediate, reset):
     assert replay(design, packets, images) == images | {"output": expected}
 
 
+def test_immediate_reads_a_physical_row_without_using_its_contents():
+    design = load_design("examples/designs/vta/spec")
+    packets, images, expected = lane_program(2, -7, 0)
+    # Both destinations have initial data. The last accumulator row does not.
+    images["microcode"] = b"".join(struct.pack("<I", dst | (2047 << 11)) for dst in (0, 1))
+    assert replay(design, packets, images)["output"] == expected
+    live = (*packets[:2], change(packets[2], use_immediate=0), *packets[3:])
+    with pytest.raises(ValueError, match="uninitialized"):
+        replay(design, live, images)
+
+
 def test_declared_token_depth():
     from merlin.contracts.isa.pipeline import Pipeline
 
     design = load_design("examples/designs/vta/spec")
-    assert {ch.capacity for ch in Pipeline.read(design).channels()} == {8}
+    assert {ch.capacity for ch in Pipeline.read(design).channels()} == {1024}
 
     def burst(n):
         # Both queues signal before consuming anything. Each releases the other
@@ -158,12 +169,16 @@ def test_declared_token_depth():
             packet("FINISH", pop_prev=1),
         )
 
+    config = design.software["programming"]["packet_pipeline"]
+    assert len(plan(design, burst(9))) == 38
+    # Exercise the smaller stream configuration used in C simulation.
+    config["token_depth"] = 8
     assert len(plan(design, burst(8))) == 34
     with pytest.raises(ValueError, match="FIFO capacity"):
         plan(design, burst(9))
-    config = design.software["programming"]["packet_pipeline"]
-    config["token_depth"] = 9
-    assert len(plan(design, burst(9))) == 38
+    del config["token_depth"]
+    with pytest.raises(ValueError, match="positive token FIFO"):
+        plan(design, burst(9))
     config["token_depth"] = False
     with pytest.raises(ValueError, match="positive token FIFO"):
         design.validate()
@@ -272,7 +287,7 @@ def test_reject_silent_buffer_construction_and_reversed_retirement():
 def test_starved_fetcher_blocks_an_otherwise_ready_producer():
     design = load_design("examples/designs/vta/spec")
     config = design.software["programming"]["packet_pipeline"]
-    assert config["queue_depth"] == 8
+    assert config["queue_depth"] == 512
 
     def burst(n):
         return (
@@ -283,12 +298,13 @@ def test_starved_fetcher_blocks_an_otherwise_ready_producer():
             packet("FINISH", pop_prev=1),
         )
 
-    # The head has left the FIFO to wait for its token. Eight more fit.
-    assert plan(design, burst(9))[0].parents == (9,)
+    # The head has left the FIFO to wait for its token. Another 512 fit.
+    assert plan(design, burst(513))[0].parents == (513,)
     with pytest.raises(ValueError, match="command FIFO capacity"):
-        plan(design, burst(10))
-    config["queue_depth"] = 9
-    assert plan(design, burst(10))[0].parents == (10,)
+        plan(design, burst(514))
+    del config["queue_depth"]
+    with pytest.raises(ValueError, match="positive command FIFO"):
+        plan(design, burst(514))
     config["queue_depth"] = False
     with pytest.raises(ValueError, match="positive command FIFO"):
         design.validate()

@@ -166,7 +166,15 @@ def machine_files(design) -> dict[str, str]:
             inspect.getsource(stream.read_conflict),
             inspect.getsource(stream.verify_stream),
         ])
-    catalog_modes = design.isa["instructions"]
+    catalog_modes = {m["id"]: m for m in design.isa["instructions"]}
+    # Operands fit in UI64Attr. A packet can place them above bit 63.
+    width = max((m["width"] for m in catalog_modes.values()), default=64)
+    wide = width > 64
+    result = "llvm::SmallVector<llvm::APInt>" if wide else "llvm::SmallVector<uint64_t>"
+
+    def literal(value):
+        return f'llvm::APInt({width}, "{value}", 10)' if wide else f"{value}ULL"
+
     fixtures = []
     straight_line = []
     for name, op in ops.items():
@@ -176,13 +184,27 @@ def machine_files(design) -> dict[str, str]:
         # interfaces say it must not be emitted, and machine.json carries the reason.
         use = op.get(KEY, {})
         forbidden = f"Forbidden to compilers by isa.{op['mode']}.{KEY}" if use.get("policy") == "forbidden" else None
-        table.append(f'def Op_{cls} : Op<Machine, "{name}"> {{')
+        mode = catalog_modes[op["mode"]]
+        form = next((f for f in mode.get("payloads", ()) if f["name"] == op["payload"]), None)
+        fields = ", ".join(field["name"] for field in mode["operands"])
+        mnemonic = mode["id"] + ("." + form["name"] if form and len(mode["payloads"]) > 1 else "")
+        signature = f"{mnemonic}({fields})"
+        effect = (form or mode).get("effect", "")
+        groups = [(r["register"], r["fields"]) for r in form["registers"]] if form else [("word", mode["operands"])]
+        for group, operands in groups:
+            for field in operands:
+                if "choices" in field:
+                    names = ", ".join(f"{i} {item}" for i, item in enumerate(field["choices"]))
+                    effect += f"\n{group}.{field['name']} = {names}."
+        doc = f"{signature}  {effect}".rstrip()
         if forbidden:
-            table.append(f'  let summary = "{forbidden}";')
+            doc = f"{forbidden}: {use['reason']}\n{doc}"
+        table.append(f'def Op_{cls} : Op<Machine, "{name}"> {{')
+        table.append(f'  let summary = {json.dumps(forbidden or signature)};')
+        if effect:
+            table.append(f'  let description = {json.dumps(effect, ensure_ascii=False)};')
         # A command whose operands sit in host registers may take their run-time values.
-        registers = 0 if rules or not op["payload"] else len(next(
-            form for mode in catalog_modes if mode["id"] == op["mode"]
-            for form in mode["payloads"] if form["name"] == op["payload"])["registers"])
+        registers = len(form["registers"]) if form and not rules else 0
         table.append(
             "  let arguments = (ins "
             + ", ".join((["Optional<State>:$before"] if rules else []) + (["Variadic<I64>:$registers"] if registers else [])
@@ -196,40 +218,31 @@ def machine_files(design) -> dict[str, str]:
         if registers:
             checks.append(f'if (getNumOperands() != 0 && getNumOperands() != {registers}) '
                           f'return emitOpError("takes {registers} register values or none");')
-        word = str(op["match"]) + "ULL"
+        words = {"word": literal(op["match"])}
+        if form:
+            words.update({r["register"]: literal(0) for r in form["registers"]})
         for key, (lo, hi, step, group, _, offset) in attrs.items():
-            accessor = (
-                '(*this)->getAttrOfType<::mlir::IntegerAttr>("'
-                + key
-                + '").getValue().getZExtValue()'
-            )
-            checks.append(f"auto {key} = {accessor};")
+            if max(hi, step) >= 1 << 64:
+                raise ValueError(f"{name}.{key}: machine operands require a 64-bit domain and step")
+            accessor = f'(*this)->getAttrOfType<::mlir::IntegerAttr>("{key}").getValue()'
+            checks.append(f"auto {key} = {accessor}.getZExtValue();")
             checks.append(
                 f'if ({key} < {lo}ULL || {key} > {hi}ULL || {key} % {step}ULL) return emitOpError("invalid {key}");'
             )
-            if group == "word":
-                word += f" | ({key} << {offset})"
+            value = f"{accessor}.zext({width})" if wide else f"{accessor}.getZExtValue()"
+            words[group] += f" | ({value} << {offset})"
         for mask, match in op["shadow"]:
             checks.append(
-                f'if ((({word}) & {mask}ULL) == {match}ULL) return emitOpError("shadowed encoding");'
-            )
-        words = {"word": str(op["match"]) + "ULL"}
-        mode = next(m for m in catalog_modes if m["id"] == op["mode"])
-        if op["payload"]:
-            form = next(f for f in mode["payloads"] if f["name"] == op["payload"])
-            words.update({r["register"]: "0ULL" for r in form["registers"]})
-        for key, (_, _, _, group, _, offset) in attrs.items():
-            words[group] += (
-                f' | ((*this)->getAttrOfType<::mlir::IntegerAttr>("{key}").getValue().getZExtValue() << {offset})'
+                f'if ((encodeWords().front() & {literal(mask)}) == {literal(match)}) return emitOpError("shadowed encoding");'
             )
         packed = ", ".join(words.values())
         table.extend(
             [
-                "  let extraClassDeclaration = [{ ::mlir::LogicalResult verifyFields(); llvm::SmallVector<uint64_t> encodeWords(); }];",
+                f"  let extraClassDeclaration = [{{ ::mlir::LogicalResult verifyFields(); {result} encodeWords(); }}];",
                 "  let extraClassDefinition = [{ ::mlir::LogicalResult $cppClass::verifyFields() {",
                 *checks,
                 "return ::mlir::success(); }",
-                f"llvm::SmallVector<uint64_t> $cppClass::encodeWords() {{ return {{{packed}}}; }} }}];",
+                f"{result} $cppClass::encodeWords() {{ return {{{packed}}}; }} }}];",
                 "  let hasVerifier = 1;",
                 "}",
             ]
@@ -238,7 +251,7 @@ def machine_files(design) -> dict[str, str]:
             [
                 "@irdl_op_definition",
                 f"class {cls}(IRDLOperation):",
-                *([f"    {forbidden + ': ' + use['reason']!r}"] if forbidden else []),
+                f"    {doc!r}",
                 f'    name = "{target}.{name}"',
                 *(["    before = opt_operand_def(State)", "    after = opt_result_def(State)"] if rules else []),
                 *(["    registers = var_operand_def(IntegerType(64))"] if registers else []),
@@ -310,12 +323,13 @@ def machine_files(design) -> dict[str, str]:
         'if (argc == 3 && (llvm::StringRef(argv[1]) == "--encode" || llvm::StringRef(argv[1]) == "--encode-words")) { mlir::MLIRContext ctx(r);',
         "auto module = mlir::parseSourceFile<mlir::ModuleOp>(argv[2], &ctx); if (!module) return 1;",
         *(['if (llvm::StringRef(argv[1]) == "--encode" && !verifyStream(*module)) return 1;'] if rules else []),
-        "module->walk([&](mlir::Operation *op) { llvm::SmallVector<uint64_t> words;",
+        f"module->walk([&](mlir::Operation *op) {{ {result} words;",
         *(
             f"if (auto inst = llvm::dyn_cast<Inst_{n}>(op)) words = inst.encodeWords();"
             for n in ops
         ),
-        'if (!words.empty()) { llvm::outs() << op->getName(); for (auto word : words) llvm::outs() << " " << word;',
+        'if (!words.empty()) { llvm::outs() << op->getName(); for (const auto &word : words) { llvm::outs() << " ";',
+        'word.print(llvm::outs(), false); }' if wide else 'llvm::outs() << word; }',
         'llvm::outs() << "\\n"; } }); return 0; }',
         'return mlir::asMainReturnCode(mlir::MlirOptMain(argc, argv, "machine verifier", r)); }',
     ]

@@ -530,8 +530,10 @@ def command_patterns(fact) -> dict[str, tuple[int, int]]:
         if entry["compare"] != "==":
             continue
         text = entry["pattern"]
-        if not isinstance(text, str) or len(text) != width + 1 or not re.fullmatch(r"b[01?]+", text):
+        if not isinstance(text, str) or not re.fullmatch(r"b[01?]+", text):
             raise FactDisagreement(f"{fact.id}: invalid {width}-bit selector pattern")
+        if len(text) != width + 1:
+            raise FactDisagreement(f"{fact.id}: RTL selector width {width} disagrees with selector pattern {text}")
         mask = int(re.sub("[01]", "1", text[1:]).replace("?", "0"), 2)
         match = int(text[1:].replace("?", "0"), 2)
         if not mask or text in patterns:

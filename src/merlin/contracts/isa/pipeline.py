@@ -38,6 +38,26 @@ class Route:
 
 
 @dataclass(frozen=True)
+class Queue:
+    """Which queue accepts a packet, independently of the operation it performs."""
+
+    name: str
+
+    def read(self, packet: str, storage: str, *, select: tuple[str, int] | None = None,
+             layout: Literal["rectangle", "padded", "linear"] = "rectangle") -> Route:
+        return Route(packet, self.name, "read", storage, select, layout)
+
+    def write(self, packet: str, storage: str, *, select: tuple[str, int] | None = None) -> Route:
+        return Route(packet, self.name, "write", storage, select)
+
+    def execute(self, packet: str) -> Route:
+        return Route(packet, self.name, "execute")
+
+    def complete(self, packet: str) -> Route:
+        return Route(packet, self.name, "complete")
+
+
+@dataclass(frozen=True)
 class Pipeline:
     """A linear network. Each engine waits on and signals its two immediate neighbors."""
 
@@ -46,19 +66,18 @@ class Pipeline:
     signals: tuple[str, str]
     dma: TileDMA
     routes: tuple[Route, ...]
-    token_depth: int | None = None
-    queue_depth: int | None = None
+    token_depth: int
+    queue_depth: int
 
     def __post_init__(self) -> None:
-        if self.token_depth is not None and (type(self.token_depth) is not int or self.token_depth < 1):
+        if type(self.token_depth) is not int or self.token_depth < 1:
             raise ValueError("expected positive token FIFO depth")
-        if self.queue_depth is not None and (type(self.queue_depth) is not int or self.queue_depth < 1):
+        if type(self.queue_depth) is not int or self.queue_depth < 1:
             raise ValueError("expected positive command FIFO depth")
 
     def record(self) -> Record:
         return {"engines": list(self.engines), "waits": list(self.waits), "signals": list(self.signals),
-                **({"token_depth": self.token_depth} if self.token_depth is not None else {}),
-                **({"queue_depth": self.queue_depth} if self.queue_depth is not None else {}),
+                "token_depth": self.token_depth, "queue_depth": self.queue_depth,
                 "dma": {**asdict(self.dma), "padding": list(self.dma.padding)},
                 "routes": [{**asdict(r), "select": list(r.select) if r.select else None} for r in self.routes]}
 

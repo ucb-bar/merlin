@@ -298,7 +298,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
             from merlin.compiler.interface import InterfaceError
             from merlin.compiler.interface.elementwise import pool_witness, sum_witness, witness
             from merlin.compiler.semantic.convolution import Window2D
-            from merlin.contracts.numerics.elementwise import MAX_POOL, SUM
+            from merlin.contracts.numerics.elementwise import MAX_POOL, SUM, whole_tile
 
             name, row, operation = elementwise[(i // len(kinds)) % len(elementwise)]
             if operation == SUM:
@@ -329,7 +329,7 @@ def draw(count: int, seed: int, *, kinds: tuple[str, ...] = ("matmul",), max_dim
                     raise InterfaceError(f"{name}: no sampled pool window passed the store checks") from last_error
                 programs.append(Program(f"{kind}_{name}_{operation}_{i}", text, shape, kind, design=design, interface=True))
                 continue
-            rows = row["max_rows"] if set(row["instruction"]) == {"id"} else rng.randint(1, min(max_dim, row["max_rows"]))
+            rows = row["max_rows"] if whole_tile(row) else rng.randint(1, min(max_dim, row["max_rows"]))
             shape = {"rows": rows, "columns": row["columns"]}
             programs.append(Program(f"{kind}_{name}_{operation}_{i}", witness(selected, name, operation, rows),
                                     shape, kind, design=design, interface=True))

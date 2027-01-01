@@ -7,8 +7,9 @@ from xdsl.dialects import arith, builtin, func, scf
 from merlin.compiler.schedule.derive import from_design, load_facts
 from merlin.compiler.target.common.loops.scf_commands import (
     _command,
+    _completion_binding,
     _entry,
-    verify_scf_completion,
+    verify_scf_commands,
 )
 from merlin.contracts.isa.command_binding import Target, load_command_binding
 
@@ -169,9 +170,9 @@ def verify_scf_command_storage(module, design, facts, commands, *, max_operation
         raise ValueError("physical storage requires the selected RTL facts")
     target = commands if isinstance(commands, Target) else load_command_binding(commands, facts)
     machine = from_design(design, facts, target)
-    # This checks declared dependencies and qualified wait scopes. Matching the
-    # Stage footprint below makes its lifetime proof applicable to real rows.
-    report = verify_scf_completion(module, machine, max_operations=max_operations)
+    # Check lifetimes first. A wait can only qualify a launch whose operand
+    # widths and declared stage rows match the physical instruction.
+    report = verify_scf_commands(module, max_operations=max_operations)
     instructions = {i["id"]: i for i in design.isa["instructions"]}
     checked = {}
     has_storage = False
@@ -188,6 +189,7 @@ def verify_scf_command_storage(module, design, facts, commands, *, max_operation
         has_storage |= bool(proof["intervals"])
     if not has_storage:
         raise ValueError("physical storage requires a command with a proved local range")
+    report["completion_binding"] = _completion_binding(entry, machine, max_operations=max_operations)
     _check_channels(entry.body.block, checked)
     report["physical_storage_binding"] = {
         "effect_identity": target.effect_identity,

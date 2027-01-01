@@ -550,6 +550,39 @@ class SyncReport:
         return self.decidable and not self.problems
 
 
+def _constants(command):
+    return {name: arg.value for name, arg in command.args if isinstance(arg, Const)}
+
+
+def _check_ring(body, wait):
+    """Check channel and descriptor reuse even across iterations with disjoint data."""
+    from merlin.contracts.isa.transitions import ChannelRing
+
+    ring = ChannelRing(wait.instr, wait.scope, wait.ring_slots)
+
+    def walk(statements):
+        for stmt in statements:
+            if isinstance(stmt, Loop):
+                for _ in range(stmt.extent):
+                    before = ring.distances()
+                    walk(stmt.body)
+                    # Accepted selectors are constant. Equal distances imply an identical next iteration.
+                    if before == ring.distances():
+                        break
+            elif stmt.instr == wait.instr or stmt.instr in wait.producers:
+                args = _constants(stmt)
+                tag = args.get(wait.scope)
+                if tag is None or not wait.valid_scope(stmt.instr, tag):
+                    raise ValueError(f"{stmt.instr}: expected a constant in the {wait.scope} domain")
+                if stmt.instr != wait.instr and not wait.accepts(stmt.instr, args):
+                    raise ValueError(f"{stmt.instr}: unqualified transfer on {wait.scope} {tag}")
+                ring.observe(stmt.instr, args)
+
+    walk(body)
+    if ring.live:
+        raise ValueError(f"channels {sorted(ring.live)} still await {wait.instr} at exit")
+
+
 def _wait_error(call, producer, syncs, unresolved):
     """Only a qualified edge retires a pending transfer in the row hazard check."""
     if call.instr in unresolved:
@@ -565,11 +598,8 @@ def _wait_error(call, producer, syncs, unresolved):
     if producer is None:
         return f"{call.instr}: no earlier launch for this wait"
 
-    def constants(command):
-        return {name: arg.value for name, arg in command.args if isinstance(arg, Const)}
-
     try:
-        wait.require_completion(constants(call), producer.instr, constants(producer))
+        wait.require_completion(_constants(call), producer.instr, _constants(producer))
     except ValueError as error:
         return str(error)
     return None
@@ -720,6 +750,12 @@ def check_sync(kernel: CommandSchedule, machine) -> SyncReport:
 
     wait_problems, unchecked = _wrong_kind_of_wait(calls, machine)
     problems.extend(wait_problems)
+    for wait in getattr(machine, "syncs", ()):
+        if wait.ring_slots is not None:
+            try:
+                _check_ring(kernel.body, wait)
+            except ValueError as error:
+                problems.append(str(error))
 
     if hazards == "explicit":
         produced: dict[str, object] = {}

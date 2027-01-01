@@ -50,7 +50,8 @@ def _codes(repo: Path, **options) -> dict[str, list[str]]:
 
 def _iface_compiler(repo: Path, accepts=("dispatch", "dispatch_bias_relu_scale")) -> Path:
     scaffold.create(repo, target="gemmini", flavor="xdsl", levels=["tile", "isa"], input=IFACE)
-    fill(repo)
+    # This fixture checks the IR handed to a hook, including batched and non-product forms.
+    fill(repo, emit_matmul=False)
     (repo / "conversion" / "input_to_tile" / "__init__.py").write_text(IFACE_INPUT)
     _edit(repo / "merlin-oot.json", lambda m: m.update(accepts=list(accepts)))
     return repo

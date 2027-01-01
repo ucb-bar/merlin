@@ -17,11 +17,10 @@ from merlin.contracts.controllers import (
     PitchedPlane,
     RowBuffer,
     Rows,
-    Sequencer,
+    Schedule,
     Stage,
     TileGrid,
     footprint,
-    invalidates,
 )
 from merlin.contracts.formulas import Formula, Symbols
 from merlin.contracts.isa.effect_expression import Expr
@@ -130,36 +129,44 @@ def test_split_stores_keep_local_traffic_out_of_the_host_footprint():
 def test_stages_reject_ambiguous_or_missing_effects():
     class Layout:
         rocc = word(0x0B)
-        SIZE = Command(0, fields)
+        SIZE = Command(0, fields, port="size")
         GO = Command(1, SourceRegisters())
 
     isa = InstructionCatalog(encoding=Layout())
     family = isa.sequencer(launch=Layout.GO, slots=1)
-    family.setting(Layout.SIZE, "Set length", port="size")
+    family.latch(Layout.SIZE, "Set length")
     family(Layout.GO, "Launch")
 
-    class Scan(Sequencer):
-        command = "GO"
-        source = "Test"
+    class Scan(Schedule, command="GO", source="Test"):
         constants = Equations()
         when = v.n > 0
-        overwrites = invalidates()
+        overwrites = ()
         steps = (
             Stage(equations=Equations(m=v.n * 2), reads=footprint()),
             Stage(counts=Equations(RUN=v.m), writes=footprint()),
         )
 
-        def inputs(self):
-            r = self.registers.size
-            return LoopInputs.panels({"n": r.length}, src=(r.base, r.step))
-
-        def stages(self):
-            return self.steps
+        def schedule(self, registers):
+            r = registers.size
+            return LoopInputs.panels({"n": r.length}, src=(r.base, r.step)), self.steps
 
     with pytest.raises(ValueError, match="explicit regions"):
         Stage(reads={})
     with pytest.raises(ValueError, match="two port groups"):
         LoopInputs.panels({"n": v.n}, src=(v.base, v.pitch), src_stride=v.stride)
+    class Stream(Schedule, command="GO", source="Other"):
+        constants = Equations()
+        when = v.n > 0
+        overwrites = ()
+
+        def schedule(self, r):
+            return LoopInputs.panels({"n": r.size.length}), Stage(reads=footprint(), writes=footprint())
+
+    assert str(Stream(isa).expand().inputs.values["n"]) == "SIZE.length"
+    with pytest.raises(ValueError, match="hardware"):
+        class Incomplete(Stream, command="NEW"):
+            pass
+
     scan = Scan(isa)
     launch = scan.expand()
     assert str(launch.inputs.strides["src_stride"]) == "SIZE.step"

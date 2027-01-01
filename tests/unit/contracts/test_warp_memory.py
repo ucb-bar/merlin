@@ -23,6 +23,24 @@ def test_generated_accesses(machine, forms, cases):
     assert rows == qualify_accesses(design)
 
 
+def test_local_decoder_excludes_the_unbacked_tail_from_global_memory():
+    from examples.designs.vortex.spec.config import VortexConfig
+    from examples.designs.vortex.spec.isa import VortexISA
+
+    assert VortexConfig(threads=16).shared_bytes == 32768
+    cfg = VortexConfig(shared_bytes=12288)
+    design = load_design("examples/designs/vortex/spec")
+    design.isa["instructions"] = VortexISA(cfg).build()
+    effect = WarpMemory(design).effects["LB"]
+
+    def access(offset):
+        return effect.evaluate({"rs1": cfg.shared_base + offset, "rd": 1, "immediate": 0}, 0xFFFFFFFF)
+
+    assert access(12287)["regions"][0]["name"] == "shared"
+    assert "unbounded" in access(12288) and "unbounded" in access(16383)
+    assert access(16384)["regions"][0]["name"] == "global"
+
+
 def test_mixed_lanes_and_transactional_failures():
     design = load_design("examples/designs/vortex/spec")
     cpu = LaneRegisters(design)
@@ -65,7 +83,33 @@ def test_load_overwrites_base_only_for_active_lanes(op, expected):
     assert cpu.registers == {("scalar_register", 4): (expected, 1, expected, 4)}
 
 
+def test_prefixed_ram_aliases_do_not_create_extra_storage():
+    design = load_design("examples/designs/vortex/spec")
+    store = next(m for m in design.isa["instructions"] if m["id"] == "SW")
+    store["id"] = "PUT"
+    store["lane_transfer"]["space"].update(windows=[], port_bits=13, ram_bytes=64, prefix=0x1000)
+    memory = WarpMemory(design)
+    cpu = LaneRegisters(design)
+    cpu.registers["scalar_register", 1] = (60, 0x103C, 64, 0x1040)
+    cpu.registers["scalar_register", 2] = (1, 2, 3, 4)
+    word = encode(cpu.modes, "PUT", {"rs1": 1, "rs2": 2, "immediate_low": 0, "immediate_high": 0})
+    with pytest.raises(ValueError, match="conflicting stores"):
+        memory.transfer(cpu, 3, word)
+    for mask in (5, 9):
+        with pytest.raises(ValueError, match="unsupported address"):
+            memory.transfer(cpu, mask, word)
+    assert not memory.data
+    assert memory.transfer(cpu, 2, word) == (Access(1, "global", 60, 4, 2, True),)
+    cpu.registers["scalar_register", 1] = (60, 0x303C, 0, 0)
+    with pytest.raises(ValueError, match="conflicting stores"):
+        memory.transfer(cpu, 3, word)
+
+
 def test_bad_declarations():
+    with pytest.raises(ValueError, match="narrower"):
+        LaneSpace("a", "r", 32, port_bits=33)
+    with pytest.raises(ValueError, match="address prefix"):
+        LaneSpace("a", "r", 32, port_bits=12, ram_bytes=64, prefix=4096)
     with pytest.raises(ValueError, match="disjoint"):
         LaneSpace("a", "r", 32, (Window("b", 0, 8), Window("c", 4, 12)))
     with pytest.raises(ValueError, match="complete groups"):

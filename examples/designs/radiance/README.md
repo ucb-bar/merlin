@@ -6,8 +6,10 @@ Two [Muon](../muon/README.md) cores and a matrix unit they command through **mem
 |---|---|
 | Cores | The Muon core, twice |
 | Matrix unit | One shared role with the commands of the MX-Gemmini design, on a 16 by 16 mesh |
-| Commands withheld | `VPU_EXEC`, `SPAD_REQUANT` and `COUNTER_OP`, which this build does not provide |
+| Receiver | Revision `266c593` accepts 30 command headers. Transfers have a 6-bit column count. Loads have a 13-bit block stride and bypass scaling. Encode the unused scale as zero |
+| Commands withheld | Vector, requantization and counter operations, four later loop settings and the queue query |
 | Shared memory | 128 KiB in four banks. Each bank queues two writes |
+| Private accumulator | One 32 KiB bank, 256 rows of 128 bytes |
 | Command mailbox | Four payload registers, a submit register and a busy register, 32 bits each |
 | Handoffs | Matrix unit to threads and back, as ordered steps |
 
@@ -19,7 +21,7 @@ merlin design system examples/designs/radiance/spec --qualify
 
 `Mailbox.completed` decodes a recorded trace of register accesses and accepts a command only after a poll saw the unit idle. A compiled object shows that polling instructions are present. It cannot show what a poll returned.
 
-Status: no hardware run confirms the profile. The mailbox addresses at run time, the idle observations and every numerical mode of the matrix unit are open.
+The generated cluster maps the mailbox at `0x40084000`. In an isolated RTL run the last row reached SRAM two cycles after the receiver went idle, even with no injected stalls. A software handoff still needs a trace of the poll and the reads. The full cluster and its numerical modes remain unqualified.
 
 | To check | Page |
 |---|---|

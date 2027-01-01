@@ -7,7 +7,7 @@
     {
       "name": "fsim",
       "driver": null,
-      "about": "Merlin follows the Xilinx GEMM implementation. On reset it writes the low output byte while clearing the accumulator. FSIM only clears the accumulator, so it cannot verify this readout.",
+      "about": "FSIM clears the accumulator on GEMM reset and uses the full shift count. The Xilinx datapath also writes the low output byte on reset and interprets the low five shift bits as signed.",
       "sources": [
         {
           "name": "tvm",

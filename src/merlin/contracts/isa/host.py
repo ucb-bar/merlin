@@ -15,8 +15,19 @@ class HostMachine:
     csr_storage: tuple = ()  # (first, last) CSR numbers that read back what was written
 
     @property
+    def word_step(self) -> int:
+        """Distance between successive 32-bit instructions in program counter units."""
+        return 4 if self.pc_unit == "byte" else 1
+
+    @property
     def compressed(self) -> bool:
         return self.has("c")
+
+    @staticmethod
+    def memory_fence(word: int) -> bool:
+        """RISC-V FENCE with nonempty predecessor and successor sets. Excludes FENCE.I and hints."""
+        return (type(word) is int and 0 <= word < 1 << 32 and word & 0x707F == 0x0F
+                and bool(word >> 24 & 15) and bool(word >> 20 & 15))
 
     def has(self, extension: str) -> bool:
         letters, *names = self.extensions.split("_")

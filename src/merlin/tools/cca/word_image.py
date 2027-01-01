@@ -17,7 +17,6 @@ from merlin.tools.cca import riscv
 from merlin.tools.cca.images import load_image
 
 
-
 def _bytes(root, name):
     path = (root / name).resolve(strict=True)
     if Path(name).is_absolute() or not path.is_relative_to(root) or not path.is_file():
@@ -266,10 +265,10 @@ def bind(lifted, target, directory, *, emitter, compile_input=None):
     if (program["kind"] != "words" or program["entry"] != 0 or program.get("buffers") or program["registers"]
             or status["reason"] != "ecall" or status["truncated"] or status["assumptions"]
             or status["commands"] != len(lifted["events"]) or not lifted["events"]):
-        raise ValueError("binding requires a complete unassumed raw image lift from reset through ECALL")
+        raise ValueError("binding requires a complete unassumed raw image lift from entry through ECALL")
     if (not target.spec or "word_image" not in target.spec or not target.effect_identity
-            or target.machine.pc_unit != "word" or target.machine.delay_slots != 1 or not target.machine.reset_zero):
-        raise ValueError("expected a spec and RTL binding with reset and one delay slot")
+            or target.machine.pc_unit != "word" or target.machine.delay_slots != 1):
+        raise ValueError("expected a word-addressed spec and RTL binding with one delay slot")
     abi = target.spec["word_image"]
     design = load_design(Path(target.spec["path"]))
     if design.sha256 != target.spec["sha256"]:

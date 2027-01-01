@@ -24,6 +24,7 @@ HOST = HostPort(
     exits=("exit", "abort", "tohost_exit"),
 )
 POOL_BITS = 2
+OFFSET_BITS = 32
 MESH_SIZES = (8, 16)
 HOST_DMA = DMA(max_bytes=64, address_bits=40, beat_bytes=16, aligned_to=1)
 

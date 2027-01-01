@@ -73,7 +73,7 @@ def test_flush_snapshots_and_writeback(observations):
 
     def issue(wid, name="FENCE_RW"):
         word = encode(block.warps[wid].cpu.modes, name, {})
-        return block.issue(wid, word, 0x8000 + 4 * wid)
+        return block.issue(wid, word, 0x8000 + block.warps[wid].stride * wid)
 
     expected = [int(line.split()[1]) for line in observations if line.startswith("batch ")]
     assert expected == [3, 28]

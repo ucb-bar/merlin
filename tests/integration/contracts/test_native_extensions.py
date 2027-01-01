@@ -132,7 +132,8 @@ def test_generated_load_banks_and_vector_results(scaled):
             for _ in range(8):
                 steps = generator.case(key, record).steps
                 amounts.append(execute_generated(scaled, design, generator, steps))
-    assert (len(amounts), sum(amounts)) == (88, 40496)
+    # Eight trials for each of 12 vector operations and three scale cases on each load bank.
+    assert (len(amounts), sum(amounts)) == (8 * (12 + 3 * 3), 59_408)
 
 
 def test_block_conversion_boundary_words(scaled):

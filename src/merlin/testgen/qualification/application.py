@@ -145,6 +145,8 @@ def _register_consumer(design, gen, mapping, output, consumer):
     if not flow or not handoffs(flow, {mapping}, {consumer}):
         raise ValueError("no declared handoff")
     binding = sw["elementwise_mappings"][consumer]
+    if "instruction" not in binding:
+        raise ValueError("handoff requires a single consumer instruction")
     key = binding["instruction"]["id"]
     form = gen.isa.forms.get(key)
     if not form or form.get("availability", "available") != "available" or key in forbidden(design):

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 
+from ..isa.operands import TileWrite
+from ..isa.rv32 import Commands, Instruction
 from ..views import Record
 
 
@@ -21,6 +22,7 @@ class Writes:
 
 
 Outputs = tuple[int | Writes, ...]
+Group = Commands | tuple[Commands | TileWrite, ...]
 
 
 def _counts(outputs: Outputs) -> Record:
@@ -35,30 +37,46 @@ class WritebackPool:
 
     name: str
     capacity: int
-    operations: Mapping[str, str]
+    instructions: tuple[Instruction, ...]
     default_writes: Outputs
-    exclusive: tuple[str, ...] = ()
-    shared_logic: tuple[tuple[str, ...], ...] = ()
-    overrides: tuple[tuple[tuple[str, ...], Outputs], ...] = ()
+    exclusive: Group = ()
+    shared_logic: tuple[Group, ...] = ()
+    overrides: tuple[tuple[Group, Outputs], ...] = ()
 
     def record(self) -> Record:
-        known = set(self.operations.values())
+        members = {op.name: op for op in self.instructions}
+        if len(members) != len(self.instructions):
+            raise ValueError("duplicate instruction in writeback pool")
+
+        def names(group: Group) -> tuple[str, ...]:
+            operations = []
+            for item in (group,) if isinstance(group, Commands) else group:
+                if isinstance(item, TileWrite):
+                    operations.append(item.operation)
+                else:
+                    operations.extend(op.tile.operation for op in item.members(members))
+            return tuple(operations)
+
+        exclusive = names(self.exclusive)
+        operations = {key: op.tile.operation for key, op in members.items()}
+        known = set(operations.values())
         logic: dict[str, str] = {}
         writes: dict[str, Outputs] = {}
-        if not known or not set(self.exclusive) <= known:
+        if not known or not set(exclusive) <= known:
             raise ValueError("unknown exclusive operation or empty pool")
-        for group in self.shared_logic:
+        for group in map(names, self.shared_logic):
             if not group or not set(group) <= known or logic.keys() & set(group):
                 raise ValueError("unknown or overlapping logic group")
             logic.update(dict.fromkeys(group, group[0]))
-        for group, counts in self.overrides:
+        for layouts, counts in self.overrides:
+            group = names(layouts)
             if not group or not set(group) <= known or writes.keys() & set(group):
                 raise ValueError("unknown or overlapping writeback group")
             writes.update(dict.fromkeys(group, counts))
         return {"capacity": self.capacity, "instructions": {
-            key: {"slots": self.capacity if op in self.exclusive else 1, "logic": logic.get(op, op),
+            key: {"slots": self.capacity if op in exclusive else 1, "logic": logic.get(op, op),
                   **_counts(writes.get(op, self.default_writes))}
-            for key, op in self.operations.items()
+            for key, op in operations.items()
         }}
 
 

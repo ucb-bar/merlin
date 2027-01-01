@@ -217,7 +217,7 @@ def parse_log(lines: Iterable[str], entry: int, params: list[Param], program: st
             if bits & 3 == 3 and op in CUSTOM:
                 trace.events.append({"op": "rocc", "pc": pc, "insn": bits, "rs1": regs[(bits >> 15) & 31],
                                      "rs2": regs[(bits >> 20) & 31]})  # fmt: skip
-            elif op == 0x0F and (bits >> 12) & 7 == 0 and bits >> 24 & 15 and bits >> 20 & 15:  # one that orders something
+            elif HostMachine.memory_fence(bits):
                 trace.events.append({"op": "fence", "pc": pc})
             continue
         if len(tokens) < 3 or not tokens[1].startswith("0x"):

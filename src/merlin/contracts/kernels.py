@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from math import prod
 from re import fullmatch
@@ -12,8 +13,8 @@ from merlin.common.digest import canonical_sha256
 from .dataflow import Engine
 from .indexed import Equation
 from .isa.fields import OperandField
-from .isa.lane_ops import LaneBinding, RegisterPorts
-from .isa.microcode import AddressProgram
+from .isa.lane_ops import LaneBinding, LaneEquation, RegisterPorts
+from .isa.microcode import AddressProgram, AddressTable, trace_packet
 from .isa.vector_ops import MapLanes, VectorBinding, vector_engine
 from .numerics.words import WordOp
 from .views import Record
@@ -68,41 +69,57 @@ class Kernel:
     @classmethod
     def lanes(cls, name: str, equation: Equation, instruction: Instruction) -> Kernel:
         """Bind a pointwise equation to the read ports followed by the destination."""
-        row = instruction.record(0)
-        ports = VectorBinding.read(row).ports if "vector_operation" in row else RegisterPorts.read(row)
+        ports = instruction.lane_ports
         fields = (*ports.sources, ports.destination)
         tensors = (*equation.inputs, equation.output.tensor)
         views = tuple(f"{t.dtype}_{key}" for t, key in zip(tensors, fields, strict=True))
         return cls(name, equation, instruction.name, views[:-1], views[-1], registers=fields)
 
     @classmethod
+    def microcoded(cls, name: str, instruction: str, table: AddressTable, body: Callable[..., None],
+                   writeback: Writeback, *, select: tuple[str, int] | None = None) -> Kernel:
+        """Read one packet's address program from the loops of body(packet, *memories)."""
+        equation, inputs, output, program = trace_packet(table, body, select)
+        return cls(name, equation, instruction, inputs, output, writeback, program)
+
+    @classmethod
+    def pointwise(cls, catalog: InstructionCatalog, **names: str) -> tuple[Kernel, ...]:
+        """Project named register equations in decode order, keeping the mnemonic by default."""
+        result = []
+        for op in catalog.instructions:
+            if isinstance(op.parallel, Equation):
+                result.append(cls.lanes(names.pop(op.name, op.name.lower()), op.parallel, op))
+        if names:
+            raise ValueError(f"no register equation for {sorted(names)}")
+        return tuple(result)
+
+    @classmethod
     def words(cls, catalog: InstructionCatalog, equations: tuple[Equation, ...], *,
               prefix: str = "", suffix: str = "") -> tuple[Kernel, ...]:
         """Bind active integer lanes by their operation, never by mnemonic spelling."""
-        matches: dict[tuple[str, str | None], list[str]] = {}
-        for mode in catalog.build():
-            if mode.get("availability", "available") != "available":
+        matches: dict[tuple[str, str | None], list[Instruction]] = {}
+        for op in catalog.instructions:
+            rule = op.parallel
+            if not isinstance(rule, LaneEquation | MapLanes) or not isinstance(rule.operation, WordOp):
                 continue
-            if "lane_operation" in mode:
-                binding = LaneBinding.read(mode)
-                if not binding.immediate and (kind := binding.rule.operation.indexed):
-                    key = kind, f"int{binding.rule.bits}"
-                    matches.setdefault(key, []).append(mode["id"])
-            elif "vector_operation" in mode:
-                rule = VectorBinding.read(mode).rule
-                if (isinstance(rule, MapLanes) and isinstance(rule.operation, WordOp)
-                        and (kind := rule.operation.indexed)):
-                    matches.setdefault((kind, None), []).append(mode["id"])
+            dtype = None
+            if isinstance(rule, LaneEquation):
+                if rule.right not in {p.name for p in op.registers}:
+                    continue
+                dtype = f"int{rule.bits}"
+            if kind := rule.operation.indexed:
+                matches.setdefault((kind, dtype), []).append(op)
         result = []
         for eq in equations:
             if (eq.output.tensor.dtype not in ("int8", "int16", "int32", "int64")
                     or any(t.dtype != eq.output.tensor.dtype for t in eq.inputs)
                     or {eq.numerical_policy, *eq.input_policies} != {"wrap"}):
                 raise ValueError("expected a same-width wrapping signed word equation")
-            names = matches.get((eq.op, eq.output.tensor.dtype), []) + matches.get((eq.op, None), [])
-            if len(names) != 1:
+            choices = matches.get((eq.op, eq.output.tensor.dtype), []) + matches.get((eq.op, None), [])
+            if len(choices) != 1:
+                names = [op.name for op in choices]
                 raise ValueError(f"{eq.op}: expected one register equation, found {names}. Select with Kernel.lanes")
-            result.append(cls.lanes(f"{prefix}{eq.op}{suffix}", eq, catalog[names[0]]))
+            result.append(cls.lanes(f"{prefix}{eq.op}{suffix}", eq, choices[0]))
         return tuple(result)
 
     def __post_init__(self) -> None:
@@ -235,7 +252,10 @@ def _check_registers(design: Design, kernel: Kernel, mode: Record) -> None:
         if (not control.minimum_bits <= bits <= control.maximum_bits or bits & (bits - 1)
                 or not isinstance(vector.rule, MapLanes) or not fields[vector.rule.bypass].accepts(1, xlen=1)):
             raise ValueError(f"{kernel.name}: no unmasked vector mapping for the selected element width")
-    elif "lane_operation" not in mode and eq.output.tensor.dtype != "float32":
+    elif "register_equation" in mode:
+        if eq != Equation.from_record(mode["register_equation"]):
+            raise ValueError(f"{kernel.name}: tensor mapping disagrees with the register equation")
+    elif "lane_operation" not in mode:
         raise ValueError(f"{kernel.name}: missing register equation")
     for engine in engines:
         family = flow.get("families", {}).get(engine, {})
@@ -267,7 +287,7 @@ def validate_kernels(design: Design) -> None:
             raise ValueError(f"{kernel.name}: unavailable instruction form {kernel.instruction}")
         if not {*kernel.inputs, kernel.output} <= spaces:
             raise ValueError(f"{kernel.name}: unknown storage")
-        if ("lane_operation" in form or "vector_operation" in form) and not kernel.registers:
+        if {"lane_operation", "vector_operation", "register_equation"}.intersection(form) and not kernel.registers:
             raise ValueError(f"{kernel.name}: use Kernel.lanes for a register equation")
         if "lane_operation" in form:
             _check_lane_mapping(design, kernel, form)

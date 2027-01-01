@@ -354,6 +354,8 @@ def analyze(lifted, *, schedule_only=False):
     complete = _complete(lifted) and not lifted["status"].get("truncated") and len(events) == lifted["status"]["commands"]
     assumptions = lifted["status"].get("assumptions", [])
     status = {"complete": complete, "stop": lifted["status"]["reason"], "assumptions": assumptions}
+    if cursors := lifted["program"].get("write_cursors_at_origin"):
+        status["write_cursors_at_origin"] = cursors
     if assumptions:
         status["basis"] = "conditional_path"
     elif lifted["status"].get("skipped_calls") or lifted["status"].get("external_calls"):
@@ -422,6 +424,7 @@ def analyze(lifted, *, schedule_only=False):
 
     for event in events:
         seq = event["seq"]
+        invalidate(owners(event.get("local_writes_since_previous", ())))
         for write in event.get("host_writes_since_previous", ()):
             if (reason := write.get("unknown")) is not None:
                 live.clear()
@@ -492,6 +495,7 @@ def analyze(lifted, *, schedule_only=False):
             if conflicts:
                 continue
             if (observed and observed[-1].event == seq - 1 and not event.get("host_writes_since_previous")
+                    and not event.get("local_writes_since_previous")
                     and _adjacent(observed[-1], copy)):
                 adjacent.append((observed[-1], copy))
             repeats.extend((old, copy) for old in overwritten if old.same_copy(copy))

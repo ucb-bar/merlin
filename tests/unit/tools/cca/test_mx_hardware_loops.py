@@ -204,6 +204,11 @@ def test_a_requantized_store_also_writes_its_scales_inside_the_live_walk(mx):
     data = rtl_store(0x4000, 16, 16, True, 128, False, False, True, bf16=False)
     walk = rtl_scale_walk(4, 4, False, False)
     assert walk == 128 and out["ranges"] == _union(data + [(0x9000, 0x9000 + walk)])
+    assert out["regions"][-1]["coverage"] == "upper_bound"
+    # With live block columns, zero I wraps the scale writer's last-row comparison.
+    empty = {**env, **live(out=0, scale=(0x9000, 0, 4, 0))}
+    assert "unbounded" in store.evaluate(empty, MASK)
+    assert "unbounded" in spad_store.evaluate(empty, MASK)
     for mode in MODES:  # 4-bit codes put a split beat's second row on its first
         fmt_a, fmt_w, alt, uselut, xor = mode
         qa, qw = code(fmt_a, alt, uselut) != 0, code(fmt_w, (alt + xor) % 2, uselut) != 0
@@ -462,6 +467,15 @@ def rtl_lut_loads(I, J, K, a_lut, b_lut, na, nw, fmt_a, fmt_w, g, per_k_block):
     return [s for s in spans if s[1] > s[0]]
 
 
+def test_direct_table_read_includes_zero_and_rounds_once(mx):
+    load = mx[2]["MX_LOAD_LUT"]
+    fields = {**mx[3], "books": 3, "entry_bits": 6, "half_mode": 0, "gated": 0}
+    for base in (0, (1 << 32) - 40):
+        assert load.evaluate({**fields, "dram": base}, MASK)["ranges"] == [[base, base + 40]]
+    for base in (4, (1 << 32) - 32):
+        assert "unbounded" in load.evaluate({**fields, "dram": base}, MASK)
+
+
 @pytest.mark.parametrize("I, J, K", [(2, 2, 2), (4, 1, 8), (3, 5, 1), (1, 8, 6)])
 @pytest.mark.parametrize("mode", [MODES[0], MODES[1], MODES[2], MODES[5]])
 @pytest.mark.parametrize("scale_strides, g, per_k_block", [((0, 0), 4, 0), ((104, 264), 5, 1), ((24, 0), 6, 0)])
@@ -583,6 +597,15 @@ def test_loop_conv_ws_writes_exactly_the_beats_its_store_unit_moves_out(mx, chan
     assert forced["ranges"] == _conv(mx, c, live(*mode))[0]["ranges"]
 
 
+def test_convolution_product_needs_distinct_accumulator_rows(mx):
+    loops, _, _, constants = mx
+    guard = loops["LOOP_CONV_WS"].product_when
+    for rows, cols, channels, supported in [(1, 2, 16, True), (2, 2, 16, False), (2, 18, 16, False),
+                                            (8, 16, 32, True), (9, 16, 32, False)]:
+        layout = {"DIM": DIM, "batches": 1, "orows": rows, "ocols": cols, "pochs": channels}
+        assert guard(constants | layout) == supported
+
+
 def rtl_conv_counts(c):
     """Commands of LoopConvLdBias, LoopConvLdWeight and LoopConvExecute in this build (no transposes)."""
     ochs, kchs, mppr = c["pochs"], c["kchs"], max(c["pixels_per_row"], 1)
@@ -678,13 +701,20 @@ def test_store_column_step_from_accumulator_geometry(mx, dim, fold, paired):
         cfg = _config(3, col, 2, **{"ADDRS_DC.c": 0x10000})
         write, _, counts = _launch(mx, "LOOP_WS", cfg, FLAGS, state)
         rows, cols = ((2, (col + 1) // 2) if paired else (3, col))
-        # LoopMatmul.scala:812-815,844. A partial physical row fails the assertion.
-        expected = None if cols % fold else sum(rows for _ in range(0, cols, fold))
-        assert counts["STORE_CMD"] == expected
-        assert counts["STORE_SPAD_CMD"] == 0
         if fold > 1:
             assert "unbounded" in write
         local = _launch(mx, "LOOP_WS", cfg, {**FLAGS, "spad_only": 1}, state)[2]
+        if cols % fold:
+            # LoopMatmul.scala:812-815,1148-1150. Both store engines assert before checking C.
+            cfg["LOOP_WS_CONFIG_ADDRS_DC.c"] = 0
+            null = _launch(mx, "LOOP_WS", cfg, FLAGS, state)[2]
+            assert all(n is None for launch in (counts, local, null) for n in launch.values())
+            skipped = _launch(mx, "LOOP_WS", cfg, {**FLAGS, "skip_stages": 1 << 4}, state)[2]
+            assert skipped["STORE_CMD"] == skipped["STORE_SPAD_CMD"] == 0
+            continue
+        expected = sum(rows for _ in range(0, cols, fold))
+        assert counts["STORE_CMD"] == expected
+        assert counts["STORE_SPAD_CMD"] == 0
         assert local["STORE_SPAD_CMD"] == expected
         assert local["STORE_CMD"] == 0
 

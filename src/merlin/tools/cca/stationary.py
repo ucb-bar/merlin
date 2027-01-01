@@ -23,13 +23,21 @@ def _applies(case, values):
 
 
 def _product_case(form, values):
+    def control(value):
+        if not isinstance(value, list):
+            return value
+        _require(value[0] in ("this", "last"), "unsupported port control")
+        key = tuple(value[1:-1]) if value[0] == "last" else ()
+        observed = values.get(key, {}).get(value[-1])
+        _require(type(observed) is int, "unknown port control")
+        return observed
+
     matches = [c for c in form["cases"] if c["op"] == "matmul" and _applies(c, values)]
     case, = matches
     for port in (*case["reads"], *case["writes"]):
-        stride = port.get("stride")
-        if isinstance(stride, list):
-            stride = values[tuple(stride[1:-1])][stride[-1]]
-        _require(stride in (None, 1) and not port.get("transposed"), "noncanonical execution")
+        stride = control(port.get("stride"))
+        transpose = control(port.get("transposed", False))
+        _require(stride in (None, 1) and transpose == 0, "noncanonical execution")
     return case
 
 
@@ -183,8 +191,9 @@ def products(lifted, contract, path):
                     _require(name == stage["instruction"], "expected newly loaded weights")
                 _require(add in (0, 1), "incompatible accumulation control")
                 controls(e, stage)
-                (lhs,) = reads
+                lhs, *prior = reads
                 (dest,) = writes
+                _require([slot(r) for r in prior] == ([slot(dest)] if add else []), "accumulator discontinuity")
                 i, kl, l = read(lhs, a)
                 h, depth, width = min(tm, m - i), min(tk, k - kl), min(tn, n - j)
                 _require(
@@ -240,8 +249,13 @@ def products(lifted, contract, path):
             else:
                 _require(not reads and not writes and role in ("config", "sync"), "unmodeled state transition")
                 if role == "config" and form.get("cases"):
-                    _require(any(_applies(c, values) for c in form["cases"]), "unsupported configuration")
-                    values[(form["name"],)] = fields
+                    matches = [c for c in form["cases"] if _applies(c, values)]
+                    _require(len(matches) == 1, "unsupported configuration")
+                    key = (form["name"],)
+                    if updates := matches[0].get("updates"):
+                        values.setdefault(key, {}).update({k: fields[k] for k in updates})
+                    else:
+                        values[key] = fields
         total = prod((x + y - 1) // y for x, y in zip((m, k, n), (tm, tk, tn)))
         _require(len(seen) == total and not sums and preload is None, "incomplete product domain")
         return {

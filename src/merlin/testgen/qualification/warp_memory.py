@@ -22,8 +22,8 @@ def flat_regions(space: LaneSpace) -> Iterator[tuple[str, int, int]]:
         if not window.volatile and window.layout is None:
             yield window.name, window.start, window.stop
         start = window.stop
-    if start < 1 << space.bits:
-        yield space.name, start, 1 << space.bits
+    if start < space.ram_limit:
+        yield space.name, start, space.ram_limit
 
 
 def access_word(cpu: LaneRegisters, mode: Record, access: AccessBinding, offset: int) -> tuple[int, dict[str, int]]:

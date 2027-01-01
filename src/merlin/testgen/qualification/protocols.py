@@ -283,6 +283,14 @@ def _wait(trace, name, rule):
     pending = {first: [], second: []}
     expected = dict(rule["initial"])
     writers = dict.fromkeys(expected)
+    slots = rule.get("ring_slots")
+    launches = []
+
+    def retire(port):
+        if trace.send(name, channel=port)["issues"] != pending[port]:
+            raise ValueError("wait retired the wrong transfers")
+        pending[port] = []
+
     for port, value in ((first, None), (second, 7), (first, 11)):
         if value is not None:
             for source in sources:
@@ -296,6 +304,14 @@ def _wait(trace, name, rule):
                     expected[key] = value if field in registers else fields[field]
                     writers[key] = event["step"]
         for issue in rule["issues"]:
+            if slots:
+                if pending[port]:
+                    retire(port)
+                if len(launches) >= slots:
+                    owner, step = launches[-slots]
+                    if step in pending[owner]:
+                        retire(owner)
+                launches.append((port, len(trace.events)))
             pending[port].append(len(trace.events))
             observed = trace.send(issue, channel=port)
             for key, actual in observed["values"].items():
@@ -303,9 +319,8 @@ def _wait(trace, name, rule):
                     raise ValueError(f"{issue}: stale setting {key}")
             if observed["unset"]:
                 raise ValueError(f"{issue}: missing initial setting")
-    for port, expected in ((first, pending[first]), (first, []), (second, pending[second])):
-        if trace.send(name, channel=port)["issues"] != expected:
-            raise ValueError("wait retired the wrong transfers")
+    for port in (first, first, second):
+        retire(port)
 
 
 def controllers(isa, words):
@@ -315,19 +330,11 @@ def controllers(isa, words):
         trace = _Trace(isa, words)
         row = checks[name] = {"status": "checked", "events": trace.events}
         try:
-            if rule["kind"] == "machine":
-                rows = trace.machine.machines[name].synthesize()
-                enabled = {r["command"] for r in rows if r["after"] is not None}
-                row.update(scope="referenced input bit patterns", events=rows,
-                           refused=sum(r["after"] is None for r in rows))
-                if missing := set(trace.machine.machines[name].edges) - enabled:
-                    raise ValueError(f"unreachable commands {sorted(missing)}")
-            else:
-                if "progress" in rule:
-                    row["progress"] = _progress(trace, name)
-                if "rotation" in rule:
-                    row["rotation"] = _rotation(trace, name, rule)
-                (_launch if rule["kind"] == "launch" else _wait)(trace, name, rule)
+            if "progress" in rule:
+                row["progress"] = _progress(trace, name)
+            if "rotation" in rule:
+                row["rotation"] = _rotation(trace, name, rule)
+            (_launch if rule["kind"] == "launch" else _wait)(trace, name, rule)
         except (ValueError, TimeoutError) as error:
             row.update(status="blocked", reason=str(error))
     return checks

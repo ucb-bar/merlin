@@ -55,13 +55,14 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
          buffers: dict | None = None, compile_dir: Path | None = None, compile_input: Path | None = None,
          image: Path | None = None, image_emitter: Path | None = None, image_run: Path | None = None,
          compile_timing: Path | None = None, compile_inputs: Path | None = None,
-         html: bool = True, shared_only: bool = False) -> dict:
+         html: bool = True, shared_only: bool = False, write_cursors_at_origin: bool = False) -> dict:
     """Write ``lifted.json`` to ``out``, with ``report.html`` when ``html`` is enabled.
 
     ``elf`` is a linked RISC-V executable, or a relocatable object whose sections ``place`` puts at
     addresses by name (``objects.py``; the rest follow one another). ``words`` is one hexadecimal
     instruction word per line (``source`` optionally gives the assembly it came from, one
     instruction per line). ``buffers`` binds argument registers to buffers (:func:`lifting.lift`).
+    Set ``write_cursors_at_origin`` only if all streaming write cursors start at their origin.
     ``assume_branches`` maps a branch pc, or ``(pc, visit)`` for its visit-th execution, to the
     direction taken (``True``) or not, followed when the branch's operands are unknown, such as a
     program's check of results only the accelerator wrote; ``assume_jumps`` gives the target of an
@@ -90,7 +91,7 @@ def lift(*, target: Path, facts: Path, out: Path, elf: Path | None = None, words
         program, objdump, tool = _program(elf, words, source, place, tgt.object_base)
     lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, objdump=objdump,
                           max_events=max_events, assume_branches=assume_branches, assume_jumps=assume_jumps,
-                          path=path, buffers=buffers)
+                          path=path, buffers=buffers, write_cursors_at_origin=write_cursors_at_origin)
     lifted["program"]["disassembler"] = tool or "merlin (no llvm-objdump selected)"
     if image_emitter:
         from .word_image import bind
@@ -409,10 +410,11 @@ def show(out: Path, event: int | None = None) -> str:
     return report.show_event(lifted, event) if event is not None else report.show_summary(lifted)
 
 
-def _code_words(program):
+def _code_words(program, word_step):
     """``(pc, word)`` of every 32-bit instruction in the program's executable sections, by RISC-V length."""
     if program.kind == "words":
-        yield from enumerate(program.words)
+        for index, word in enumerate(program.words):
+            yield index * word_step, word
         return
     for first, end in program.code:
         segment = next(((base, data) for base, data, _ in program.segments if base <= first and end <= base + len(data)),
@@ -430,6 +432,30 @@ def _code_words(program):
             pc += 4
 
 
+def _command_sites(program, target, objdump, lifted, design):
+    """Include unreached commands and encodings declared but absent from the RTL catalog."""
+    sites = {site["pc"]: site for site in lifted["sites"]}
+    spec = target.spec or {}
+    missing = set(spec.get("described_not_decoded", ())) if spec.get("sha256") == design.sha256 else set()
+    dormant = [m for m in design.isa["instructions"] if m["id"] in missing and m["width"] == 32]
+    words = 0
+    for pc, word in _code_words(program, target.machine.word_step):
+        words += 1
+        if pc in sites:
+            continue
+        pattern = target.classify(word)
+        if pattern is not None:
+            name = pattern.name
+        elif dormant:
+            name = next((mode["id"] for mode in dormant if word & mode["mask"] == mode["match"]), None)
+            if name is None:
+                continue
+        else:
+            continue
+        sites[pc] = {"pc": pc, "name": name, "word": hex(word), "count": 0, "text": objdump.get(pc), "forms": {}}
+    return sorted(sites.values(), key=lambda site: site["pc"]), words
+
+
 def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | None = None,
           source: Path | None = None, design: Path | None = None, entry: str | None = None,
           registers: dict[str, int] | None = None, budget: int = 1_000_000_000, max_events: int = 5_000,
@@ -437,15 +463,17 @@ def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | N
           buffers: dict | None = None) -> dict:
     """Every command of a program that a design forbids a compiler to emit.
 
-    The policy is the ``compiler_use`` of the ISA rows of ``design`` (a ``spec`` directory), by
-    default the design the target description names. Commands join design instructions through
+    Enforce the study's instruction limits, availability and declared reserved bits.
+    Word padding is visible even off the executed path. Payload padding requires a known register.
+    Report uncertain selectors separately. Commands join design instructions through
     the target's layouts, as in :func:`lift`. Each finding has its pc, command class, instruction,
     rule and how often the lift executed it. A command in the code that the lift did not reach (it
     stopped, or a branch went the other way) is reported with ``executed`` 0. ``elf`` may be a
     relocatable object, lifted from ``entry`` with its sections placed as in :func:`lift`.
     """
     from merlin.contracts.io import load_design
-    from merlin.contracts.isa.policy import forbidden
+    from merlin.contracts.isa.encoding import padding_error
+    from merlin.contracts.isa.policy import forbidden, form_restrictions
 
     tgt = load_target(Path(target), Path(facts))
     program, objdump, _ = _program(elf, words, source, place, tgt.object_base)
@@ -458,28 +486,42 @@ def check(*, target: Path, facts: Path, elf: Path | None = None, words: Path | N
     lifted = lift_program(program, tgt, entry=entry, registers=registers, budget=budget, objdump=objdump,
                           max_events=max_events, assume_branches=assume_branches, buffers=buffers)
 
-    def instruction(name):
+    unavailable = {key: rule for key, rule in form_restrictions(spec) if rule.field == "availability"}
+    modes = {row["id"]: row for row in spec.isa["instructions"]}
+    same_layout = (tgt.spec or {}).get("sha256") == spec.sha256
+    sites, words_seen = _command_sites(program, tgt, objdump, lifted, spec)
+    findings, unresolved = [], []
+    for site in sites:
+        name = site["name"]
         layout = tgt.layouts.get(name)
-        return layout.spec if layout is not None and layout.spec else name
-
-    found = {}
-    for site in lifted["sites"]:
-        if instruction(site["name"]) in policy:
-            found[site["pc"]] = {"pc": site["pc"], "class": site["name"], "executed": site["count"],
-                                 "text": site.get("text")}
-    for pc, word in _code_words(program):
-        pattern = tgt.classify(word)
-        if pattern is not None and pc not in found and instruction(pattern.name) in policy:
-            found[pc] = {"pc": pc, "class": pattern.name, "executed": 0, "text": objdump.get(pc)}
-    findings = []
-    for pc in sorted(found):
-        rule = policy[instruction(found[pc]["class"])]
-        findings.append({**found[pc], "instruction": instruction(found[pc]["class"]), "rule": rule.source,
-                         "reason": rule.reason})
+        instruction = layout.spec if layout and layout.spec else name
+        info = {"pc": site["pc"], "class": name, "instruction": instruction, "text": site.get("text")}
+        rule = policy.get(instruction) or unavailable.get(instruction)
+        if rule:
+            findings.append({**info, "executed": site["count"], "rule": rule.source, "reason": rule.reason})
+            continue
+        mode = modes.get(instruction, {})
+        if same_layout:
+            if error := padding_error(mode, int(site["word"], 16)):
+                findings.append({**info, "executed": site["count"], "rule": f"isa.{instruction}.padding", "reason": error})
+            for form, issue in site.get("noncanonical", {}).items():
+                findings.append({**info, "form": form, "executed": issue["count"],
+                                 "rule": f"isa.{instruction}.{form}.padding", "reason": issue["first"]})
+        forms = [p["name"] for p in mode.get("payloads", ())]
+        for form in forms:
+            rule = unavailable.get(f"{instruction}.{form}")
+            if rule and (len(forms) == 1 or form in site["forms"]):
+                count = site["count"] if len(forms) == 1 else site["forms"][form]
+                findings.append({**info, "form": form, "executed": count, "rule": rule.source, "reason": rule.reason})
+        if (len(forms) > 1 and (not site["forms"] or "unknown" in site["forms"])
+                and any(f"{instruction}.{form}" in unavailable for form in forms)):
+            unresolved.append({**info, "executed": site["forms"].get("unknown", 0),
+                               "reason": "payload selector may choose an unavailable form"})
     return {"schema": "merlin.cca_check", "program": lifted["program"]["path"], "design": str(design),
             "target": spec.name, "forbidden": sorted(policy), "findings": findings,
+            "unavailable": sorted(unavailable), "unresolved": unresolved,
             "lift": {"reason": lifted["status"]["reason"], "commands": lifted["status"]["commands"],
-                     "code_words": sum(1 for _ in _code_words(program))}}
+                     "code_words": words_seen}}
 
 
 def query(*, expert_catalog, expert_id, facet="schedule", offset=0, limit=5, contract_spec=None):

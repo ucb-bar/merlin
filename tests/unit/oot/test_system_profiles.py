@@ -25,6 +25,12 @@ def test_component_and_system_only_packages():
         assert middle[f"rvv/{name}"] == left[f"saturn/rvv/{name}"] == right[f"saturn/rvv/{name}"] == digest
     assert not rvv.lineage and base.lineage == ("rvv",)
     assert first.lineage == second.lineage == ("rvv", "saturn")
+    assert rtl.unresolved and not (rvv.unresolved or base.unresolved or first.unresolved or second.unresolved)
+    assert rtl.compare(base)["work"][0]["sources"][0]["action"] == "review_contract"
+    child = rtl.derive("worker", cores=rtl.cores, unresolved=("Check the return port.",))
+    assert child.record()["unresolved"] == [*rtl.unresolved, "Check the return port."]
+    with pytest.raises(ValueError, match="inherited system limitations"):
+        replace(child, unresolved=()).check_parent(rtl)
     assert not rvv.component("vector").modes
     assert first.component("vector") == base.component("vector").vector_mode(
         "vector", register_bits=512, dlen=256, element_bits=8, active=8)

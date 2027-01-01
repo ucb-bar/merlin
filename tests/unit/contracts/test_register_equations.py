@@ -1,4 +1,4 @@
-"""Independent input and observable output obligations on integer register views."""
+"""Independent inputs and observable outputs on register views."""
 
 from dataclasses import replace
 
@@ -11,10 +11,9 @@ from merlin.contracts.isa.fields import bits
 from merlin.contracts.isa.rv32 import (
     Commands,
     InstructionCatalog,
-    InstructionFamily,
     InstructionForm,
+    RegisterBankEncoding,
 )
-from merlin.contracts.isa.vector_ops import MapLanes
 from merlin.contracts.kernels import Kernel, kernels
 from merlin.contracts.numerics.words import WordOp
 from merlin.testgen.qualification.active_lanes import check_sample
@@ -27,19 +26,50 @@ def form(design, name):
     return next(m for m in design.isa["instructions"] if m["id"] == name)
 
 
+def test_register_equation_binds_source_order_and_rounding():
+    bank = RegisterBankEncoding("pixels", count=8)
+    z, x, y = bank.write(9, 7, name="z"), bank.read(12, 10, name="x"), bank.read(15, 13, name="y")
+    layout = InstructionForm(0x55, (z, x, y), width=16)
+    _, difference, _ = lane_arithmetic(Axis("pixel", 4), "float32", policy="fp32_rne")
+
+    class Pixels:
+        DELTA = difference
+
+    isa = InstructionCatalog()
+    with pytest.raises(ValueError, match="source order"):
+        isa.equations(Pixels, Commands.by(replace(layout, operands=(z, y, x)), "opcode", DELTA=0x55))
+    isa.equations(Pixels, Commands.by(layout, "opcode", DELTA=0x55))
+    mapped, = Kernel.pointwise(isa)
+    assert mapped.equation == difference and mapped.registers == ("x", "y", "z")
+
+    design = load_design("examples/designs/muon/spec")
+    indexed = design.software["indexed"]
+    indexed["fmadd_s"]["equation"] = indexed["fmadd_s_dyn"]["equation"]
+    with pytest.raises(ValueError, match="disagrees with the register equation"):
+        design.validate()
+
+
 def test_variant_retains_vector_equation_without_a_mnemonic_convention():
-    from examples.designs.rvv.spec.isa_encoding import f6, vd, vm, vs1, vs2
+    from examples.designs.rvv.spec.isa import vd, vs1, vs2
+    from examples.designs.rvv.spec.isa_encoding import f6, vm
 
     engine = bits("engine", 14, 12)
-    layout = InstructionForm(0x0B, (vd, vs2, vs1, vm), (engine, f6))
-    group = InstructionFamily(Commands.by(layout, "funct6", DELTA=3))
-    group("DELTA", MapLanes(WordOp.SUB, "vm"))
+    layout = InstructionForm(0x0B, (vd.port, vs2.port, vs1.port, vm), (engine, f6))
+
+    class Difference:
+        DELTA = vd.write(vs2 - vs1)
+
     isa = InstructionCatalog()
-    isa.variants(group, engine, A=0)
+    isa.mask = vm
+    isa.equations(Difference, layout.select(engine={"A": 0}, DELTA=3))
     _, sub, _ = lane_arithmetic(Axis("x", 8), "int8", policy="wrap")
     binding, = Kernel.words(isa, (sub,))
     assert binding.instruction == "DELTAA" and binding.registers == ("vs2", "vs1", "vd")
-    isa.variants(group, engine, B=1)
+    with pytest.raises(ValueError, match="distinct"):
+        layout.select(engine={"A": 0, "B": 0}, DELTA=3)
+    with pytest.raises(ValueError, match="one set of variants"):
+        layout.select(engine={"A": 0}, funct6={"B": 1}, DELTA=3)
+    isa.equations(Difference, layout.select(engine={"B": 1}, DELTA=3))
     with pytest.raises(ValueError, match="Select with Kernel.lanes"):
         Kernel.words(isa, (sub,))
 

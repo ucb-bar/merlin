@@ -2,7 +2,10 @@
   "status": "Standalone Atlas compiler declarations for the selected build.",
   "hardware": {
     "repository": "https://github.com/ucb-bar/atlas-npu",
-    "revision": "0079c0541111197741a231c002e3843fa6f545b2"
+    "revision": "0079c0541111197741a231c002e3843fa6f545b2",
+    "submodules": {
+      "dependencies/sp26-fp-units": "9a0cc09c41ab918a3548580185f39cca8d559e0d"
+    }
   },
   "notices": [
     "LICENSE",
@@ -44,10 +47,12 @@
     },
     "ee290_rtl": {
       "configuration": "chipyard.harness.TestHarness.EE290SimConfig",
-      "scope": "Isolated SystemVerilog sequencer, control and scalar logic. Testbench responses are synthetic.",
+      "scope": "AtlasCore port widths and isolated SystemVerilog sequencer, control, scalar, DMA and transpose logic. Testbench responses are synthetic.",
       "sha256": {
+        "AtlasCore.sv": "89bf8c6ff9283aae031b67d0535789369e54232dbb569ce1120fd3bd044e9afe",
         "BF16ScaleToE4M3.sv": "aef4ae8a00d1f9c888ea7c9ce5fbd441ad66d855ac310d455a59a2deacbc90ed",
         "BranchUnit.sv": "230a1254830944053e58adf5fac2c0ddba995a04e3a4bd3dcd3404c9004e82b2",
+        "DmaEngine.sv": "b308fb0495be5ebe2509759acb56da669a3a460ec5bd65347a426794e6f1a0e1",
         "FP8Pack.sv": "c26a0578acb4233ed4354afdad3517c3a02acd1b1ca831c0c61ae352a44d15bd",
         "InnerProductTreesSequencer.sv": "b345306bd8b9901c37eafd4108f8f24d6f5e1601a126e1a3b1206e42f235e573",
         "PcControl.sv": "81eb41159331bf968b2f89f78eac11abcb6ed32aa38b58b6d03de579c63c15bb",
@@ -56,7 +61,9 @@
         "ScalarDecoder.sv": "ab758a7363969c96fff5317232191f77ed08ffc9c6fb0a45a9048dc3ba15e9c0",
         "ScalarRegFile.sv": "0791a55c782a32eb0b89fe56101e264b0ce482f0537655b491af01889ecd7f9d",
         "ScalingFactorRegFile.sv": "a3e4adf72f5c92517363bf0f3927932a72564e3c7da70e95081075452708c1e6",
-        "VectorFSM.sv": "c4b060ad21dd1f572668828d0792449d8b7245d4a4b9eeaa92cc64eb90052ef1"
+        "TileLinkAdapter.sv": "9e31e1cec96ab6c15f87bf71f9b3c1319fd1b9d36a44f37f0bb918e9e50b0581",
+        "VectorFSM.sv": "c4b060ad21dd1f572668828d0792449d8b7245d4a4b9eeaa92cc64eb90052ef1",
+        "XluEngine.sv": "c89d30d0c738232df4ed17d42a14cfcb8f76814bbe9c0c69a48c3f867e66fa37"
       }
     }
   }

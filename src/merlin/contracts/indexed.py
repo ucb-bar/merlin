@@ -8,10 +8,12 @@ and the numerical policy. It does not prove that a device implements the policy.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from .index_map import IndexMap
 from .views import Record
+
+V = TypeVar("V")
 
 if TYPE_CHECKING:
     from merlin.compiler.semantic.instruction import InstructionDescriptor
@@ -146,6 +148,10 @@ class Access:
     def __mul__(self, other: Access) -> Operation:
         return Operation("mul", (self, other))
 
+    def write(self, value: Access | Operation, policy: str) -> Equation:
+        """Assign one indexed result with an explicit arithmetic policy."""
+        return Equation(self, value, policy)
+
     def _map(self, axes: tuple[Axis, ...]) -> IndexMap:
         rows = tuple(tuple(dict(i.terms).get(a, 0) for a in axes) for i in self.indices)
         return IndexMap(len(axes), rows, tuple(i.offset for i in self.indices))
@@ -267,6 +273,12 @@ class Equation:
             raise ValueError("input axes and extents must match the output and reduction domain")
         if isinstance(self.value, Access) and self.value.tensor.dtype != self.output.tensor.dtype:
             raise ValueError("a direct indexed copy cannot change dtype")
+
+    def __call__(self, *operands: V) -> tuple[Equation, tuple[V, ...]]:
+        """Name the values that take the place of the inputs, in input order."""
+        if len(operands) != len(self.inputs):
+            raise ValueError(f"expected {len(self.inputs)} operands, got {len(operands)}")
+        return self, operands
 
     @property
     def reads(self) -> tuple[Access, ...]:

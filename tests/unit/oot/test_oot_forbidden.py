@@ -75,7 +75,7 @@ def test_public_compile_checks_parsed_stages_and_target_identity(tmp_path):
     repo = make_compiler(tmp_path / "repo")
     _emit_loops(repo)
     source = tmp_path / "input.mlir"
-    source.write_text("module { func.func @forward() { return } }\n")
+    source.write_text(probe.matmul_program(8, 8, 8))
     with pytest.raises(RuntimeError, match=r"stage isa .*gemmini_isa.loop_ws"):
         probe.compile(repo, source, tmp_path / "filtered", design=GEMMINI / "spec")
     with pytest.raises(RuntimeError, match="design 'mx_gemmini' does not match compiler target 'gemmini'"):

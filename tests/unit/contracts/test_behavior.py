@@ -1,15 +1,13 @@
-"""A two-entry queue, swizzled rows and contended ports outside the bundled designs."""
+"""Contended ports, paired beats and block outputs outside the bundled designs."""
 
-from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from merlin.contracts import load_design
 from merlin.contracts.authored import load_target
 from merlin.contracts.formulas import Symbols
-from merlin.contracts.hardware.arbitration import arbitrate
 from merlin.contracts.hardware.placement import RowLayout
 from merlin.contracts.hardware.schedule import (
     Buffer,
@@ -18,14 +16,10 @@ from merlin.contracts.hardware.schedule import (
     Resource,
     place,
 )
-from merlin.contracts.isa.automata import Transition, machine
 from merlin.contracts.isa.effect_memory import footprints
 from merlin.contracts.isa.effects import _record, footprint
 from merlin.contracts.isa.equations import Address, Bytes
-from merlin.contracts.isa.indexed import IndexedTransfer
-from merlin.contracts.isa.projections import BlockOutputs, RowDMA, cases
-from merlin.contracts.isa.transitions import Controllers
-from merlin.testgen.qualification.protocols import controllers
+from merlin.contracts.isa.projections import BlockOutputs, LoadPort, RowDMA
 
 v = Symbols()
 
@@ -37,119 +31,59 @@ def compiled(*regions):
     return footprints(doc, layouts, set(layouts), design, names={"count", "base", "mask"})["send"]
 
 
-def test_non_affine_transfer_against_scalar_walk():
-    patch = IndexedTransfer("swizzle", Address(v.base), ((v.y, v.count), (v.x, 8)),
-                            Bytes(v.y * 24 + 2 * (v.x ^ (v.y & v.mask))), Bytes(2), where=v.x < v.y)
-    access = compiled(patch.record())
-    assert access.names == {"base", "count", "mask"}
-    for mask in (0, 3, 7):
-        report = access.evaluate({"base": 10, "count": 8, "mask": mask}, 255)
-        got = {byte for lo, hi in report["ranges"] for byte in range(lo, hi)}
-        want = {10 + y * 24 + 2 * (x ^ (y & mask)) + b for y in range(8) for x in range(y) for b in (0, 1)}
-        assert got == want
-    for env in ({"base": 10, "count": 8}, {"base": 10, "count": 10**10, "mask": 0},
-                {"base": 255, "count": 2, "mask": 0}):
-        assert "unbounded" in access.evaluate(env, 255)
-    with pytest.raises(ValueError, match="fresh"):
-        compiled(IndexedTransfer("bad", Address(0), ((v.base, 2),), Bytes(v.base), Bytes(1)).record())
-    with pytest.raises(ValueError, match="not a field"):
-        compiled(IndexedTransfer("bad", Address(0), ((v.i, 2),), Bytes(v.j), Bytes(1)).record())
-
-
-def queue_isa():
-    def event(name, code):
-        return {"id": name, "width": 8, "encoding": "word", "priority": 0, "mask": 3, "match": code,
-                "operands": [{"name": "data", "offset": 2, "width": 2}], "operand_domains": []}
-
-    s = v.state
-    rule = machine(Transition("PUSH", {"depth": s.depth + 1, "tail": v.data}, when=s.depth < 2),
-                   Transition("POP", {"depth": s.depth - 1}, when=s.depth > 0),
-                   Transition("RESET", {"depth": 0, "tail": 0}),
-                   registers={"depth": (2, 0), "tail": (2, 0)})
-    return {"instructions": [event("PUSH", 1), event("POP", 2), event("RESET", 3)],
-            "controllers": {"PUSH": rule}}
-
-
-def test_synthesize_and_replay():
-    isa = queue_isa()
-    result = controllers(isa, {})["PUSH"]
-    assert result["status"] == "checked"
-    # 3 occupancy states x 4 tail values x (4 pushes, pop, reset).
-    assert len(result["events"]) == 72 and result["refused"] == 20
-    for event in result["events"]:
-        n = event["before"]["depth"]
-        step = event["command"]
-        if (step == "PUSH" and n == 2) or (step == "POP" and n == 0):
-            assert event["after"] is None
-        else:
-            assert event["after"]["depth"] == {"PUSH": n + 1, "POP": n - 1, "RESET": 0}[step]
-    replay = Controllers(isa)
-    assert replay.issue_word(0, 13)["after"] == {"depth": 1, "tail": 3}
-    assert replay.issue_word(1, 5)["after"] == {"depth": 2, "tail": 1}
-    with pytest.raises(ValueError, match="disabled"):
-        replay.issue_word(2, 9)
-    assert replay.issue_word(3, 2)["before"] == {"depth": 2, "tail": 1}
-    assert replay.issue_word(4, 3)["after"] == {"depth": 0, "tail": 0}
-    with pytest.raises(TimeoutError):
-        replay.machines["PUSH"].synthesize(budget=3)
-
-
-def test_machine_refuses_overlap_overflow_and_foreign_fields():
-    isa = queue_isa()
-    rules = isa["controllers"]["PUSH"]["rules"]
-    rules.append(rules[0])
-    assert "overlapping" in controllers(isa, {})["PUSH"]["reason"]
-    rules.pop()
-    rules[0]["updates"]["tail"] = 4
-    assert "overflow" in controllers(isa, {})["PUSH"]["reason"]
-    rules[0]["updates"]["tail"] = "state.unknown"
-    with pytest.raises(ValueError, match="not a field"):
-        Controllers(isa)
-
-
-def test_arbiter_and_stalled_lifetimes():
+def test_shared_port_and_buffer_lifetimes():
     units = [Resource("bus"), Resource("compute")]
     a = Issue("a", "bus", 0, 1, 3, uses=("data",))
-    b = Issue("b", "bus", 0, 1, 1)
-    c = Issue("c", "bus", 0, 1, 1)
-    d = Issue("d", "compute", 0, 1, 1, after=("a",), uses=("data",))
-    queues = [[a, b], [c], [d]]
-    fixed = arbitrate(units, queues, policy="priority")
-    assert [(i.name, i.start) for i in fixed.issues] == [("a", 0), ("b", 1), ("c", 2), ("d", 3)]
-    run = arbitrate(units, queues, policy="round_robin", blocked={"bus": {0}}, holds={"a": {1, 3}})
-    assert [(i.name, i.start) for i in run.issues] == [("a", 1), ("c", 3), ("b", 4), ("d", 6)]
-    layout = place({"ram": RowLayout(4)}, units, run.issues, [Buffer("data", "ram", 4)])
-    assert layout.lifetimes["data"] == range(1, 7)
-    with pytest.raises(TimeoutError):
-        arbitrate(units, queues, policy="round_robin", budget=2)
-    with pytest.raises(ValueError, match="hold outside"):
-        arbitrate(units, queues, policy="priority", holds={"b": {0}})
+    b = Issue("b", "bus", 1, 1, 2)
+    d = Issue("d", "compute", 3, 1, 4, after=("a",), uses=("data",))
+    layout = place({"ram": RowLayout(4)}, units, [a, b, d], [Buffer("data", "ram", 4)])
+    assert layout.lifetimes["data"] == range(4)
+    with pytest.raises(ValueError, match="bus is busy"):
+        place({"ram": RowLayout(4)}, units, [a, replace(b, start=0)], [Buffer("data", "ram", 4)])
+    with pytest.raises(ValueError, match="no preceding completion"):
+        place({"ram": RowLayout(4)}, units, [a, replace(d, start=2)], [Buffer("data", "ram", 4)])
 
 
-def test_atomic_grants_and_product_timing():
-    # A blocked secondary resource must not reserve the primary.
-    uses_both = Issue("both", "a", 0, 1, 2, also=(Reservation("b", 2),))
-    run = arbitrate([Resource("a"), Resource("b")], [[uses_both], [Issue("one", "a", 0, 1, 1)]],
-                    policy="priority", blocked={"b": {0}})
-    assert [op.name for op in run.issues] == ["one", "both"]
+def test_secondary_reservation_and_product_spacing():
+    units = [Resource("a"), Resource("b")]
+    both = Issue("both", "a", 0, 1, 2, also=(Reservation("b", 2),))
+    place({}, units, [both, Issue("one", "a", 1, 1, 2)], ())
+    with pytest.raises(ValueError, match="b is busy"):
+        place({}, units, [both, Issue("one", "b", 1, 1, 2)], ())
     target = load_target(Path("examples/designs/atlas/spec"))
     for unit in target.dot:
-        stream = [unit.product_issue(str(i), 0) for i in range(7)]
-        issued = arbitrate(target.issue_resources, [stream], policy="priority").issues
-        assert [op.start for op in issued] == [32 * i for i in range(7)]
-        target.place(issued, ())
+        target.place([unit.product_issue(str(i), 32 * i) for i in range(7)], ())
+        with pytest.raises(ValueError, match="busy"):
+            target.place([unit.product_issue(str(i), 31 * i) for i in range(2)], ())
+
+
+def test_bank_order_is_independent_of_decoder_priority():
+    from examples.designs.mx_gemmini.spec.isa import MxGemminiISA
+
+    isa = MxGemminiISA()
+    ports = LoadPort.banks(isa, "MVIN2")
+    assert [(p.bank, p.command) for p in ports] == [(0, "LOAD_CMD"), (1, "LOAD2_CMD"), (2, "LOAD3_CMD")]
+    isa.instructions[isa.instructions.index(isa["MVIN"])] = replace(isa["MVIN"])
+    with pytest.raises(ValueError, match="declared load bank"):
+        LoadPort.banks(isa, "MVIN2")
 
 
 def test_case_drift_refused():
-    isa = load_design(Path("examples/designs/mx_gemmini/spec")).isa["instructions"]
-    incoming = deepcopy(cases(isa, "MVIN"))
-    incoming[-1]["writes"][0]["rows"] = ["this", "other"]
+    from examples.designs.mx_gemmini.spec.isa import MxGemminiISA
+    from merlin.contracts.isa.operands import own
+
+    isa = MxGemminiISA()
+    incoming = isa["MVIN"]
+    case = incoming.active_form.cases[-1]
+    case.writes[-1] = case.writes[-1]._replace(destination=replace(case.writes[-1].destination, rows=own.other))
     with pytest.raises(ValueError, match="inconsistent"):
-        RowDMA.derive(incoming, direction="load", memory="scratchpad", setting=("load", 0), port=v.port)
-    outputs = deepcopy(cases(isa, "SPAD_REQUANT"))
-    outputs[-1]["block"]["limit"] += 1
+        RowDMA.derive(incoming, direction="load", memory="scratchpad", setting=("load", 0),
+                      port=LoadPort.banks(isa, "MVIN")[0].fields)
+    outputs = isa["SPAD_REQUANT"]
+    layout = outputs.active_form.cases[-1].block_layout
+    layout["limit"] += 1
     with pytest.raises(ValueError, match="inconsistent"):
-        BlockOutputs.derive(outputs)
+        BlockOutputs.from_command(outputs, elements=layout["elements"])
 
 
 def test_sequencer_policy_and_reuse(monkeypatch):
@@ -158,7 +92,7 @@ def test_sequencer_policy_and_reuse(monkeypatch):
         Command,
         InstructionCatalog,
         SourceRegisters,
-        sequencer,
+        family,
         word,
     )
 
@@ -172,17 +106,23 @@ def test_sequencer_policy_and_reuse(monkeypatch):
 
     group = Encoding.Scan
 
-    class Catalog(InstructionCatalog):
-        encoding = Encoding
-        scan = sequencer(group, launch=group.GO, slots=2, clear=((group.WINDOW, ("first",)),))
+    class Catalog(InstructionCatalog, encoding=Encoding):
+        @family
+        def scan(self, layout):
+            self.sequencer(layout.Scan, launch=group.GO, slots=2, fields_only=True, clear=((group.WINDOW, ("first",)),))
 
     catalog = Catalog()
-    ports = catalog.launch_inputs("GO", state={}, extent="WINDOW")
+    loop = catalog.sequencers["GO"]
+    ports = loop.launch_inputs({}, {"extent": catalog["WINDOW"]})
     assert dict(ports)["extent"].instruction.name == "WINDOW"
     with pytest.raises(ValueError, match="no settings"):
-        catalog.launch_inputs("GO", state={}, extent="UNUSED")
+        loop.launch_inputs({}, {"extent": catalog["UNUSED"]})
+    with pytest.raises(ValueError, match="catalog"):
+        loop.launch_inputs({}, {"extent": Catalog()["WINDOW"]})
     with pytest.raises(ValueError, match="separate"):
-        catalog.launch_inputs("GO", state={"size": "WINDOW"})
+        loop.launch_inputs({"extent": catalog["WINDOW"]}, {"extent": catalog["WINDOW"]})
+    with pytest.raises(ValueError, match="external"):
+        loop.launch_inputs({"size": catalog["WINDOW"]}, {})
     design = SimpleNamespace(isa={"instructions": catalog.build(), "controllers": catalog.controllers})
     monkeypatch.delenv(EXCLUDE_HW_CTRL, raising=False)
     report = control_summary(design)
@@ -196,13 +136,17 @@ def test_sequencer_policy_and_reuse(monkeypatch):
     class Other:
         GO = Command(3, SourceRegisters(), description="Different launch")
 
+    def invalid(op, clear):
+        class Invalid(InstructionCatalog, encoding=Encoding):
+            @family
+            def scan(self, layout):
+                self.sequencer(layout.Scan, launch=op, slots=2, fields_only=True, clear=clear)
+        return Invalid()
+
     for op, clear, error in [(Other.GO, (), "own family"), (group.UNUSED, (), "active launch"),
                              (group.GO, ((group.WINDOW, ("missing",)),), "invalid reset fields")]:
-        class Invalid(InstructionCatalog):
-            encoding = Encoding
-            scan = sequencer(group, launch=op, slots=2, clear=clear)
         with pytest.raises(ValueError, match=error):
-            Invalid().build()
+            invalid(op, clear).build()
 
 
 def test_controller_port_names_and_protocol_drift(monkeypatch):
@@ -211,7 +155,7 @@ def test_controller_port_names_and_protocol_drift(monkeypatch):
     from merlin.contracts.isa.equations import LoopInputs
 
     ports = LoopInputs(shape={"count": v.n}, addresses={"source": v.inp}, strides={"pitch": v.step})
-    assert ports.axes.addresses == ("source",)
+    assert tuple(ports.addresses) == ("source",)
     assert list(ports.values) == ["count", "source", "pitch"]
     with pytest.raises(ValueError, match="two port groups"):
         LoopInputs(shape={"n": v.n}, strides={"n": v.step})
@@ -252,18 +196,22 @@ def test_sw_axes_lower_inside_out():
 
 
 def test_port_projection_requires_known_storage_and_selectors():
-    from merlin.contracts.isa.ports import HostPort, RegisterRows, register_effects
+    from merlin.contracts.isa.ports import HostPort
+    from merlin.contracts.isa.rv32 import RV32I, Instruction, RegisterBankEncoding
+    from merlin.contracts.isa.word_stream import RegisterSpace, register_effects
 
-    op = {"id": "FILL", "fixed": {"lane": 2}, "register_operands": [{"register_file": "reg"}]}
-    files = {"reg": RegisterRows("buffer_{lane}", 3)}
-    assert register_effects([op], ["FILL"], files=files)["FILL"]["register_files"]["reg"] == {
+    bank = RegisterBankEncoding("reg", "dst")
+    dst = bank.write(11, 7)
+    op = Instruction("FILL", "Set a register.", RV32I.custom(0x0B, function=(31, 29)), (dst,), {"lane": 2})
+    registers = (RegisterSpace(bank, "buffer_{lane}", 3),)
+    assert register_effects([op], ["FILL"], registers=registers)["FILL"]["register_files"]["reg"] == {
         "memory": "buffer_2", "rows": "3",
     }
-    assert not register_effects([op], ["FILL"], files=files, partial=["FILL"])
+    assert not register_effects([op], ["FILL"], registers=registers, partial=["FILL"])
     with pytest.raises(ValueError, match="unmapped"):
-        register_effects([op], ["FILL"], files={})
+        register_effects([op], ["FILL"], registers=())
     with pytest.raises(ValueError, match="selector"):
-        register_effects([{**op, "fixed": {}}], ["FILL"], files=files)
+        register_effects([replace(op, selectors={})], ["FILL"], registers=registers)
     with pytest.raises(ValueError, match="distinct"):
         HostPort(port="port", base=16, extensions="i", logging=("done",), exits=("done",))
 

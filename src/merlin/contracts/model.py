@@ -8,15 +8,17 @@ import math
 from dataclasses import dataclass, field as dataclass_field
 
 from .applications import validate_acceptance, validate_workloads
+from .decoders import decoder_evaluation
 from .hardware.configuration import check_constants, check_selection
 from .hardware.facts import TRANSFER_DIRECTIONS, TRANSFER_LIMITS, check_storage_ids
-from .hardware.bank_ports import BankPort
+from .hardware.bank_ports import BankPort, RowWriters
 from .hardware.ports import RowPorts
 from .hardware.read_packets import GreedyReads
 from .isa.encoding import validate_modes
 from .isa.lane_memory import LaneFence
+from .isa.operands import record as operand_record
 from .isa.operands import validate as validate_operands
-from .isa.operands import validate_state
+from .isa.operands import check_views, validate_state
 from .isa.policy import validate as validate_forbidden
 from .isa.setting_effects import validate as validate_issue
 from .isa.stream import stream_rules
@@ -54,7 +56,7 @@ def assemble(*, config, instructions, numerics, software, application, unresolve
     if controllers is not None:
         isa["controllers"] = controllers
     if state is not None:
-        isa["state"] = state
+        isa["state"] = operand_record(state)
     if stream is not None:
         isa["stream"] = stream
     return dict(config=config, isa=isa, nums=numerics, sw=software.software(config["parameters"]), app=application)
@@ -121,6 +123,10 @@ class Design:
     def sha256(self):
         return hashlib.sha256(canonical(self.record())).hexdigest()
 
+    @property
+    def evaluation(self) -> Record:
+        return decoder_evaluation(self.application, self.numerics["policy"])
+
     def implementation(self) -> dict[str, Record]:
         """The configured machine, independent of the requested application examples."""
         views = self.record()
@@ -144,7 +150,7 @@ class Design:
         optional = {
             "sw": {"readout_bindings", "storage_resources", "resources", "elementwise_mappings", "timing", "host", "move_mappings",
                    "row_programs", "dataflow", "indexed", "region_mappings", "host_work_limits"},
-            "app": {"reference_kernels"},
+            "app": {"reference_kernels", "evaluation"},
             "isa": {"stream", "configuration_sha256", "state", "controllers"},
             "nums": {"readouts", "regression", "elementwise"},  # absent budgets select exact comparison
         }
@@ -210,6 +216,8 @@ class Design:
         if "host" in memories:
             raise ValueError("host is reserved for external storage")
         validate_state(self.isa.get("state", {}), memories, self.numerics["formats"])
+        for instruction in self.isa["instructions"]:
+            check_views(instruction, self.isa.get("state", {}), self.numerics["formats"])
         for name, address in self.software["address_spaces"].items():
             if set(address) != {"unit", "bytes_per_unit"} or not isinstance(address["unit"], str) or not address["unit"]:
                 raise ValueError(f"{name}: address spaces require a named unit and its size")
@@ -426,17 +434,29 @@ class Design:
                         mapping = self.software.get("elementwise_mappings", {}).get(name, {})
                         if "columns" in mapping and mapping["columns"] != family["elements"]:
                             raise ValueError(f"{engine}: logical vector width disagrees with {name}")
-        if barriers := [m for m in self.isa["instructions"] if "local_barrier" in m]:
+        barriers = [m for m in self.isa["instructions"] if "local_barrier" in m]
+        exchanges = [m for m in self.isa["instructions"] if "lane_exchange" in m]
+        if exchanges or barriers or any("warp_operation" in m for m in self.isa["instructions"]):
             from .hardware.divergence import Warp
             from .hardware.families import read_family
             from .isa.collective import LocalBarrier
+            from .isa.exchange import Exchange
+            from .isa.lane_ops import WarpOp
 
             families = self.software.get("dataflow", {}).get("families", {})
             warps = [w for item in families.values() if isinstance(w := read_family(item), Warp)]
-            if len(warps) != 1 or (limits := warps[0].block) is None or warps[0].leader is None:
-                raise ValueError("local barrier requires a unique warp, block limits and a leader")
-            for mode in barriers:
-                LocalBarrier.read(mode).check(limits, self.isa["xlen"])
+            controls = (WarpOp.read(m) for m in self.isa["instructions"] if "warp_operation" in m)
+            if any(op.conditional for op in controls) and (len(warps) != 1 or warps[0].branch is None):
+                raise ValueError("conditional transfers require a unique warp with a branch policy")
+            if exchanges and len(warps) != 1:
+                raise ValueError("lane exchanges require a unique warp")
+            for mode in exchanges:
+                Exchange.read(mode).check(warps[0].width, self.isa["xlen"])
+            if barriers:
+                if len(warps) != 1 or (limits := warps[0].block) is None or warps[0].leader is None:
+                    raise ValueError("local barrier requires a unique warp, block limits and a leader")
+                for mode in barriers:
+                    LocalBarrier.read(mode).check(limits, self.isa["xlen"])
         seen = set()
         generators = self.application.get("reference_kernels", {})
         if not isinstance(generators, dict):
@@ -467,6 +487,7 @@ class Design:
             raise ValueError("authored input generator references an unknown case")
         validate_acceptance(self.application["acceptance"], required=bool(seen or self.application["workloads"]))
         validate_workloads(self.application["workloads"], seen)
+        decoder_evaluation(self.application, self.numerics["policy"])
         canonical(self.record())
 
     def reduction_policy(self, mapping: str) -> Record:
@@ -485,6 +506,16 @@ class Design:
         programming = self.software["programming"]
         if "bank_port" in programming:
             BankPort.read(programming["bank_port"]).check(self.software["memories"], set(instructions))
+        if "row_writers" in programming:
+            writers = RowWriters.read(programming["row_writers"])
+            writers.bank_rows(self.software["memories"], set(instructions))
+            command = instructions[writers.command]
+            for form in command.get("payloads") or [command]:
+                if not form.get("cases") or any(
+                    len(case["writes"]) != 1 or case["writes"][0]["memory"] != writers.memory
+                    for case in form["cases"]
+                ):
+                    raise ValueError("row writers require a command that writes the declared memory")
         ports = RowPorts.read(self.isa, programming) if "row_ports" in programming else None
         timing = self.software.get("timing")
         if timing is None:

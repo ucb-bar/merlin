@@ -25,6 +25,14 @@ def _key(x):
     return np.where(x & 0x8000, ~x, x ^ 0x8000)
 
 
+def _tree_sum(words):
+    """Accumulate adjacent pairs in FP32. The caller selects the BF16 rounding point."""
+    total = _wide(words)
+    while total.shape[-1] > 1:
+        total = total[..., ::2] + total[..., 1::2]
+    return total[..., 0]
+
+
 def _reduce(x, pad, width, *, maximum):
     import numpy as np
 
@@ -37,10 +45,7 @@ def _reduce(x, pad, width, *, maximum):
             key = _key(groups).max(axis=-1)
             x = np.where(key & 0x8000, key ^ 0x8000, ~key)
         else:
-            total = _wide(groups)
-            while total.shape[-1] > 1:
-                total = total[..., ::2] + total[..., 1::2]
-            x = _bits(total[..., 0])
+            x = _bits(_tree_sum(groups))
     return x
 
 

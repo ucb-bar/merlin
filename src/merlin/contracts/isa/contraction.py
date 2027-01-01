@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Generic, Literal, Self, TypeVar
 
@@ -10,10 +9,25 @@ from ..formulas import Formula, all_of, any_of, maximum, negate
 from ..iteration import MATMUL, Operand
 from ..views import Record
 from .effects import footprint
-from .equations import Address, Bytes, ConditionalTransfer, Equations, Scalar
+from .equations import (
+    Address,
+    Bytes,
+    ConditionalTransfer,
+    Equations,
+    LoopInputs,
+    Scalar,
+)
 from .projections import LoadPort
+from .rocc import Sequencer
 from .sequence import Stage
-from .traversal import Bursts, ProductLoop, ProductStages, TileGrid, TilePort
+from .traversal import (
+    Bursts,
+    Launch,
+    ProductStages,
+    TileGrid,
+    TilePort,
+    Update,
+)
 
 
 @dataclass(frozen=True)
@@ -77,32 +91,6 @@ class PanelProduct(Generic[_P]):
 
 
 @dataclass(frozen=True)
-class PanelPort:
-    """The launch provides a matrix view. The transfer supplies its row pitch and element size."""
-
-    name: str
-    base: Formula
-    stride: Formula
-    skip: Formula
-
-    def via(
-        self,
-        pitch: Formula,
-        element: Scalar,
-        *,
-        transpose: Formula | None = None,
-        trim: bool = True,
-        requires: Formula | None = None,
-        spacing: Formula | None = None,
-        layout: MatrixLayout | None = None,
-    ) -> Panel:
-        return Panel(
-            self.name, self.base, self.stride, pitch, self.skip, element,
-            transpose=transpose, trim=trim, requires=requires, spacing=spacing, layout=layout,
-        )
-
-
-@dataclass(frozen=True)
 class Panel(MatrixOperand):
     """One matrix port. A null base or a skip bit suppresses the transfer."""
 
@@ -127,24 +115,6 @@ class Panel(MatrixOperand):
             raise TypeError("expected symbolic address, stride, pitch and skip flag")
         if not isinstance(self.element, Formula) and (type(self.element) is not int or self.element < 1):
             raise ValueError("expected a positive element byte width")
-
-    def write(
-        self,
-        product: PanelProduct[Panel],
-        *,
-        tile: int,
-        bounds: dict[str, Formula],
-        padding: tuple[Formula, Formula, Formula],
-        offset_bits: int,
-        burst_bytes: int | None = None,
-    ) -> TiledProduct:
-        """Bind the panel equation to the loop's geometry and address limits."""
-        if not isinstance(product, PanelProduct) or not isinstance(product.lhs, Panel):
-            raise TypeError("expected a product of bound panels")
-        return TiledProduct(
-            lhs=product.lhs, rhs=product.rhs, seed=product.seed, result=self,
-            tile=tile, bounds=bounds, padding=padding, offset_bits=offset_bits, burst_bytes=burst_bytes,
-        )
 
     @property
     def enabled(self) -> Formula:
@@ -176,40 +146,63 @@ class MatrixLayout:
     offset_bits: int
     burst_bytes: int | None = None
 
-    def input(
-        self, name: str, base: Formula, stride: Formula, skip: Formula, *, narrow_when: str | None = None,
-    ) -> PanelInput:
-        return PanelInput(PanelPort(name, base, stride, skip), self, narrow_when)
+    tiles: TileGrid = field(init=False)
 
-    def output(self, name: str, base: Formula, stride: Formula, skip: Formula) -> PanelOutput:
-        return PanelOutput(PanelPort(name, base, stride, skip), self)
+    def __post_init__(self) -> None:
+        if len(self.bounds) != 3 or not all(n.isidentifier() for n in self.bounds):
+            raise ValueError("expected three ordered product axes")
+        if not all(isinstance(n, Formula) for n in self.bounds.values()):
+            raise TypeError("expected symbolic tile counts")
+        if type(self.tile) is not int or self.tile < 1 or not 1 <= self.offset_bits <= 64:
+            raise ValueError("invalid tile or offset width")
+
+        if self.burst_bytes is not None and (type(self.burst_bytes) is not int or self.burst_bytes < 1):
+            raise ValueError("expected a positive burst size")
+        domain = MATMUL.bind(*map(Formula.symbol, self.bounds))
+        grid = TileGrid(domain, self.padding, Formula.constant(self.tile), 1 << self.offset_bits)
+        object.__setattr__(self, "tiles", grid)
+
+    def fits_partition(self, loop: Sequencer, *, inputs: int, sums: int) -> Formula:
+        """Count panels in the partitions reserved for one in-flight launch."""
+        m, n, k = self.tiles.domain.extents
+        return all_of((m + n) * k * self.tile <= loop.rows_per_slot(inputs),
+                      m * n * self.tile <= loop.rows_per_slot(sums))
+
+    def regions(self, panel: Panel, operand: Operand) -> tuple[Record, ...]:
+        port = panel.bind(self.tiles, operand)
+        if self.burst_bytes is None:
+            if panel.spacing is not None:
+                raise ValueError("independent address spacing needs a burst size")
+            return tuple(port.regions())
+        unit = panel.element if panel.spacing is None else panel.spacing
+        burst = maximum(1, Formula.constant(self.burst_bytes) // (self.tiles.tile * unit))
+        return tuple(port.regions(burst, spacing=panel.spacing))
+
+    def loads(self, ports: tuple[LoadPort, ...]) -> tuple[PanelInput, ...]:
+        """Each instruction reads the pitch and width of its own load context."""
+        return tuple(PanelInput(self, port) for port in ports)
+
+    def output(self, name: str, address: tuple[Formula, Formula], skip: Formula, *, pitch: Formula, full: Formula) -> PanelWrite:
+        base, stride = address
+        return PanelWrite(Panel(name, base, stride, pitch, skip, self.widths.full_if(full)), self)
 
 
 @dataclass(frozen=True)
 class PanelInput:
-    """Operands use the narrow format. A configurable input can also carry full elements."""
+    """The load context selects the transfer width independently of address spacing."""
 
-    port: PanelPort
     layout: MatrixLayout
-    narrow_when: str | None
+    port: LoadPort
 
-    def via(
-        self, load: LoadPort, *, transpose: Formula | None = None, trim: bool = True, spacing: Formula | None = None,
+    def __call__(
+        self, name: str, address: tuple[Formula, Formula], skip: Formula, *, transpose: Formula | None = None,
+        trim: bool = True, narrow_when: str | None = None, spacing: Formula | None = None,
     ) -> Panel:
-        element: Scalar = self.layout.widths.narrow
-        if self.narrow_when is not None:
-            element = self.layout.widths.narrow_if(load.flag(self.narrow_when))
-        return self.port.via(load.pitch, element, transpose=transpose, trim=trim, spacing=spacing, layout=self.layout)
-
-
-@dataclass(frozen=True)
-class PanelOutput:
-    port: PanelPort
-    layout: MatrixLayout
-
-    def via(self, pitch: Formula, *, full: Formula) -> PanelWrite:
-        panel = self.port.via(pitch, self.layout.widths.full_if(full))
-        return PanelWrite(panel, self.layout)
+        base, stride = address
+        widths = self.layout.widths
+        element = widths.narrow if narrow_when is None else widths.narrow_if(self.port.flag(narrow_when))
+        return Panel(name, base, stride, self.port.pitch, skip, element, transpose=transpose,
+                     trim=trim, spacing=spacing, layout=self.layout)
 
 
 @dataclass(frozen=True)
@@ -218,14 +211,12 @@ class PanelWrite:
     layout: MatrixLayout
 
     def write(self, product: PanelProduct[Panel]) -> TiledProduct:
-        grid = self.layout
+        if not isinstance(product, PanelProduct):
+            raise TypeError("expected a product of bound panels")
         for source in (product.lhs, product.rhs, product.seed):
-            if source is not None and (not isinstance(source, Panel) or source.layout is not grid):
+            if source is not None and (not isinstance(source, Panel) or source.layout is not self.layout):
                 raise ValueError("all matrix panels must belong to the same grid")
-        return self.panel.write(
-            product, tile=grid.tile, bounds=grid.bounds, padding=grid.padding,
-            offset_bits=grid.offset_bits, burst_bytes=grid.burst_bytes,
-        )
+        return TiledProduct(self.layout, product, self.panel)
 
 
 @dataclass(frozen=True)
@@ -240,7 +231,7 @@ class PanelLoads:
             raise ValueError("expected distinct panel names")
 
     def fetch(
-        self, *, limit: Formula, requires: tuple[Formula, ...] = (), **once: tuple[ConditionalTransfer, ...]
+        self, *layout: Equations, limit: Formula, requires: tuple[Formula, ...] = (), **once: tuple[ConditionalTransfer, ...]
     ) -> Stage:
         """Each auxiliary transfer issues one command when enabled, regardless of byte count."""
         bursts = self.bursts
@@ -256,7 +247,7 @@ class PanelLoads:
             counts[command] = total
             extras.extend(requests)
         return Stage(
-            equations=Equations(bursts.equations, self.enables),
+            equations=Equations(*layout, bursts.equations, self.enables),
             counts=Equations(counts, bursts.counts),
             reads=footprint(*bursts.regions(), *extras, requires=guards[0] if len(guards) == 1 else all_of(*guards)),
         )
@@ -281,53 +272,13 @@ class PanelLoads:
         )
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True)
 class TiledProduct:
-    """One stationary product, optional accumulator seed and a host result.
+    """Operand roles come from the equation. The output fixes the common grid."""
 
-    Bounds count tiles. A tail removes elements from the final tile on an axis.
-    Address analysis can require a more restricted mode than product counting.
-    """
-
-    tile: int
-    bounds: dict[str, Formula]
-    padding: tuple[Formula, Formula, Formula]
-    offset_bits: int
-    lhs: Panel
-    rhs: Panel
+    layout: MatrixLayout
+    equation: PanelProduct[Panel]
     result: Panel
-    seed: Panel | None = None
-    burst_bytes: int | None = None
-
-    def __post_init__(self) -> None:
-        if len(self.bounds) != 3 or not all(n.isidentifier() for n in self.bounds):
-            raise ValueError("expected three ordered product axes")
-        if not all(isinstance(n, Formula) for n in self.bounds.values()):
-            raise TypeError("expected symbolic tile counts")
-        if len(self.padding) != 3 or not all(isinstance(n, Formula) for n in self.padding):
-            raise ValueError("expected one symbolic tail per product axis")
-        if type(self.tile) is not int or self.tile < 1 or not 1 <= self.offset_bits <= 64:
-            raise ValueError("invalid tile or offset width")
-
-        if self.burst_bytes is not None and (type(self.burst_bytes) is not int or self.burst_bytes < 1):
-            raise ValueError("expected a positive burst size")
-
-    def fits(self, *, operand_rows: int, result_rows: int) -> Formula:
-        """Both operand panels and the full result tile set must fit their respective partitions."""
-        if any(type(rows) is not int or rows < 1 for rows in (operand_rows, result_rows)):
-            raise ValueError("expected positive row capacities")
-        m, n, k = map(Formula.symbol, self.bounds)
-        return all_of((m + n) * k * self.tile <= operand_rows, m * n * self.tile <= result_rows)
-
-    def _regions(self, grid: TileGrid, panel: Panel, operand: Operand) -> tuple[Record, ...]:
-        port = panel.bind(grid, operand)
-        if self.burst_bytes is None:
-            if panel.spacing is not None:
-                raise ValueError("independent address spacing needs a burst size")
-            return tuple(port.regions())
-        unit = panel.element if panel.spacing is None else panel.spacing
-        burst = maximum(1, Formula.constant(self.burst_bytes) // (grid.tile * unit))
-        return tuple(port.regions(burst, spacing=panel.spacing))
 
     def stationary(
         self,
@@ -340,27 +291,23 @@ class TiledProduct:
         local: Formula,
         enabled: tuple[Formula, ...] = (),
         requires: tuple[Formula, ...],
-        overwrites: Mapping[str, Scalar],
-    ) -> ProductLoop:
-        m, n, k = map(Formula.symbol, self.bounds)
-        grid = TileGrid(
-            MATMUL.bind(m, n, k),
-            self.padding,
-            Formula.constant(self.tile),
-            1 << self.offset_bits,
-        )
-        inputs = (*self._regions(grid, self.lhs, "lhs"), *self._regions(grid, self.rhs, "rhs"))
-        if self.seed is not None:
-            inputs += self._regions(grid, self.seed, "out")
+        overwrites: tuple[Update, ...],
+    ) -> Launch:
+        layout, product = self.layout, self.equation
+        grid = layout.tiles
+        inputs = (*layout.regions(product.lhs, "lhs"), *layout.regions(product.rhs, "rhs"))
+        if product.seed is not None:
+            inputs += layout.regions(product.seed, "out")
         when = all_of(negate(bypass), negate(skip), negate(local), *enabled,
-                      *(p < self.tile for p in self.padding))
-        guard = all_of(when, *requires, *(e > 0 for e in grid.domain.extents))
-        return ProductLoop(
+                      *(p < layout.tile for p in grid.padding))
+        nonempty = tuple(e > 0 for e in grid.domain.extents)
+        guard = all_of(when, *requires, *nonempty)
+        return Launch(
             source=source,
-            dimensions=self.bounds,
+            inputs=LoopInputs(shape=layout.bounds),
             counts=stages.stationary(grid.domain, operand),
-            when=when,
-            overwrites=dict(overwrites),
+            when=all_of(when, *nonempty),
+            overwrites=overwrites,
             reads=footprint(*inputs, requires=guard),
-            writes=footprint(*self._regions(grid, self.result, "out"), requires=guard),
+            writes=footprint(*layout.regions(self.result, "out"), requires=guard),
         )

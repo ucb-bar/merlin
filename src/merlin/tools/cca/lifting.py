@@ -39,6 +39,7 @@ from pathlib import Path
 from string import ascii_letters
 
 from merlin.common.text import identifier
+from merlin.contracts.hardware.bank_ports import BankPort
 from merlin.contracts.isa.command_binding import (
     CommandBindingError as LiftError,
     HardwareLoop as HardwareLoop,
@@ -50,10 +51,15 @@ from merlin.contracts.isa.command_binding import (
     _spec_layout as _spec_layout,
     load_command_binding as load_target,
 )
+from merlin.contracts.isa.effect_memory import WriteCursors
+from merlin.contracts.isa.encoding import padding_error
+from merlin.contracts.isa.live_settings import LiveSettings
 from merlin.contracts.isa.plane_history import PlaneHistory
+from merlin.contracts.isa.transitions import channel_rings
 from merlin.contracts.isa.execution import (
     loop_env as _loop_env, loop_operation as _loop_operation, remember as _remember, resolve_product,
 )
+from merlin.tools.cca.bank_timing import ScalarAccesses, bank_timing
 from merlin.tools.cca.branch_constraints import BranchConstraints
 from merlin.tools.cca.effects import write_note
 from merlin.tools.cca.loops import natural_loops
@@ -85,7 +91,7 @@ class Program:
     kind: str  # "elf", "object" (relocatable, placed by ``objects.py``) or "words"
     segments: list  # (base, bytes, label)
     symbols: dict  # name -> address
-    words: list | None = None  # for word-addressed programs
+    words: list | None = None  # one 32-bit instruction per line
     lines: dict = field(default_factory=dict)  # pc -> (source file:line, text)
     code: list = field(default_factory=list)  # (first, end) of each executable section
     externals: dict = field(default_factory=dict)  # address -> a symbol the object uses but does not define
@@ -179,7 +185,7 @@ def _li_words(source: str) -> tuple[int, ...] | None:
 
 
 def load_words(path: Path, source: Path | None = None) -> Program:
-    """Load word-addressed hex and map optional assembly, including literal loads."""
+    """Load hex and index source labels by instruction until the target selects the PC unit."""
     raw = Path(path).read_text()
     words = [int(line.strip(), 16) for line in raw.splitlines() if line.strip()]
     program = Program(str(path), _sha256(raw.encode()), "words", [], {}, words)
@@ -358,7 +364,10 @@ class Stats:
 
 def _fetch(program: Program, machine: Machine, pc: int, state: State):
     if program.kind == "words":
-        return (program.words[pc], 4) if 0 <= pc < len(program.words) else (None, 0)
+        index, offset = divmod(pc, machine.word_step)
+        if offset or not 0 <= index < len(program.words):
+            return None, 0
+        return program.words[index], 4
     lo, _ = state.read_byte(pc)
     hi, _ = state.read_byte(pc + 1)
     if lo is None or hi is None:
@@ -469,7 +478,8 @@ def _entry_pc(program: Program, entry) -> int:
 def lift(program: Program, target: Target, *, entry: str | int | None = None, registers: dict | None = None,
          budget: int = 1_000_000_000, objdump: dict | None = None, max_events: int = 5_000,
          assume_branches: dict | None = None, assume_jumps: dict | None = None,
-         path: ExecutedPath | None = None, buffers: dict | None = None, explore_branches: bool = False) -> dict:
+         path: ExecutedPath | None = None, buffers: dict | None = None, explore_branches: bool = False,
+         write_cursors_at_origin: bool = False) -> dict:
     """Run ``program`` from ``entry`` and return its commands, loops and operand provenance.
 
     ``buffers`` maps an argument register to ``(name, bytes, address or None)``: a buffer of unknown
@@ -483,10 +493,15 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     path. A branch with known operands runs as computed.
 
     ``explore_branches`` relates comparisons of unchanged or copied values across assumed branches.
+    ``write_cursors_at_origin`` supplies the initial position of all streaming writers. A possible
+    advance consumes that fact until the program explicitly resets the corresponding cursor.
     """
     if type(max_events) is not int or max_events < 0:
         raise ValueError("max_events must be a nonnegative integer")
     m = target.machine
+    if program.kind == "words" and m.word_step != 1:
+        program = replace(program, symbols={k: i * m.word_step for k, i in program.symbols.items()},
+                          lines={i * m.word_step: line for i, line in program.lines.items()})
     state = State(m, regs=[0] * 32 if m.reset_zero else [0] + [None] * 31, reg_ids=[0] * 32,
                   image=program.segments, reg_identities=list(range(32)) if explore_branches else None)
     stack_top = None
@@ -519,7 +534,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     callees: dict[int, int] = defaultdict(int)  # function entry -> times entered
     events, sites, skipped, clobbers = [], {}, {}, {}
     linear = True
-    scalar_bytes = {}
+    scalar = None
+    if target.timing_isa and program.kind == "words":
+        scalar = ScalarAccesses(BankPort.read(target.spec["semantics"]["bank_port"]))
     steps, stop, slot = 0, None, None  # slot: the redirect waiting for its delay slot
     decisions = Decisions(assume_branches, assume_jumps, path, count_visits=explore_branches)
     predicates = BranchConstraints() if explore_branches else None
@@ -528,6 +545,12 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     planes = PlaneHistory(target.plane_program) if target.plane_program else None
     latest_relative: set[str] = set()  # those of them computed from the chosen stack pointer
     lost_controller_state = False
+    semantics = (target.spec or {}).get("semantics", {})
+    controllers = semantics.get("controllers", {})
+    rings = channel_rings(controllers)
+    settings = LiveSettings(controllers, semantics.get("forms", {}))
+    cursors = WriteCursors(target.memory_writes, at_origin=write_cursors_at_origin)
+    initial_cursors = sorted(cursors.ready)
     positions = {n: {} for n in target.hardware_loops}
     launches = {n: 0 for n in target.hardware_loops}  # hardware loop -> launches so far
     banks = {n: [{"values": dict(hl.resets), "relative": set(), "pcs": {}} for _ in range(hl.slots)]
@@ -560,7 +583,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
         if cached is None:
             word, size = _fetch(program, m, pc, state)
             if word is None:
-                end = program.kind == "words" and pc == len(program.words)
+                end = program.kind == "words" and pc == len(program.words) * m.word_step
                 stop = {"reason": "ran past the last instruction" if end else "the program counter left the program",
                         "pc": pc}
                 break
@@ -587,10 +610,29 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
             if event is not None and target.effects:
                 event["host_writes_since_previous"] = host_writes
                 host_writes = []
+                if scalar and scalar.written:
+                    event["local_writes_since_previous"] = list(scalar.written.values())
+                    scalar.written.clear()
                 if inst is not None:
                     event["effects"] = {"local_reads": [], "local_writes": [], "host_writes": {"ranges": []}}
+            if inst is not None and m.memory_fence(word):
+                settings.fence()
             if inst is None and pattern is not None:
                 name = pattern.name
+                if (rings or settings.enabled) and (command := target.layouts[name].spec):
+                    try:
+                        if command in rings:
+                            rings[command].observe(command, fields)
+                        if settings.isolation or command in settings.readers or command in settings.writers:
+                            payload = {f["name"].split(".")[-1]: fields.get(f["name"])
+                                       for f in target.layouts[name].fields if f["form"] == form
+                                       and f["from"] not in relative}
+                            settings.observe(command, form, payload)
+                    except ValueError as error:
+                        if event is not None:
+                            event["effects"] = {"unknown": str(error)}
+                        stop = {"pc": pc, "reason": str(error)}
+                        break
                 env = {**target.constants, **latest, **{r: v[0] for r, v in values.items()}, **fields}
                 relative |= latest_relative
                 hl = target.hardware_loops.get(name)
@@ -605,9 +647,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     stop = {"pc": pc, "reason": "controller slot is unknown after an unsupported command"}
                     break
                 if hl is not None or name in configures or target.roles.get(name) == "config":
-                    error = target.layouts[name].setting_error(form, fields, relative)
-                    if error:
-                        stop = {"pc": pc, "reason": f"{name}: {error}"}
+                    problem = target.layouts[name].setting_error(form, fields, relative)
+                    if problem:
+                        stop = {"pc": pc, "reason": f"{name}: {problem}"}
                         break
                 if hl is not None and hl.progress is not None:
                     guard = hl.progress
@@ -637,13 +679,15 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                             row["values"].append(fields[field_name])
                     if event is not None and local:
                         event["local"] = local
+                cursors.observe(name, fields, relative, opaque=opaque)
                 footprint = target.memory_writes.get(name)
                 effect = read = None
                 if footprint is not None:
-                    effect = footprint.evaluate(env, (1 << (target.host_address_bits or m.xlen)) - 1)
+                    effect = footprint.evaluate(env, (1 << (target.host_address_bits or m.xlen)) - 1, cursors=cursors)
                     keep = _kept(program, state, stack_top) if "unbounded" in effect else []
                     effect = _shown(effect, relative & footprint.names, stack_top)
-                    if "unbounded" in effect or effect["ranges"]:
+                    host_only = scalar and name in target.effects and target.effects[name].host_write
+                    if not host_only and ("unbounded" in effect or effect["ranges"]):
                         wid = state.new_write(pc, (), None, write_note(name, effect, keep))
                         if "unbounded" in effect:
                             state.memory.forget(keep, wid)
@@ -663,10 +707,17 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     read.pop("absolute", None)
                     if event is not None:
                         event["reads"] = read
-                if event is not None and target.effects:
+                if target.effects and (event is not None or scalar):
                     declared = target.effects.get(name)
-                    event["effects"] = (declared.evaluate(env, relative, read, effect) if declared is not None
-                                        else {"unknown": f"{name} has no declared effects"})
+                    effects = (declared.evaluate(env, relative, read, effect) if declared is not None
+                               else {"unknown": f"{name} has no declared effects"})
+                    if event is not None:
+                        event["effects"] = effects
+                    if scalar:
+                        if "unknown" in effects and declared and (declared.issues or declared.completes):
+                            stop = {"pc": pc, "reason": f"{name}: {effects['unknown']}"}
+                            break
+                        scalar.observe(effects)
                 if hl is not None:
                     if len(operations) < max_events:
                         if event is not None:
@@ -723,12 +774,18 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
                     continue
             visit = decisions.visit(pc) if inst.kind in ("branch", "jalr") else 0
             base = state.reg_ids[inst.rs1]  # before a jalr links over it
-            if target.timing_isa and linear and inst.kind in ("load", "store"):
-                value = state.regs[inst.rs1]
-                if value is not None and not state.relative(base):
-                    scalar_bytes[pc] = (value + inst.imm) & m.mask
-            result = execute(state, pc, inst)
-            if target.effects and len(events) < max_events and result.memory_write is not None:
+            if scalar and inst.kind in ("load", "store"):
+                if state.regs[inst.rs1] is None or state.relative(base):
+                    stop = {"pc": pc, "reason": f"{scalar.port.memory}: unresolved scalar address"}
+                    break
+                try:
+                    result = execute(state, pc, inst, local_address=scalar.address)
+                except ValueError as error:
+                    stop = {"pc": pc, "reason": str(error)}
+                    break
+            else:
+                result = execute(state, pc, inst)
+            if not scalar and target.effects and len(events) < max_events and result.memory_write is not None:
                 address, size = result.memory_write
                 if address is None or address + size > m.mask + 1:
                     host_writes = [{"pc": pc, "unknown": "unresolved scalar store range"}]
@@ -814,14 +871,9 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
     commands = sum(site["count"] for site in sites.values())
     entry_name = entry if isinstance(entry, str) and entry else program.symbol_at(entry_pc)
     timing = {}
-    if target.timing_isa and program.kind == "words":
-        from merlin.contracts.hardware.bank_ports import BankPort
-
-        from .bank_timing import bank_timing
-
-        port = BankPort.read(target.spec["semantics"]["bank_port"])
+    if scalar and target.timing_isa:
         if linear and commands == len(events) and stop["reason"] in ("ecall", "ebreak", "ran past the last instruction"):
-            timing["bank_timing"] = bank_timing(target.timing_isa, port, events, program.words[:steps], scalar_bytes)
+            timing["bank_timing"] = bank_timing(target.timing_isa, scalar.port, events, program.words[:steps], scalar.addresses)
         else:
             timing["bank_timing"] = {"status": "unresolved", "reason": "requires a complete straight-line word stream"}
     return {
@@ -829,6 +881,7 @@ def lift(program: Program, target: Target, *, entry: str | int | None = None, re
         "program": {"path": program.path, "sha256": program.sha256, "kind": program.kind,
                     "entry": entry_name or entry_pc,
                     "registers": {k: f"0x{v:x}" for k, v in (registers or {}).items()},
+                    **({"write_cursors_at_origin": initial_cursors} if initial_cursors else {}),
                     **({"buffers": {r["name"]: {"register": reg, "address": r["address"], "bytes": r["bytes"]}
                                     for reg, r in placed.items()}} if placed else {}),
                     **({"placement": program.placement, "relocations": program.relocations,
@@ -950,6 +1003,16 @@ def _record(state, target, program, pc, word, pattern, asm, native, sites, event
     form = _form(layout, word, {k: v for k, v in values.items() if k not in relative})
     if layout.forms:
         site["forms"][form or "unknown"] += 1
+    # Retain the first example and the count even when the event prefix is full.
+    # Synthetic stack addresses do not establish the reserved bits of a register.
+    if form is not None:
+        for register in layout.padded_registers.get(form, ()):
+            source = register["register"]
+            value = values.get(source, (None,))[0]
+            if source not in relative and value is not None and (error := padding_error(register, value)):
+                issue = site.setdefault("noncanonical", {}).setdefault(form, {"first": error, "count": 0})
+                issue["count"] += 1
+                break
     field_values, shown = {}, {}
     for spec, stats in site["fields"]:
         if spec["form"] is not None and spec["form"] != form:

@@ -9,6 +9,7 @@ from functools import lru_cache
 from ..formulas import Formula, all_of, implies, maximum, select
 from ..views import Record
 from .effect_expression import Expr
+from .issue_rules import LoadPlane
 
 _FIELDS = ("selector", "base", "start", "rows", "width", "pitch", "gated")
 
@@ -26,27 +27,30 @@ class PlaneGeometry:
     bank: Formula
 
     @classmethod
-    def bind(cls, rule: Record) -> PlaneGeometry:
-        values = tuple(rule[name] for name in _FIELDS)
-        return _geometry(values, len(rule["planes"]), rule["alignment"], rule["capacity"], rule["banks"])
+    def bind(cls, rule: LoadPlane) -> PlaneGeometry:
+        names = (rule.selector, rule.base, rule.start, rule.rows, rule.width, rule.pitch, rule.gated)
+        return _geometry(names, len(rule.planes), rule.alignment, rule.capacity, rule.banks, rule.address_bits)
 
 
 @lru_cache(maxsize=128)
-def _geometry(names: tuple[str, ...], planes: int, beat: int, capacity: int, banks: int) -> PlaneGeometry:
+def _geometry(names: tuple[str, ...], planes: int, beat: int, capacity: int, banks: int, address_bits: int) -> PlaneGeometry:
+    if type(address_bits) is not int or not 0 < address_bits <= 64:
+        raise ValueError("invalid plane address width")
     selector, base, start, count, width, stride, gated = map(Formula.symbol, names)
     rows = maximum(count, 1)
     pitch = select(stride == 0, width, stride)
     stop = start + rows * width
     bank = capacity // banks
-    bounds = all_of(selector < planes, width >= beat, gated <= 1, stop <= capacity,
+    end = base + (rows - 1) * pitch + width
+    bounds = all_of(selector < planes, width >= beat, gated <= 1, stop <= capacity, end <= 1 << address_bits,
                     *(field % beat == 0 for field in (base, start, width, stride)))
     within = implies(gated, start // bank == (stop - 1) // bank)
-    return PlaneGeometry(base, width, rows, pitch, base + (rows - 1) * pitch + width, bounds, within)
+    return PlaneGeometry(base, width, rows, pitch, end, bounds, within)
 
 
 @lru_cache(maxsize=128)
-def _expressions(planes: int, beat: int, capacity: int, banks: int) -> tuple[Expr, Expr, Expr, Expr]:
-    shape = _geometry(_FIELDS, planes, beat, capacity, banks)
+def _expressions(planes: int, beat: int, capacity: int, banks: int, address_bits: int) -> tuple[Expr, Expr, Expr, Expr]:
+    shape = _geometry(_FIELDS, planes, beat, capacity, banks, address_bits)
 
     def checked(expression: Formula) -> Expr:
         return Expr(str(expression), set(_FIELDS))
@@ -68,12 +72,14 @@ class PlaneTransfer:
     gated: bool
 
     @classmethod
-    def resolve(cls, rule: Record, fields: Mapping[str, int]) -> PlaneTransfer:
+    def resolve(cls, rule: Record, fields: Mapping[str, int], *, address_bits: int | None = None) -> PlaneTransfer:
+        """Use the standalone bus unless a different receiver link is bound."""
         values = {key: fields.get(rule[key]) for key in _FIELDS}
         if any(type(v) is not int or v < 0 for v in values.values()):
             raise ValueError("incomplete or negative byte-plane fields")
         bounds, bank, count, stride = _expressions(
-            len(rule["planes"]), rule["alignment"], rule["capacity"], rule["banks"])
+            len(rule["planes"]), rule["alignment"], rule["capacity"], rule["banks"],
+            rule["address_bits"] if address_bits is None else address_bits)
         if bounds(values) != 1:
             raise ValueError("invalid plane bounds or alignment")
         if bank(values) != 1:

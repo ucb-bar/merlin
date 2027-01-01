@@ -11,6 +11,7 @@ from ..views import Record
 
 if TYPE_CHECKING:
     from .equations import ConditionalTransfer, Transfer
+    from .rocc import Instruction
 
 
 def _record(value: object) -> object:
@@ -112,17 +113,10 @@ def footprint(*regions: Record | Transfer | ConditionalTransfer, values: Record 
     return result
 
 
-def clear_fields(**commands: str) -> dict[str, int]:
-    """Clear the presence bit and the indicated fields when a launch retires."""
-    return {name + suffix: 0 for name, fields in commands.items()
-            for suffix in ["", *("." + field for field in fields.split())]}
-
-
-def bind_controls(instructions: list[Record], loops: Record) -> list[str]:
+def bind_controls(instructions: list[Instruction], loops: Record) -> list[str]:
     """Derive each loop's configuration dependencies from the names read by its equations."""
-    controls = {op["id"]: op for op in instructions if op.get("hw_ctrl")}
-    active = {key for key, op in controls.items()
-              if any(p.get("availability") not in ("disabled", "reserved") for p in op["payloads"])}
+    controls = {op.name: op for op in instructions if op.hw_ctrl}
+    active = {key for key, op in controls.items() if op.available}
     if not loops.keys() <= active:
         raise ValueError("launch is absent or reserved in ISA or disabled")
     configured = set()
@@ -171,6 +165,9 @@ def hardware_loop(*, source: str, slots: int, values: Record, shape: list[Formul
         raise ValueError("hardware loop needs a source and a positive number of slots")
     if not isinstance(unrolls_when, Formula):
         raise TypeError("the expansion guard must be a symbolic expression")
+    for name, count in unrolls_to.items():
+        if not name.isidentifier() or not (isinstance(count, Formula) or type(count) is int and count >= 0):
+            raise ValueError(f"invalid command count for {name}")
     if not product_order or len(set(product_order)) != len(product_order) or set(product_order) - unrolls_to.keys():
         raise ValueError("each product stage needs its own issue count")
     record: Record = {"source": source, "slots": slots, "values": values, "product_order": product_order,
@@ -178,6 +175,8 @@ def hardware_loop(*, source: str, slots: int, values: Record, shape: list[Formul
     for group, axes in (("shape", shape), ("addresses", addresses), ("strides", strides)):
         if axes is None:
             continue
+        if not axes or len(set(map(str, axes))) != len(axes):
+            raise ValueError(f"expected distinct {group} bindings")
         for axis in axes:
             if str(axis) not in values:
                 raise ValueError(f"unknown {group} binding {axis}")

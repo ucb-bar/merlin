@@ -2,11 +2,12 @@
 
 from merlin.contracts import Design
 from merlin.contracts.applications import Matmul, workloads
+from merlin.contracts.architecture import Compute, Execution, Storage, Transfers
 from merlin.contracts.hardware.configuration import configuration_record
 from merlin.contracts.isa.encoding import Padding
 from merlin.contracts.isa.fields import bits
-from merlin.contracts.isa.operands import Registers, Tile, record
-from merlin.contracts.isa.rv32 import Commands, InstructionCatalog, RegisterBankEncoding, RV32I
+from merlin.contracts.isa.operands import Registers, Tile, own, record
+from merlin.contracts.isa.rv32 import InstructionCatalog, RegisterBankEncoding, RV32I
 from merlin.contracts.model import assemble
 from merlin.contracts.numerics.integer import Readout, equation, signed_reduction
 from merlin.contracts.numerics.quantizer import SymmetricQuantization
@@ -40,57 +41,52 @@ def expose(x: 32) -> 32:
 def build() -> Design:
     isa = InstructionCatalog()
     isa.padding = Padding()
-    command = isa.family(Commands.by(
-        RV32I.custom(0x5B, function=(31, 28)), "function",
-        FETCH=9, PRIME=4, START=12, EXTEND=6, SEND=1,
-    ))
+    word = RV32I.custom(0x5B, function=(31, 28))
     address = bits("address", 27, 11, unit="byte")
+    sources = left.read(8, 7), right.read(9)
+    inputs = isa.family(word.select(FETCH=(9, address, left.write(8, 7)), PRIME=(4, address, right.write(9))))
+    product = word.select(START=(12, *sources, total.write(10)), EXTEND=(6, *sources, total.update(10)))
+    output = isa.family(word.select(SEND=(1, address, total.read(10))))
 
-    @command("FETCH", operands=(address, left.write(8, 7)))
-    def fetch(address, panel):
+    @inputs.instruction
+    def FETCH(address, panel):
         """Read two packed activation rows."""
         Tile("panel", panel)[:] = Tile("host", address, M, K, stride=K, format="operand")
 
-    @command("PRIME", operands=(address, right.write(9)))
-    def prime(address, coefficient):
+    @inputs.instruction
+    def PRIME(address, coefficient):
         """Read three packed coefficient rows."""
         Tile("coefficient", coefficient)[:] = Tile("host", address, K, N, stride=N, format="operand")
 
-    sources = (left.read(8, 7), right.read(9))
+    A, B, C = Tile("panel", own.panel), Tile("coefficient", own.coefficient), Tile("sum", own.sum)
 
-    @command("START", operands=(*sources, total.write(10)))
-    def start(panel, coefficient, sum):
-        """Replace the selected sum with a fresh product."""
-        Tile("sum", sum)[:] = Tile("panel", panel) @ Tile("coefficient", coefficient)
+    class Products:
+        START = C.write(A @ B, "Replace the selected sum with a fresh product.")
+        EXTEND = C.write(C + A @ B, "Add a second or later product to the selected sum.")
 
-    @command("EXTEND", operands=(*sources, total.update(10)))
-    def extend(panel, coefficient, sum):
-        """Add a second or later product to the selected sum."""
-        destination = Tile("sum", sum)
-        destination += Tile("panel", panel) @ Tile("coefficient", coefficient)
+    isa.equations(Products, product)
 
-    @command("SEND", operands=(address, total.read(10)))
-    def send(address, sum):
+    @output.instruction
+    def SEND(address, sum):
         """Store two packed rows of signed 32-bit results."""
         Tile("host", address, M, N, stride=4 * N, format="result")[:] = Tile("sum", sum)
 
     files = tuple(RegisterFile(b.register_file, b.holds) for b in (left, right, total))
     unit = MatrixCapability(
         "contraction", (M, N, K), MatrixOperands(*files), "three_terms", signed_result(32),
-        load_weights=Step.selecting(prime, *files),
-        first_product=Step.selecting(start, *files),
-        next_product=Step.selecting(extend, *files),
-        readout=Step.selecting(send, *files),
+        load_weights=Step.selecting(PRIME, *files),
+        first_product=Step.selecting(isa["START"], *files),
+        next_product=Step.selecting(isa["EXTEND"], *files),
+        readout=Step.selecting(SEND, *files),
         indexing=PRODUCT_INDEXING, retained=("lhs", "rhs"),
     )
     software = SoftwareTarget(
-        NAME, isa, (), (unit,),
-        (Mover("port", TransferLimit(3, 1, 1), TransferLimit(12, 1, 1)),),
-        programming=dict(
+        NAME, isa, Storage(()), Compute((unit,)),
+        Transfers((Mover("port", TransferLimit(3, 1, 1), TransferLimit(12, 1, 1)),)),
+        Execution(dict(
             ingress="command_word", issue_order="in_order", hazard_policy="interlocked",
             retirement="synchronous", wait_instructions=[],
-        ),
-        unresolved=(),
+        )),
     )
     numerical = signed_reduction(
         target=NAME, name="three_terms", mac=combine, add=merge, readout=expose,

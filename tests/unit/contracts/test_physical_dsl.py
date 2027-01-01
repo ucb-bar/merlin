@@ -1,10 +1,10 @@
 """A small independent array and negative examples for the physical DSL."""
 
 from dataclasses import replace
-from types import SimpleNamespace
 
 import pytest
 
+from merlin.contracts.architecture import VectorUnit
 from merlin.contracts.formulas import Symbols, negate
 from merlin.contracts.hardware.storage import SRAM, BankedMemory
 from merlin.contracts.isa.dma_effects import AlignedDMA
@@ -18,9 +18,11 @@ from merlin.contracts.isa.equations import (
     PairedRows,
     walk,
 )
+from merlin.contracts.isa.issue_rules import Wait
+from merlin.contracts.isa.operands import InstructionCase, own
 from merlin.contracts.isa.projections import BlockOutputs
+from merlin.contracts.isa.rocc import Form, Instruction, SourceRegisters, word
 from merlin.contracts.isa.traversal import Launch, Launches, ProductStages
-from merlin.contracts.numerics.lanes import LaneOps
 from merlin.contracts.programming import Memory
 
 v = Symbols()
@@ -58,9 +60,8 @@ def test_launch_binds_actual_settings_and_keeps_effects_with_owner():
         "slots": 3,
         "resets": {"RANGE": 0},
     }
-    controls = [
-        {"id": name, "hw_ctrl": True, "payloads": [{}]} for name in ("GO", "RANGE")
-    ]
+    form = Form("setup", "Set bounds", SourceRegisters())
+    controls = [Instruction(name, word(0x2B), i, [form], hw_ctrl=True) for i, name in enumerate(("GO", "RANGE"))]
     read = walk("stream", v.base, Axis(v.n, Bytes(16)), width=Bytes(4))
     loop = Launch(
         source="scanner",
@@ -113,19 +114,15 @@ def test_partial_beats_and_tail():
 
 
 def test_packed_mode_requires_an_exact_truth_table():
-    variants = tuple(
-        {
-            "when": [(["this", "small"], flag), (["this", "tile"], False)],
-            "block": {"packing": 1 + flag, "tile": None, "row_step": 8},
-        }
-        for flag in (False, True)
-    )
-    block = BlockOutputs(v.x, v.codes, v.scale, v.h, v.w, 8, 4, 64, variants)
+    variants = InstructionCase([]), InstructionCase([])
+    for case, flag in zip(variants, (False, True), strict=True):
+        case.conditions = [(own.small, flag), (own.tile, False)]
+        case.block = {"packing": 1 + flag, "tile": None, "row_step": 8}
+    block = BlockOutputs(v.x, v.codes, v.scale, v.h, v.w, 8, 4, 64, variants, source_format="byte")
     args = {
         "memory": "ram",
         "group": v.group,
         "width": v.width,
-        "input_bytes": v.bytes,
         "packed_by": (v.small,),
         "tiled": v.tile,
         "guards": (negate(v.tile),),
@@ -140,32 +137,55 @@ def test_packed_mode_requires_an_exact_truth_table():
 
 
 def test_lane_selection_and_wait_are_unambiguous():
-    class Catalog(dict):
-        def build(self):
-            return [
-                {
-                    "id": name,
-                    "cases": [
-                        {"when": [], "op": "mul", "numerical": {"rule": "scale"}}
-                    ],
-                }
-                for name in self
-            ]
+    from merlin.contracts.isa.operands import Tile, own
+    from merlin.contracts.isa.rv32 import (
+        RV32I,
+        InstructionCatalog,
+        RegisterBankEncoding,
+    )
 
-    isa = Catalog(A=SimpleNamespace(name="A"), B=SimpleNamespace(name="B"))
-    ops = LaneOps.select(isa, ("A",))
-    assert ops.mappings("scale", width=7, rows=2)["scale"]["instruction"] == {"id": "A"}
+    isa = InstructionCatalog()
+    bank = RegisterBankEncoding("samples")
+    form = RV32I.custom(0x0B, bank.write(8, 7, name="dst"), bank.read(10, 9, name="x"),
+                        bank.read(12, 11, name="y"), function=(31, 28))
+    dst, x, y = Tile("samples", own.dst), Tile("samples", own.x), Tile("samples", own.y)
+
+    class Scale:
+        A = dst.write(x * y)
+        B = dst.write(x * y)
+
+    from merlin.contracts.numerics.declarations import lane
+    from merlin.contracts.numerics.dot import direct_lanes
+
+    def arithmetic(rounding="nearest_even"):
+        return direct_lanes({"scale": lane("multiply", rounding=rounding), "normalize": {}}, composites=("normalize",))
+
+    math = arithmetic()
+    operations = isa.equations(Scale, form.select(A=0, B=1), numerics=math)
+
+    def bind(instructions, rules=math):
+        return VectorUnit.lanes(isa, instructions, width=7, rows=2, arithmetic=rules, equations=()).mappings
+
+    assert bind(operations[:1])["scale"]["instruction"] == {"id": "A"}
+    assert "instruction" not in bind(operations[:1])["normalize"]
+    with pytest.raises(ValueError, match="different catalog"):
+        bind((replace(operations[0]),))
+    with pytest.raises(ValueError, match="different arithmetic"):
+        bind(operations[:1], arithmetic("truncate"))
+    with pytest.raises(ValueError, match="distinct known composite"):
+        direct_lanes({"scale": {}}, composites=("scale", "scale"))
     with pytest.raises(ValueError, match="ambiguous"):
-        LaneOps.select(isa, ("A", "B"))
+        bind(operations)
     with pytest.raises(ValueError, match="retire"):
         AlignedDMA.channel(
-            {"WAIT": {}},
+            {"A": operations[0]},
             load="IN",
             store="OUT",
-            wait="WAIT",
-            rule={"kind": "wait", "issues": ["IN"]},
+            rule=Wait(operations[0], ("IN",), "tag", {}),
             line_slice=(1, 2),
             row_bytes="8",
             beat_bytes="8",
             address_bits=32,
+            max_bytes=64,
+            capacity="4",
         )

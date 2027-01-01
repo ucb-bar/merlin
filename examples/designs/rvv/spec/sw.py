@@ -9,7 +9,7 @@ from .nums import RvvMath
 
 class RvvSoftware(LaneArchitecture[RvvConfig, RvvISA]):
     name = "rvv"
-    unresolved = ("Physical vector register banking and completion are unknown.",)
+    unresolved = ("Register banking depends on the system. Completion timing remains open.",)
     port = DirectPort(registers="host")
 
     def lanes(self) -> Lanes:

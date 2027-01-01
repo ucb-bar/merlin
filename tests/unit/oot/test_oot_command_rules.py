@@ -1,4 +1,6 @@
 import json
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -115,13 +117,22 @@ def test_a_load_and_a_product_do_not_add_into_two_banks_at_once(design):
     assert loaded(narrow, move(MVIN, ADD | bank - 32, cols=32), *product(ADD | bank - 112)) is None
 
 
+def undeclared_banks(design):
+    software = deepcopy(design.software)
+    software["memories"]["accumulator"]["banks"] = None
+    return replace(design, software=software)
+
+
 def test_a_memory_without_declared_banks_has_one_adder_to_wait_for():
-    mx = command_rules.declared("mx_gemmini", designs.root() / "mx_gemmini")
-    assert mx.software["memories"]["accumulator"]["banks"] is None
+    mx = undeclared_banks(command_rules.declared("mx_gemmini", designs.root() / "mx_gemmini"))
     configure = {**move(CONFIG, 0), "rs1": 0x3F800000 << 32 | 1 << 16 | 4, "rs2": 1 << 48}
     preload = move(PRELOAD, 16 | ADD, rs1=16 << 48 | 16 << 32)
     compute = move(COMPUTE, 0xFFFFFFFF, rs1=16 << 48 | 16 << 32 | 16)
     assert "adds into another" not in (problem([configure, preload, compute, WAIT], mx) or "")
+
+    mixed = move(MVIN, ADD), *product(ADD | 512)
+    assert "the banks share one adder" in loaded(*mixed)
+    assert loaded(*mixed, design=undeclared_banks(DESIGN)) is None
 
 
 @pytest.mark.parametrize("activation,scale,safe", [(1, 0xBF800000, False), (1, 0x3F800000, True), (0, 0xBF800000, True)])

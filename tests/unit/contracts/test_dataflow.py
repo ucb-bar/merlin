@@ -8,7 +8,7 @@ import pytest
 from merlin.contracts import load_design
 from merlin.contracts.dataflow import Engine, check_issue, dataflow, handoffs, validate
 from merlin.contracts.numerics.rows import ClampedExp
-from merlin.contracts.programming import RowPrograms
+from merlin.contracts.programming import row_programs
 from merlin.testgen.qualification.operations import catalog
 from merlin.tools.cca.schedule import storage_history
 
@@ -71,16 +71,14 @@ def test_handoff_needs_a_reaching_write_and_a_declared_path():
 
 
 def test_row_arithmetic_binds_to_local_names_and_exact_constants():
-    ops = ("sub", "maximum", "exponential", "add", "recip")
+    ops = ("sub", "maximum", "exp", "add", "reciprocal")
     isa = {op: SimpleNamespace(name=op.upper()) for op in ops}
     exp = ClampedExp(floor=13, one=7, zero=0, max_identity=15)
-    rows = RowPrograms(isa, **{op: op for op in ops})
-    rows(exp.sigmoid)
-    stages = rows.records["sigmoid"]["stages"]
+    stages = row_programs(isa, (exp.sigmoid,))["sigmoid"]["stages"]
     assert [step[1] for step in stages] == [op.upper() for op in ops]
     assert stages[1][-1] == 13 and stages[3][2] == 7
     with pytest.raises(AttributeError, match="mul"):
-        rows(exp.silu)
+        row_programs(isa, (exp.silu,))
 
 
 def test_chained_routes_connect_only_adjacent_engines():

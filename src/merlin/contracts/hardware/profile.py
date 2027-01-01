@@ -1,6 +1,6 @@
 """Validate selected hardware against a source-pinned profile before enabling a capability."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Mapping
 
@@ -20,6 +20,7 @@ class Profile:
     qualification: str
     revisions: Mapping[str, str]
     sources: tuple[str, ...]
+    source_pins: Mapping[str, str] = field(default_factory=dict)
 
     def select(self, data: dict) -> "Selection":
         if (not isinstance(data, dict) or data.get("schema") != self.schema or data.get("transport") != self.transport
@@ -32,6 +33,13 @@ class Profile:
         hashes = source.get("sha256")
         if not isinstance(hashes, dict) or not all(_hex(hashes.get(key), 64) for key in self.sources):
             raise ValueError("missing pinned source digests")
+        if self.source_pins:
+            # An exporter may record additional files beyond the declared input set.
+            inputs = {key: source[key] for key in self.revisions}
+            inputs["sha256"] = {path: hashes[path] for path in self.sources}
+            digest = sha256(canonical(inputs) + b"\n").hexdigest()
+            if self.source_pins.get(data["name"]) != digest:
+                raise ValueError("profile name or source identity differs from the pinned build")
         for section in ("resources", "geometry"):
             if not isinstance(data.get(section), dict):
                 raise ValueError(f"expected profile {section} record")

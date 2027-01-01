@@ -53,7 +53,7 @@ def test_declared_interfaces_and_guards(target, tmp_path):
     if target == "atlas":
         events = report["controllers"]["DMA_WAIT_ANY"]["events"]
         assert [(t["channel"], t["issues"]) for e in events if (t := e["transition"])["action"] == "complete"] == [
-            (0, [0, 1, 6, 7]), (0, []), (1, [3, 4])]
+            (0, [0]), (1, [4]), (0, [2]), (0, [9]), (0, [11]), (0, []), (1, [6])]
         config = next(e for e in events if e["transition"]["action"] == "configure")
         with pytest.raises(ValueError, match="missing register value"):
             Controllers(design.isa).issue_word(0, config["word"])
@@ -106,7 +106,7 @@ def test_unavailable_unary_data_blocks_only_its_consumers(tmp_path, monkeypatch)
 @pytest.mark.skipif(not os.getenv("MERLIN_TEST_HOST_PROBES"), reason="set MERLIN_TEST_HOST_PROBES=1 once the RISC-V toolchain and the spike and spike-mx engines of examples/designs/*/sims are installed")
 @pytest.mark.parametrize("target, engine, count, seed", [
     ("gemmini", "spike", 19, 1),
-    ("mx_gemmini", "spike-mx", 24, 48),
+    ("mx_gemmini", "spike-mx", 34, 48),
 ])
 def test_host_command_and_omission_pairs(tmp_path, target, engine, count, seed):
     design = DESIGNS / target

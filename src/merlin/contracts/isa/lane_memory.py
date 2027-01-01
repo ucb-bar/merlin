@@ -12,9 +12,10 @@ from .effect_expression import Expr
 from .effects import footprint, serialized
 from .equations import Address, Bytes, Transfer
 from .fields import OperandField
-from .lane_ops import PortEffect, register_layout
+from .lane_ops import PortEffect, register_bank, register_inputs
 
 if TYPE_CHECKING:
+    from ..hardware.mailbox import RegisterPage
     from .rv32 import RegisterOperand, SignedOperand
 
 
@@ -89,19 +90,25 @@ class FenceMask:
 class LaneFence:
     """Queue drains and ordered cache operations have distinct completion evidence."""
 
-    drains: tuple[str, ...]
+    drains: tuple[str, ...] = ()
     flush: tuple[str, ...] = ()
     invalidate_fetch: bool = False
     coalesce: bool = False
     acquire: tuple[str, ...] = ()
     selector: FenceMask | None = None
+    warp_pending: str | None = None
 
     def __post_init__(self) -> None:
         for spaces in (self.drains, self.flush, self.acquire):
             if (not isinstance(spaces, tuple) or any(not isinstance(k, str) or not k.isidentifier() for k in spaces)
                     or len(set(spaces)) != len(spaces)):
                 raise ValueError("expected distinct named address spaces")
-        if self.selector is not None:
+        if self.warp_pending is not None:
+            if (not isinstance(self.warp_pending, str) or not self.warp_pending.isidentifier()
+                    or self.selector is not None or self.drains or self.flush or self.acquire
+                    or self.coalesce or self.invalidate_fetch):
+                raise ValueError("a warp retirement wait requires a single pending signal and no memory effects")
+        elif self.selector is not None:
             if (not isinstance(self.selector, FenceMask) or self.drains or self.flush or self.acquire
                     or self.coalesce or self.invalidate_fetch):
                 raise ValueError("a field-selected cache request cannot impose fixed fence effects")
@@ -134,6 +141,10 @@ class LaneFence:
         return LaneFence((), flush=scope if release else (), acquire=scope if acquire else ())
 
     @property
+    def wait_inputs(self) -> tuple[str, ...]:
+        return (self.warp_pending,) if self.warp_pending else self.drains
+
+    @property
     def spaces(self) -> set[str]:
         if self.selector:
             return {self.selector.space}
@@ -141,6 +152,8 @@ class LaneFence:
 
     @property
     def description(self) -> str:
+        if self.warp_pending:
+            return "Wait for prior instructions in this warp to retire."
         if self.selector:
             return f"Order {self.selector.space} accesses according to the release and acquire fields."
         text = f"Drain {', '.join(self.drains)} accesses on this core." if self.drains else "Order prior accesses."
@@ -152,26 +165,33 @@ class LaneFence:
 
     def record(self) -> Record:
         return {"drains": list(self.drains), "flush": list(self.flush),
+                **({"warp_pending": self.warp_pending} if self.warp_pending else {}),
                 **({"acquire": list(self.acquire)} if self.acquire else {}),
                 **({"selector": asdict(self.selector)} if self.selector else {}),
                 **({"invalidate_fetch": True} if self.invalidate_fetch else {}),
                 **({"coalesce": True} if self.coalesce else {})}
+
+    def check(self, fields: set[str], registers: bool) -> None:
+        if self.selector:
+            self.selector.expressions(fields)
+        if bool(fields) != bool(self.selector) or registers:
+            raise ValueError("invalid lane fence: expected fixed or immediate-selected ordering")
 
     @classmethod
     def read(cls, mode: Record) -> LaneFence:
         try:
             row = mode["lane_fence"]
             result = cls(tuple(row["drains"]), tuple(row["flush"]),
+                         warp_pending=row.get("warp_pending"),
                          invalidate_fetch=row.get("invalidate_fetch", False), coalesce=row.get("coalesce", False),
                          acquire=tuple(row.get("acquire", ())),
                          selector=FenceMask(**row["selector"]) if "selector" in row else None)
-            if result.selector:
-                result.selector.expressions({f["name"] for f in mode["operands"]})
-            if (result.record() != row or bool(mode.get("operands")) != bool(result.selector)
-                    or mode.get("register_operands")
-                    or any(k in mode for k in ("payloads", "lane_operation", "mask_control", "vector_operation",
-                                                "vector_transfer", "lane_transfer", "local_barrier", "scalar"))):
-                raise ValueError("expected a fixed or immediate-selected memory fence")
+            from .encoding import register_effects
+
+            register_effects(mode)
+            result.check({f["name"] for f in mode.get("operands", ())}, bool(mode.get("register_operands")))
+            if result.record() != row:
+                raise ValueError("invalid memory fence fields")
             return result
         except (TypeError, KeyError, ValueError) as error:
             raise ValueError(f"{mode['id']}: invalid lane fence ({error})") from error
@@ -179,23 +199,41 @@ class LaneFence:
 
 @dataclass(frozen=True)
 class LaneSpace:
-    """Base register plus signed byte displacement, wrapping at the register width."""
+    """Add the displacement at register width. RAM sees the low port bits and an optional prefix."""
 
     name: str
     base: str
     bits: int
     windows: tuple[Window, ...] = ()
     byteorder: Literal["little", "big"] = "little"
+    ram_bytes: int | None = None
+    prefix: int = 0
+    port_bits: int | None = None
 
     def __post_init__(self) -> None:
         if (any(not isinstance(s, str) or not s.isidentifier() for s in (self.name, self.base))
                 or self.byteorder not in ("little", "big") or type(self.bits) is not int or self.bits not in (32, 64)):
             raise ValueError("invalid lane address or byte order")
+        if self.port_bits is not None and (type(self.port_bits) is not int or not 0 < self.port_bits < self.bits):
+            raise ValueError("expected a narrower lane address port")
+        limit = self.ram_limit
+        if (type(limit) is not int or not 0 < limit <= 1 << self.address_bits
+                or type(self.prefix) is not int or not 0 <= self.prefix < 1 << self.address_bits
+                or self.prefix % (1 << (limit - 1).bit_length())):
+            raise ValueError("expected RAM offsets disjoint from the address prefix")
         high = 0
         for w in self.windows:
-            if not isinstance(w, Window) or w.start < high or w.stop > 1 << self.bits:
+            if not isinstance(w, Window) or w.start < high or w.stop > limit:
                 raise ValueError("expected ordered disjoint windows in the address space")
             high = w.stop
+
+    @property
+    def address_bits(self) -> int:
+        return self.port_bits if self.port_bits is not None else self.bits
+
+    @property
+    def ram_limit(self) -> int:
+        return 1 << self.address_bits if self.ram_bytes is None else self.ram_bytes
 
     def load(self, size: int, *, signed: bool = False) -> LaneTransfer:
         return LaneTransfer(self, size, "load", signed)
@@ -216,6 +254,8 @@ class LaneTransfer:
                 or self.size * 8 > self.space.bits or self.direction not in ("load", "store")
                 or type(self.signed) is not bool or self.signed and self.direction == "store"):
             raise ValueError("invalid lane access width or extension")
+        if self.space.ram_limit % self.size:
+            raise ValueError("a lane transfer could straddle the RAM boundary")
         for w in self.space.windows:
             if w.start % self.size or w.stop % self.size or w.layout and w.layout.word_bytes < self.size:
                 raise ValueError("a lane transfer could straddle windows or interleaved words")
@@ -228,6 +268,10 @@ class LaneTransfer:
     def record(self) -> Record:
         row = asdict(self)
         row["space"]["windows"] = list(row["space"]["windows"])
+        if self.space.ram_bytes is None:
+            del row["space"]["ram_bytes"], row["space"]["prefix"]
+        if self.space.port_bits is None:
+            del row["space"]["port_bits"]
         return row
 
     @classmethod
@@ -295,33 +339,26 @@ class AccessBinding:
     displacement: tuple[OperandField, ...]
 
     @classmethod
+    def bind(cls, rule: LaneTransfer, ports: tuple[RegisterOperand, ...], parts: tuple[OperandField, ...]) -> AccessBinding:
+        bank, zero = register_bank(ports)
+        base = rule.space.base
+        data, = (p.name for p in ports if p.name != base)
+        direction = "read" if rule.direction == "store" else "write"
+        if len(ports) != 2 or {p.name: p.access for p in ports} != {base: "read", data: direction}:
+            raise ValueError("expected a base and one data port")
+        if not 1 <= sum(f.bit_width for f in parts) <= rule.space.bits:
+            raise ValueError("expected a signed byte displacement")
+        return cls(rule, data, bank, zero, parts)
+
+    @classmethod
     def read(cls, mode: Record) -> AccessBinding:
         try:
-            rule = LaneTransfer.read(mode["lane_transfer"])
-            fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
-            ports = mode["register_operands"]
-            bank, zero = register_layout(ports, fields)
-            base = rule.space.base
-            data, = (p["field"] for p in ports if p["field"] != base)
-            direction = "read" if rule.direction == "store" else "write"
-            if (len(ports) != 2 or {p["field"]: p["access"] for p in ports} != {base: "read", data: direction}
-                    or any(k in mode for k in ("payloads", "lane_operation", "vector_operation", "vector_transfer",
-                                               "scalar", "mask_control"))):
-                raise ValueError("expected a base and one data port")
-            domain, = mode["operand_domains"]
-            parts = tuple(fields[key] for key in domain["fields"])
-            width = sum(f.bit_width for f in parts)
-            names = [base, data, *domain["fields"]]
-            if (len(names) != len(fields) or set(names) != fields.keys() or not 1 <= width <= rule.space.bits
-                    or domain["signed"] is not True or type(domain["step"]) is not int or domain["step"] != 1
-                    or (domain["minimum"], domain["maximum"]) != (-(1 << (width - 1)), (1 << (width - 1)) - 1)):
-                raise ValueError("expected a signed byte displacement")
-            return cls(rule, data, bank, zero, parts)
+            return cls.bind(LaneTransfer.read(mode["lane_transfer"]), *register_inputs(mode))
         except (TypeError, IndexError, KeyError, ValueError) as error:
             raise ValueError(f"{mode['id']}: invalid lane transfer ({error})") from error
 
-    def footprint(self) -> Record:
-        """Project one active lane into the same byte equations used for traced command effects."""
+    def footprint(self, *, page: RegisterPage | None = None) -> Record:
+        """Project one active lane into RAM or onto a selected register page."""
         space = self.rule.space
         width = 0
         raw = Formula.constant(0)
@@ -329,7 +366,9 @@ class AccessBinding:
             raw = raw | (Formula.symbol(part.name) << width)
             width += part.bit_width
         sign = 1 << (width - 1)
-        linear = (Formula.symbol(space.base) + ((raw ^ sign) - sign)) & ((1 << space.bits) - 1)
+        # RAM aliases share an offset. A register transaction requires a canonical bus address.
+        offset_mask = (1 << space.bits) - 1 if page is not None else ((1 << space.address_bits) - 1) ^ space.prefix
+        linear = (Formula.symbol(space.base) + ((raw ^ sign) - sign)) & offset_mask
         name = "lane_address"
         while name in (space.base, self.data, *(p.name for p in self.displacement)):
             name += "_"
@@ -338,6 +377,11 @@ class AccessBinding:
         regions: list[Record] = []
         outside = Formula.constant(1)
         safe = addr % self.rule.size == 0
+        if page is not None:
+            page.check_space(space)
+            safe = all_of(safe, addr >= page.base, addr <= page.base + page.size - self.rule.size)
+        elif space.ram_limit < 1 << space.address_bits:
+            safe = all_of(safe, addr < space.ram_limit)
         for w in space.windows:
             inside = all_of(addr >= w.start, addr < w.stop)
             outside = all_of(outside, negate(inside))

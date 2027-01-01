@@ -7,14 +7,20 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from merlin.common.digest import is_sha256
+from merlin.contracts.isa.operands import selector_cases
 from merlin.contracts.isa.policy import forbidden, refuse
 from merlin.contracts.numerics.arithmetic import floating, signed
 from merlin.contracts.numerics.declarations import BF16_LUT
 
 PREDICATES = {"add": "arith.addf", "multiply": "arith.mulf"}
+# The equation operator is independent of the software mapping name.
+OPERATORS = {
+    "add": "add", "subtract": "sub", "multiply": "mul", "minimum": "minimum", "maximum": "maximum",
+    "row_sum_f32_tree_broadcast": "row_sum", "row_max_total_broadcast": "row_max",
+}
 ROWS = frozenset({"row_sum_f32_tree_broadcast", "row_max_total_broadcast"})
-ROUNDED = {"add", "subtract", "multiply"}
-BINARY = ROUNDED | {"maximum", "minimum"}
+BINARY = OPERATORS.keys() - ROWS
+ROUNDED = BINARY - {"maximum", "minimum"}
 UNARY = ROWS | {"transpose_e4m3"}
 EXACT = {"row_max_total_broadcast", "maximum", "minimum", "transpose_e4m3"}
 #: clamp(a + b + c) of two signed tensors of one format, for a constant c. It has no tile: any shape and layout will do.
@@ -160,6 +166,27 @@ def _check_function(design, name, row):
         raise ValueError(f"{name}: a lane function holds at most {NODES} different expressions")
 
 
+def _check_operands(numerics, name, case):
+    """Lanes come first, then a parameter that fits its argument. Only a lane function lists its arguments."""
+    rule = case["numerical"]
+    rule = numerics["elementwise"][rule["rule"]] if "rule" in rule else rule
+    (operation,), reads = rule["operations"], case["reads"]
+    widths = [None] * (2 if operation in BINARY | {SUM} else 1)
+    if rule["rounding"] == "function":
+        widths = [bits for _, bits, _ in numerics["functions"][rule["function"]]["arguments"]]
+    if len(reads) != len(widths):
+        raise ValueError(f"{name}: {operation} takes {len(widths)} operands, not {len(reads)}")
+    lanes = [isinstance(x, dict) for x in reads]
+    if lanes != sorted(lanes, reverse=True) or any(
+            type(x) is int and bits and not 0 <= x < 1 << bits for x, bits in zip(reads, widths, strict=True)):
+        raise ValueError(f"{name}: {operation} reads its lanes first, then a parameter that fits")
+
+
+def whole_tile(mapping: dict) -> bool:
+    """Only a bound row count lets a lane mapping consume a partial tile."""
+    return mapping.get("implementation") == "composite" or set(mapping.get("instruction", {})) == {"id"}
+
+
 def validate_elementwise(design, instructions):
     semantics = design.numerics.get("elementwise", {})
     mappings = design.software.get("elementwise_mappings", {})
@@ -203,6 +230,12 @@ def validate_elementwise(design, instructions):
         elif function:
             _check_function(design, name, row)
 
+    for name, instruction in instructions.items():
+        for form in instruction.get("payloads", [instruction]):
+            for case in form.get("cases", ()):
+                if "numerical" in case:
+                    _check_operands(design.numerics, name, case)
+
     for name, mapping in mappings.items():
         if isinstance(mapping, dict) and semantics.get(mapping.get("semantics"), {}).get("operations") in ([SUM], [MAX_POOL]):
             storage = formats.get(design.software["memories"].get(mapping.get("storage"), {}).get("format"), {})
@@ -211,8 +244,10 @@ def validate_elementwise(design, instructions):
                     or storage["bits"] < formats[semantics[mapping["semantics"]]["format"]]["bits"] + 2):
                 raise ValueError(f"{name}: a sum or a pool needs a memory that holds exact signed sums")
             continue
+        composite = isinstance(mapping, dict) and mapping.get("implementation") == "composite"
+        fields = {"semantics", "columns", "max_rows", "implementation" if composite else "instruction"}
         if (not isinstance(name, str) or not name.isidentifier() or name in design.software["mappings"]
-                or not isinstance(mapping, dict) or set(mapping) != {"semantics", "columns", "max_rows", "instruction"}):
+                or not isinstance(mapping, dict) or set(mapping) != fields):
             raise ValueError(f"{name}: invalid elementwise mapping fields or name")
         if (not isinstance(mapping["semantics"], str) or mapping["semantics"] not in semantics
                 or any(type(mapping[key]) is not int or mapping[key] <= 0 for key in ("columns", "max_rows"))):
@@ -221,6 +256,10 @@ def validate_elementwise(design, instructions):
         operations = arithmetic["operations"]
         if set(operations) & ROWS and mapping["columns"] & (mapping["columns"] - 1):
             raise ValueError(f"{name}: row broadcast requires a power-of-two width")
+        if composite:
+            if arithmetic["rounding"] != "function" or len(operations) != 1:
+                raise ValueError(f"{name}: composite lanes require a single numerical function")
+            continue
         binding = mapping["instruction"]
         if (arithmetic["rounding"] in ("table", "function") or set(operations) <= UNARY
                 or isinstance(binding, dict) and set(binding) == {"id"}):
@@ -228,12 +267,20 @@ def validate_elementwise(design, instructions):
                     or not isinstance(binding["id"], str) or binding["id"] not in instructions):
                 raise ValueError(f"{name}: a direct lane mapping requires one operation and one explicit instruction")
             refuse(forbidden(design), [binding["id"]], f"elementwise mapping {name}")
+            instruction = instructions[binding["id"]]
+            forms = instruction.get("payloads", [instruction])
+            cases = forms[0].get("cases", ()) if len(forms) == 1 else ()
+            if len(cases) != 1 or cases[0]["when"]:
+                raise ValueError(f"{name}: a direct mapping needs one unconditional equation")
+            rule = cases[0].get("numerical", {})
+            if rule.get("rule") != mapping["semantics"] or rule.keys() - {"rule", "vertical_input", "vertical_output"}:
+                raise ValueError(f"{name}: direct mapping disagrees with {binding['id']} arithmetic")
         else:
             if set(operations) - PREDICATES.keys():
                 raise ValueError(f"{name}: cannot mix unary and scalar-immediate operations")
             if "nan" in arithmetic:
                 raise ValueError(f"{name}: scalar-immediate instructions declare no NaN word")
-            _validate_instruction(name, mapping["instruction"], instructions, operations,
+            _validate_instruction(name, mapping["instruction"], instructions, arithmetic,
                                   mapping["max_rows"], forbidden(design))
 
 
@@ -257,7 +304,8 @@ def validate_moves(design, instructions):
         refuse(forbidden(design), row["instructions"], f"move mapping {name}")
 
 
-def _validate_instruction(name, binding, instructions, operations, max_rows, policy):
+def _validate_instruction(name, binding, instructions, arithmetic, max_rows, policy):
+    operations = arithmetic["operations"]
     if (not isinstance(binding, dict)
             or set(binding) != {"id", "payload", "register", "selector", "immediate", "rows", "opcodes"}):
         raise ValueError(f"{name}: elementwise mapping requires an instruction operand binding")
@@ -287,6 +335,14 @@ def _validate_instruction(name, binding, instructions, operations, max_rows, pol
                    selector.get("maximum", (1 << selector["width"]) - 1) or value % selector.get("step", 1)
                    for value in opcodes.values()) or len(set(opcodes.values())) != len(opcodes)):
         raise ValueError(f"{name}: elementwise selector or immediate disagrees with the declared ISA")
+    cases = selector_cases(form.get("cases", []), binding["selector"])
+    for operation, code in opcodes.items():
+        case = cases.get(code, {})
+        reads = case.get("reads", ())
+        if (len(reads) != 2 or not isinstance(reads[0], dict) or reads[1] != ["this", binding["immediate"]]
+                or reads[0]["rows"] != ["this", row_binding[1]] or reads[0]["format"] != arithmetic["format"]
+                or case.get("numerical") != {"operations": [operation], "rounding": arithmetic["rounding"]}):
+            raise ValueError(f"{name}: elementwise selector or immediate disagrees with the declared ISA")
     refuse(policy, [binding["id"]], f"elementwise mapping {name}")
 
 

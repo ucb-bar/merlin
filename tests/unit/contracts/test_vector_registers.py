@@ -35,6 +35,9 @@ def test_configuration_transitions_and_observed_lengths(cpu):
     with pytest.raises(ValueError, match="unchanged capacity"):
         issue(cpu, "VSETVLI", rd=0, rs1=0, vtype=24)
     assert cpu.setting is keep
+    with pytest.raises(ValueError, match="alternate format"):
+        issue(cpu, "VSETIVLI", rd=1, avl=5, vtype=0x100)
+    assert cpu.setting is keep and cpu.scalars[1] == 13
     maximum = issue(cpu, "VSETVLI", rd=1, rs1=0, vtype=7)
     assert maximum.length == cpu.scalars[1] == 16
     assert configure(cpu, 0, 16, Fraction(1, 2)).length == 0

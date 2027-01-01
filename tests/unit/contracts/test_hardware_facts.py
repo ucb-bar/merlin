@@ -200,12 +200,17 @@ def test_undeclared_banks_join_the_named_store():
                      "depth": 256, "width": width, "total_bytes": 65536, "authored": True},
                     _evidence("Acc", "src/Acc.scala", 82))
 
-    # a 128-byte row held by two 64-byte memories written together is one RTL word
-    facts = hardware_facts.derive(_design("mx_gemmini"), _scaled_facts(_scales(), accumulator(1, 2, 1024)))
+    # Two side-by-side slices share an address. Two independent banks do not.
+    separate = _scaled_facts(_scales(), accumulator(2, 1, 512))
+    with raises(FactDisagreement, contains="memories/accumulator/banks: the design states 2"):
+        hardware_facts.derive(_design("mx_gemmini"), separate)
+    design = _design("mx_gemmini")
+    design.software["memories"]["accumulator"]["banks"] = None
+    facts = hardware_facts.derive(design, _scaled_facts(_scales(), accumulator(1, 2, 1024)))
     assert facts.source(("facts", "memories", "accumulator", "row_bytes")).fact == "storage.AsymmetricTwoPortSyncMem.banks"
     assert _value(facts, "memories", "accumulator", "element_bits") == 16
     with raises(FactDisagreement, contains="memories/accumulator/row_bytes: the design states 128"):
-        hardware_facts.derive(_design("mx_gemmini"), _scaled_facts(_scales(), accumulator(2, 1, 512)))
+        hardware_facts.derive(design, separate)
 
 
 def test_not_decoded_reason_quotes_the_design_when_it_marks_the_instruction_disabled():

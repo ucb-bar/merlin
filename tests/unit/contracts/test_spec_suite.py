@@ -20,8 +20,8 @@ def _new_design(columns=7):
     isa = InstructionCatalog()
     command = isa.family(word(0x2B, xlen=32))
 
-    @command(Layout.ROUTE)
-    def route(source, destination):
+    @command.instruction(Layout)
+    def ROUTE(source, destination):
         "Copy a rectangle."
         Tile("host", destination, 3, columns)[:] = Tile("host", source, 3, columns)
 
@@ -80,12 +80,12 @@ def test_guard_replays_writer_bank_and_forbidden_values():
     isa = InstructionCatalog()
     command = isa.family(word(0x2B, xlen=32))
 
-    @command(Controls.SELECT, bank="port")
-    def select():
+    @command.instruction(Controls, bank="port")
+    def SELECT():
         "Set the gain of a port."
 
-    @command(Controls.PLAY)
-    def play(level):
+    @command.instruction(Controls)
+    def PLAY(level):
         "Reject a muted port at full scale."
         if last.select[1].gain == 0:
             assert not level, "muted"

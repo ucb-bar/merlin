@@ -16,7 +16,7 @@ class Arithmetic:
     VMAX_VV   = vd.write(vs2.maximum(vs1, signed=True))
 ```
 
-The left operand of subtraction is `vs2`. The arithmetic table shares one `bypass=vm`
+The left operand of subtraction is `vs2`. The arithmetic table shares one `mask = vm`
 across integer, reduction, floating, **multiply** and extension layouts. Merlin checks the
 destination and source order against the word layout. Every selector needs
 an equation.
@@ -41,34 +41,54 @@ class Configuration:
     VSETVL   = set_length(rd, rs1, rs2)
 ```
 
-RVV groups the four memory operations by width. A unit-stride instruction
-fixes the data width. An ordered instruction fixes the width of the offsets
-in `vs2` and reads the data width from `vtype`.
+Each **load and store** pair moves records starting at `rs1`. For packed and
+strided records, 16 is the field width in bits. Ordered indexing uses
+16-bit unsigned byte offsets and reads the field width from `vtype`.
 
 ```python
-class Memory:
-    # Load, store, ordered gather and ordered scatter.
-    VLE8,  VSE8,  VLOXEI8,  VSOXEI8  = transfers(8)
-    VLE16, VSE16, VLOXEI16, VSOXEI16 = transfers(16)
-    VLE32, VSE32, VLOXEI32, VSOXEI32 = transfers(32)
-    VLE64, VSE64, VLOXEI64, VSOXEI64 = transfers(64)
+def transfers(bits: int) -> tuple[PortEffect, ...]:
+    """Ordered indexing uses bits for unsigned byte offsets and SEW for data."""
+    return (
+        vd.write(memory.load(rs1, bits)),
+        memory.store(rs1, vs3, bits),
+        vd.write(memory.load(rs1, bits, stride=rs2)),
+        memory.store(rs1, vs3, bits, stride=rs2),
+        vd.write(memory.ordered_gather(rs1, vs2, index_bits=bits)),
+        memory.ordered_scatter(rs1, vs3, vs2, index_bits=bits),
+    )
 ```
+
+The 16-bit forms take their names in the same order.
+
+```python
+VLE16, VSE16, VLSE16, VSSE16, VLOXEI16, VSOXEI16 = transfers(16)
+```
+
+The scalar stride is measured in bytes. With two 32-bit fields and a
+stride of 12, each record occupies eight bytes followed by a four-byte gap.
+A negative stride walks backwards. Replay rejects overlapping strided
+stores because there is no defined last writer. An ordered scatter can
+write the same address several times in lane order.
 
 [Vortex](../../examples/designs/vortex/spec/isa.py) uses the same convention for
 memory operations. The type on each load determines the extension rule.
 The store displacement comes from a different field.
 
 ```python
-class Memory:
-    LB  = rd.write(memory.load(rs1 + imm, I8))
-    LH  = rd.write(memory.load(rs1 + imm, I16))
-    LW  = rd.write(memory.load(rs1 + imm, I32))
-    LBU = rd.write(memory.load(rs1 + imm, U8))
-    LHU = rd.write(memory.load(rs1 + imm, U16))
+memory = mem.LaneMemory(address_space(self.configuration))
+load_address = rs1 + imm
+store_address = rs1 + offset
 
-    SB = memory.store(rs1 + offset, rs2, I8)
-    SH = memory.store(rs1 + offset, rs2, I16)
-    SW = memory.store(rs1 + offset, rs2, I32)
+class Memory:
+    LB  = rd.write(memory.load(load_address, AccessType.I8))
+    LH  = rd.write(memory.load(load_address, AccessType.I16))
+    LW  = rd.write(memory.load(load_address, AccessType.I32))
+    LBU = rd.write(memory.load(load_address, AccessType.U8))
+    LHU = rd.write(memory.load(load_address, AccessType.U16))
+
+    SB = memory.store(store_address, rs2, AccessType.I8)
+    SH = memory.store(store_address, rs2, AccessType.I16)
+    SW = memory.store(store_address, rs2, AccessType.I32)
 
     FENCE = memory_order()
 ```

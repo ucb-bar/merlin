@@ -37,7 +37,13 @@
         "sim/simx/stack_interleave.h": "a7401a8057df95f14340815c6a73553480ff615775db03da4395ee9aa4ecbd1f",
         "VX_types.toml": "7b7d0bee19fda4370e7fe46883d2111506ee14df9612fd366e77310d4fdcbf7c",
         "sim/simx/types.h": "76867bcf93da2353af0f1c2be956e454eaca7ddcba69b8610cc159bf69f24da8",
-        "sim/simx/instr.h": "b7e8ff70c73ec525e19a3ca59ee670e2eff3f0d8a7ff07f008d44bdc37916172"
+        "sim/simx/instr.h": "b7e8ff70c73ec525e19a3ca59ee670e2eff3f0d8a7ff07f008d44bdc37916172",
+        "ci/gen_config.py": "d09dc65ba630f0645af9243f922b7b783430028e6a72172e16cb5c76cebe50f6",
+        "hw/rtl/cache/VX_cache.sv": "df75f887b3602264807b32f047c7495cda8adcd6ead327bd6653ef608ce31901",
+        "hw/rtl/core/VX_mem_unit.sv": "ce782bc3e98b4969462bce6b54a1ed6f90e352f8d8439112269e19a9c36f4c3a",
+        "hw/rtl/core/VX_opc_unit.sv": "4f48f3204bcef0f961bc9cad21aa8d64a22e611f6831461b8f10544266cefeef",
+        "hw/rtl/core/VX_frontend_xbar.sv": "dc00c3de9d64d7fcd9ea38b68edab1ecdfbe40d335d5e65f5bcae183a061f5ea",
+        "hw/rtl/core/VX_alu_shfl_lane.sv": "b60a94f976330f902aeaef0f68b6d283615666dd11427d843e6245cb19f56a60"
       }
     }
   },

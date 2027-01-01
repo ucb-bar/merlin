@@ -3,7 +3,8 @@
 from typing import Protocol
 
 from .command_binding import HardwareLoop, Target
-from .launch_rows import reused_rows
+from .effect_memory import WriteCursors
+from .launch_rows import project_rows
 from .plane_history import PlaneHistory
 from .transitions import Controllers
 from .visits import Visits
@@ -140,8 +141,9 @@ def loop_operation(hl: HardwareLoop, index: int, pc: int, seq, slot: int, bank: 
             unknown["product_sequence"] = "missing or inconsistent product visit counts"
 
     if hl.local_rows:
-        projected = [use.evaluate(env, relative) for use in hl.local_rows]
-        order.update(local_rows=projected, reused_rows=reused_rows(projected))
+        projected = project_rows(hl.local_rows, env, relative)
+        order["local_rows"] = projected.pop("uses")
+        order.update(projected)
     return {**order, "index": index, "command": hl.name, "pc": pc, "event": seq, "slot": slot,
             "configured_by": {c: bank["pcs"].get(c) for c in hl.configured_by}, "missing": missing,
             "shape": show(hl.shape), "addresses": show(hl.addresses), "strides": show(hl.strides),
@@ -153,18 +155,25 @@ def loop_operation(hl: HardwareLoop, index: int, pc: int, seq, slot: int, bank: 
 class Execution:
     """Resolve one invocation from decoded register values. No guessed configuration or timing."""
 
-    def __init__(self, design, target):
+    def __init__(self, design, target, *, write_cursors_at_origin: bool = False):
         if not target.spec or target.spec["sha256"] != design.sha256:
             raise ValueError("command binding differs from the evaluated ISA")
         self.target = target
         self.controllers = Controllers(design.isa)
-        self.latest = {}
+        self.cursors = WriteCursors(target.memory_writes, at_origin=write_cursors_at_origin)
+        self.latest: dict[str, int | None] = {}
         self.planes = PlaneHistory(target.plane_program) if target.plane_program else None
         self.launches = 0
         self.opaque = False
 
     def issue(self, step, word, *, registers=None, scalar=None, pc=None):
         target = self.target
+        if (self.controllers.live.enabled and target.machine.pc_unit == "byte"
+                and target.machine.memory_fence(word) and target.classify(word) is None):
+            if registers or scalar:
+                raise ValueError("unexpected register values on a memory fence")
+            self.controllers.live.fence()
+            return {"form": "fence", "step": step, "transition": {"action": "fence"}}
         instruction, operands, form, payload = self.controllers.resolve(word, registers=registers, scalar=scalar)
         pattern = target.classify(word)
         if pattern is None or target.layouts[pattern.name].spec != instruction:
@@ -188,7 +197,7 @@ class Execution:
                 fields[field] = 0 if not index and reg.get("hardwired_zero") else (scalar or {}).get(index)
         if target.roles.get(name) == "config" and (error := target.layouts[name].setting_error(form, fields, set())):
             raise ValueError(f"{name}: {error}")
-        transition = self.controllers.issue(step, instruction, operands)
+        transition = self.controllers.issue(step, instruction, operands, form=form)
         row = {"form": key, "transition": transition, "step": step}
         if target.roles.get(name) == "unsupported":
             self.opaque = True
@@ -204,7 +213,9 @@ class Execution:
             env, _ = loop_env(loop, bank, env, set())
         mask = (1 << (target.host_address_bits or target.machine.xlen)) - 1
         read = target.memory_reads[name].evaluate(env, mask) if name in target.memory_reads else None
-        write = target.memory_writes[name].evaluate(env, mask) if name in target.memory_writes else None
+        self.cursors.observe(name, fields, set())
+        store = target.memory_writes.get(name)
+        write = store.evaluate(env, mask, cursors=self.cursors) if store else None
         if name in target.effects:
             row["effects"] = target.effects[name].evaluate(env, set(), read, write)
         row.update(host_reads=read, host_writes=write)

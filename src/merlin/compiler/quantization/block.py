@@ -18,8 +18,9 @@ def element_types(design):
             for field in ("operand", "alternate_operand") if (entry := row.get(field)) is not None}
 
 
-def _scale(policy, name):
-    scale = policy[name]
+def _scale(design, name):
+    policy = design.numerics["policy"]
+    scale = policy[name] if name in policy else design.evaluation[name]
     # The shifted MoE declaration inherits the base scale codec and changes its exponent offset.
     return policy["operand_scale"] | scale
 
@@ -131,11 +132,10 @@ class BlockScaledMatmul(torch.nn.Module):
     def __init__(self, design, activation, weight, *, activation_scale="operand_scale", weight_scale="operand_scale"):
         super().__init__()
         types = element_types(design)
-        policy = design.numerics["policy"]
         if activation not in types or weight not in types:
             raise ValueError(f"expected declared element formats from {', '.join(types)}")
-        self.activation = BlockScaledOperand(types[activation], axis=-1, scale=_scale(policy, activation_scale))
-        self.weight = BlockScaledOperand(types[weight], axis=-2, scale=_scale(policy, weight_scale))
+        self.activation = BlockScaledOperand(types[activation], axis=-1, scale=_scale(design, activation_scale))
+        self.weight = BlockScaledOperand(types[weight], axis=-2, scale=_scale(design, weight_scale))
 
     def forward(self, lhs, rhs):
         return self.activation.restore(*self.activation(lhs)) @ self.weight.restore(*self.weight(rhs))

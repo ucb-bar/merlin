@@ -226,6 +226,11 @@ def test_wide_branch_decisions(unit):
             cpu.registers["scalar_register", j] = ((values[j - 1],) * 16 if values else
                 tuple((i * 0x82ABC123 + j * 0x3FEFFFD1) & WORD for i in range(16)))
         result = WarpTrace(cpu, mask).issue(word, 0)
-        operation, target = line.split()
-        assert result.instruction.lower() == operation
-        assert result.redirect == (None if target == "-" else int(target, 16))
+        fields = line.split()
+        operations, targets = fields[::2], fields[1::2]
+        assert set(operations) == {result.instruction.lower()}
+        assert len(operations) == len(targets) == mask.bit_count()
+        # Compare the Cyclotron leader decision separately from ALUPipe's active-lane OR.
+        first = WarpTrace(cpu, mask & -mask).issue(word, 0)
+        assert first.redirect == (None if targets[0] == "-" else int(targets[0], 16))
+        assert result.redirect == next((int(pc, 16) for pc in targets if pc != "-"), None)

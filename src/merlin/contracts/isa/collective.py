@@ -6,8 +6,7 @@ from dataclasses import dataclass
 
 from ..hardware.divergence import BlockLimits
 from ..views import Record
-from .fields import OperandField
-from .lane_ops import register_layout
+from .lane_ops import register_fields, register_layout
 
 
 @dataclass(frozen=True)
@@ -61,12 +60,10 @@ class LocalBarrier:
             row = mode["local_barrier"]
             rule = cls(row["selector"], row["count"], row["id_shift"], tuple(row["drains"]),
                        row["contexts"], row["slots"])
-            fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
+            fields = register_fields(mode)
             ports = mode["register_operands"]
             if (row != rule.record() or len(ports) != 2 or {p["field"] for p in ports} != set(fields)
-                    or set(fields) != {rule.selector, rule.count} or any(p["access"] != "read" for p in ports)
-                    or any(k in mode for k in ("mask_control", "lane_operation", "lane_transfer", "payloads",
-                                                "vector_operation", "vector_transfer", "scalar"))):
+                    or set(fields) != {rule.selector, rule.count} or any(p["access"] != "read" for p in ports)):
                 raise ValueError("expected exactly two register reads")
             register_layout(ports, fields)
             return rule

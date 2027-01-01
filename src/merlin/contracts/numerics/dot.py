@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from math import ldexp
 from typing import Literal
 
+from ..isa.operands import LaneRules
 from ..views import Record
 from .declarations import E4M3, BinaryFloat, sequential_reduction
 
@@ -32,7 +33,7 @@ class NarrowDot:
 
     def __post_init__(self) -> None:
         src, acc, wide = self.operand, self.accumulator, self.readout
-        if type(self.max_code) is not int or not 1 << src.fraction_bits <= self.max_code < 1 << (src.bits - 1):
+        if type(self.max_code) is not int or not src.implicit_bit <= self.max_code < src.sign_mask:
             raise ValueError("expected a positive normal magnitude code")
         if type(self.scale_bits) is not int or self.scale_bits < 2:
             raise ValueError("expected an exponent scale with a reserved code")
@@ -59,12 +60,6 @@ class NarrowDot:
     @property
     def dropped(self) -> int:
         return self.accumulator.fraction_bits - self.operand.fraction_bits
-
-    def exact_pack(self, word: int, scale: int) -> bool:
-        exponent = self.accumulator.exponent(word)
-        low, high = self.pack_exponents
-        normal = 0 < exponent < (1 << self.accumulator.exponent_bits) - 1 and low <= exponent - scale <= high
-        return 0 <= scale <= self.max_scale and (word == 0 or (normal and word & ((1 << self.dropped) - 1) == 0))
 
     def widen(self, word: int) -> int:
         return word << (self.readout.bits - self.accumulator.bits)
@@ -104,7 +99,7 @@ class NarrowDot:
                 },
                 f"{name}_pack_exact": {
                     "allow_positive_zero": True,
-                    f"{name}_exponent": [1, (1 << acc.exponent_bits) - 2],
+                    f"{name}_exponent": [1, acc.exponent_mask - 1],
                     f"{name}_fraction_low_zero_bits": self.dropped,
                     "packed_exponent": list(self.pack_exponents),
                     f"{scale}_max_finite_code": self.max_scale,
@@ -130,9 +125,9 @@ class NarrowDot:
         if type(headroom_bits) is not int or not 0 <= headroom_bits < wrap_bits:
             raise ValueError("headroom must fit the signed accumulation width")
         src, acc = self.operand, self.accumulator
-        low, high, sign = 1 << src.fraction_bits, self.max_code, 1 << (src.bits - 1)
+        low, high, sign = src.implicit_bit, self.max_code, src.sign_mask
         maximum = ldexp(low + src.fraction(high), src.exponent(high) - src.bias - src.fraction_bits)
-        scale_sum = [1 - acc.bias - acc.fraction_bits, (1 << acc.exponent_bits) - 2 - acc.bias]
+        scale_sum = [1 - acc.bias - acc.fraction_bits, acc.exponent_mask - 1 - acc.bias]
         return {
             "model": {"engine": "anchored_integer_dot", "version": version},
             **self._types,
@@ -175,21 +170,73 @@ class Vertical:
     ports: Literal["input", "output", "both"] = "both"
 
 
-def direct_lanes(rules: Mapping[str, Record], *same: str, **names: str | Record | Vertical) -> dict[str, Record]:
-    """Select directly issued lane operations, checking every reference before lowering."""
-    if len(set(same)) != len(same) or set(same).intersection(names):
-        raise ValueError("duplicate direct lane operation")
-    result = {}
-    for op, binding in [*((key, key) for key in same), *names.items()]:
-        rule = binding.rule if isinstance(binding, Vertical) else binding
-        if isinstance(rule, str):
-            if rule not in rules:
-                raise ValueError(f"unknown lane rule {rule}")
-            row: Record = {"rule": rule}
+@dataclass(frozen=True)
+class LaneSequence:
+    """Take the input magnitude, follow a lane result with a table, or also reduce the result."""
+
+    rule: str
+    then: str | None = None
+    secondary: str | None = None
+    magnitude: bool = False
+
+    def bind(self, rules: Mapping[str, Record]) -> Record:
+        from .elementwise import ROWS
+
+        if self.rule not in rules:
+            raise ValueError(f"unknown lane rule {self.rule}")
+        op, = rules[self.rule]["operations"]
+        if op in ROWS and (self.then or self.secondary):
+            raise ValueError("a row reduction must end the sequence")
+        row: Record = {"rule": self.rule}
+        if self.magnitude:
+            row["magnitude"] = True
+        if self.then is not None:
+            if rules.get(self.then, {}).get("rounding") != "table":
+                raise ValueError("a lane result requires a declared unary table")
+            row["then"] = self.then
+        if self.secondary is not None:
+            fold = rules.get(self.secondary, {}).get("operations", [])
+            if len(fold) != 1 or fold[0] not in ROWS:
+                raise ValueError("a second result requires a row reduction")
+            row["secondary"] = self.secondary
+        return row
+
+
+def direct_lanes(
+    rules: Mapping[str, Record], *, composites: tuple[str, ...] = (), **names: str | Record | Vertical | LaneSequence
+) -> LaneRules:
+    """Bind primitive arithmetic to equations. A composite has no single opcode."""
+    from .elementwise import OPERATORS
+
+    result = LaneRules(rules, composites)
+    direct = result.direct
+    explicit = [item.rule if isinstance(item, Vertical) else item for item in names.values()]
+    for key, rule in direct.items():
+        if key not in explicit:
+            operation, = rule["operations"]
+            op = OPERATORS.get(operation, key)
+            if op in names:
+                raise ValueError(f"duplicate direct lane operation {op}")
+            names[op] = key
+
+    for op, binding in names.items():
+        if not op.isidentifier() or hasattr(LaneRules, op):
+            raise ValueError(f"invalid lane operation name {op}")
+        source = binding.rule if isinstance(binding, Vertical) else binding
+        if isinstance(source, LaneSequence):
+            row = source.bind(direct)
+        elif isinstance(source, str):
+            if source not in direct:
+                raise ValueError(f"unknown lane rule {source}")
+            row = {"rule": source}
         else:
-            if not rule.get("operations"):
+            if not source.get("operations") or "rule" in source:
                 raise ValueError(f"{op} requires a lane operation")
-            row = rule.copy()
+            row = source.copy()
+        math = direct[row["rule"]] if "rule" in row else row
+        operation, = math.get("operations", ())
+        if op in OPERATORS.values() and (OPERATORS.get(operation) != op or isinstance(source, LaneSequence)):
+            raise ValueError(f"{op} requires its own primitive arithmetic")
         if isinstance(binding, Vertical):
             if binding.ports not in ("input", "output", "both"):
                 raise ValueError("unknown vertical port")

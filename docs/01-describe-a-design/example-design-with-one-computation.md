@@ -42,32 +42,29 @@ def configuration(cfg: CrestConfig) -> Configuration:
 ### isa_encoding.py
 
 ```python
-from merlin.contracts.isa.rv32 import Commands, RV32I
+from merlin.contracts.isa.rv32 import RV32I
 
 
 class CrestEncoding:
     control = RV32I.custom(0x0B, function=(31, 7))
-    operations = Commands.by(control, "function", PEAK=1)
+    operations = control.select(PEAK=1)
 ```
 
 ### isa.py
 
 ```python
+from merlin.contracts.isa.operands import family
 from merlin.contracts.isa.rv32 import InstructionCatalog
 from .isa_encoding import CrestEncoding
 
 
-class CrestISA(InstructionCatalog):
-    encoding = CrestEncoding
-
-    def __init__(self) -> None:
-        super().__init__()
-        issue = self.family(self.encoding.operations)
+class CrestISA(InstructionCatalog, encoding=CrestEncoding):
+    @family
+    def operations(self, op: type[CrestEncoding]) -> None:
+        issue = self.family(op.operations)
         self.peak = issue("PEAK", "Read samples and replace all maxima.")
 
 
-CATALOG = CrestISA()
-ISA = CATALOG.build()
 UNRESOLVED = ("Host transfers and physical completion are unspecified.",)
 ```
 

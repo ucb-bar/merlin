@@ -9,7 +9,13 @@ import pytest
 from merlin.contracts.authored import load_systems
 from merlin.contracts.hardware.components import Component, Core
 from merlin.contracts.hardware.lanes import ScalableVector
-from merlin.contracts.hardware.tiles import OuterAccumulator, PanelReads, TileControl
+from merlin.contracts.hardware.tiles import (
+    OuterAccumulator,
+    PanelReads,
+    RowWrites,
+    TileControl,
+    TileIssue,
+)
 from merlin.testgen.qualification.systems import qualify_system
 from merlin.testgen.qualification.tiles import qualify_tiles, replay_tile
 from merlin.verification.tiles import TileTrace
@@ -23,10 +29,34 @@ def geometry(name):
     return system(name).component("matrix").tile
 
 
+def test_outer_product_names_and_effects_are_independent():
+    from merlin.contracts.isa.fields import bits
+    from merlin.contracts.isa.tile_words import TileOp as tile
+
+    bank, x, y = bits("slot", 4), bits("lhs", 7, 6), bits("rhs", 9, 8)
+
+    class Words:
+        CLEAR = tile.zero(1, bank)
+        DOT = tile.accumulate_outer(2, bank, x, y)
+        GET = tile.read_row(3, bank, x.renamed("index"), y.renamed("vector"))
+
+    def bind(isa, **changes):
+        return OuterAccumulator.encoded(
+            isa, operand_bits=4, accumulator_bits=16, slots=(0, 1), issue=TileIssue.DECODED, overflow="wrap", **changes)
+
+    unit = bind(Words, mnemonic=str.lower)
+    assert unit.commands == ("clear", "dot", "get")
+    assert unit.encoding.update.encode(slot=1, lhs=2, rhs=1) == 0x192
+    with pytest.raises(ValueError, match="distinct tile effect"):
+        bind(type("Duplicate", (), {"X": Words.DOT, "Y": Words.DOT}))
+    with pytest.raises(ValueError, match="all tile setters"):
+        bind(Words, signed=(1, 2))
+
+
 def test_panel_groups_follow_the_declared_axis_and_aliases():
     vector = ScalableVector(16).mode(register_bits=128, dlen=32, element_bits=8, active=2)
-    unit = OuterAccumulator(8, 32, (0,), "add", "row", zero="reset",
-                            panel_reads=PanelReads(inner="lhs", rhs_release="first"))
+    unit = OuterAccumulator(8, 32, (0,), "add", "row", zero="reset", issue=TileIssue.DECODED, overflow="wrap",
+                            panel_reads=PanelReads(inner="lhs", lhs_release="last", rhs_release="first"))
     tile = unit.bind("file", "groups", vector)
     reads = tile.read_windows(3, 7)
     assert [(g.register, g.group, g.first, g.last, g.protected_through) for g in reads] == [
@@ -37,7 +67,7 @@ def test_panel_groups_follow_the_declared_axis_and_aliases():
     # Two ports clearing early still leave a gap when both read the same register.
     early = replace(unit, panel_reads=PanelReads("rhs", "first", "first")).bind("file", "groups", vector)
     assert [list(g.exposed)[-1] for g in early.read_windows(7, 7)] == [12, 13, 14, 15]
-    safe = replace(unit, panel_reads=PanelReads("rhs")).bind("file", "groups", vector)
+    safe = replace(unit, panel_reads=PanelReads("rhs", "last", "last")).bind("file", "groups", vector)
     assert not any(g.exposed for g in safe.read_windows(7, 3))
     one = unit.bind("file", "groups", replace(vector, dlen=128))
     assert not any(g.exposed for g in one.read_windows(7, 3))
@@ -46,29 +76,38 @@ def test_panel_groups_follow_the_declared_axis_and_aliases():
     with pytest.raises(ValueError, match="operand window"):
         tile.read_windows(16, 0)
     with pytest.raises(ValueError, match="first or last"):
-        PanelReads("lhs", "unknown")
+        PanelReads("lhs", "unknown", "last")
     with pytest.raises(ValueError, match="fixed"):
-        replace(geometry("iris").unit, panel_reads=PanelReads("rhs"))
+        replace(geometry("iris").unit, panel_reads=PanelReads("rhs", "last", "last"))
     with pytest.raises(ValueError, match="unspecified"):
         geometry("iris").read_windows(0, 8)
 
 
 def test_group_read_claim_has_separate_alias_probe():
-    cases = qualify_tiles(geometry("kodiak"))["read_intent"]["cases"]
+    report = qualify_tiles(geometry("kodiak"))
+    cases = report["read_intent"]["cases"]
     assert [(c["sources"], c["unprotected_issues"]) for c in cases] == [
         ([0, 0], []), ([0, 1], [1, 3])
     ]
+    assert report["row_writeback"]["unreserved_groups"] == list(range(2, 8))
+    assert report["row_writeback"]["untracked_groups"] == [7]
 
 
 def test_independent_narrow_instance_no_family_name():
     mode = ScalableVector(16).mode(register_bits=128, element_bits=8)
     unit = OuterAccumulator(
         operand_bits=8, accumulator_bits=32, slots=(2, 5), depth=2, operand_registers=4,
-        control=TileControl("precision", "rows", "columns", "steps"),
-        zero="clear", update="product", read_row="out",
+        control=TileControl("precision", "rows", "columns", "steps", 1),
+        zero="clear", update="product", read_row="out", issue=TileIssue.DECODED, overflow="wrap",
     )
     tile = unit.bind("registers", "narrow", replace(mode, active=4))
     assert tile.edge == 16 and tile.operands(5, 2) == (5, 7)
+    piped = replace(unit, row_writes=RowWrites(return_stages=1, reserved_registers=None, track_last=True))
+    with pytest.raises(ValueError, match="datapath"):
+        piped.bind("registers", "narrow", tile.vector)
+    groups = piped.bind("registers", "narrow", replace(tile.vector, dlen=64)).write_groups(4, 3, 5)
+    assert [(g.register, g.group, g.latency) for g in groups] == [(4, 0, 2), (4, 1, 2), (5, 0, 2)]
+    assert all(g.reserved and g.tracked for g in groups)
     a = np.array([[-128, 127, 0], [0, -127, 10], [5, 4, 3]], dtype=np.int8)
     b = np.array([[120], [-128], [-1]], dtype=np.int8)
     actual, case = replay_tile(tile, 5, a, b, None)
@@ -144,6 +183,14 @@ def test_clamped_type_transition_and_discard():
     assert trace.read(0, 0, 16) == (0, 0)
     assert trace.read(3, 0, 16) == (-384, 384)
     assert trace.vectors.read(16, trace.output)[2:] == (None,) * 30
+    trace.configure(trace.inputs, rows=1, columns=1, depth=1, writes=2)
+    trace.zero(3)
+    trace.update(3, 0, 8)
+    trace.configure(trace.output, **dims, writes=2)
+    assert trace.read(3, 0, 16) == (-128, 384)
+    trace.configure(trace.output, rows=1, columns=3, depth=1)
+    with pytest.raises(ValueError, match="missing accumulator"):
+        trace.read(3, 0, 16)
     trace.discard()
     trace.configure(trace.output, **dims, writes=2)
     with pytest.raises(ValueError, match="missing accumulator"):
@@ -204,6 +251,32 @@ def test_shared_vector_state_is_checked_again_at_each_issue():
     cpu.step(setup)
     assert trace.read(1, 63, 0) == tuple(range(64))
     assert len(trace.events) == 2
+
+
+def test_tile_setters_change_the_next_vector_operation_and_vector_setters_end_tile_mode():
+    from merlin.contracts import load_design
+    from merlin.contracts.isa.encoding import encode
+    from merlin.verification.tiles import VectorIssueError
+    from merlin.verification.vector_registers import VectorRegisters
+
+    tile = geometry("iris")
+    unit = replace(tile.unit, control=replace(tile.unit.control, columns="set_width"))
+    cpu = VectorRegisters(load_design("examples/designs/rvv/spec"), register_bits=tile.vector.register_bits)
+    trace = TileTrace(replace(tile, unit=unit), cpu.vectors)
+    setup = unit.encoding.setup
+    precision = setup.precision.encode(result=0, mode=1, format=2)
+    columns = setup.columns.encode(result=5, request=3)
+    cpu.step(encode(cpu.modes, "VSETIVLI", {"rd": 5, "avl": 1, "vtype": 0}))
+    trace.configure_words(((precision, {1: 1, 2: 16}),) * 2 + ((columns, {3: 3}),))
+    assert cpu.setting.instruction == "set_width" and cpu.setting.encoded == 0xD2
+    assert cpu.scalars[5] == 3 and 0 not in cpu.scalars
+    for reg in (8, 16):
+        cpu.vectors.write(reg, trace.output, [255] * tile.edge)
+    add = encode(cpu.modes, "VADD_VV", {"vd": 24, "vs2": 8, "vs1": 16, "vm": 1})
+    assert cpu.step(add).values[:3] == (510, 510, 510)
+    cpu.step(encode(cpu.modes, "VSETIVLI", {"rd": 5, "avl": 3, "vtype": 0xD2}))
+    with pytest.raises(VectorIssueError, match="mode"):
+        trace.read(0, 0, 0)
 
 
 def test_signed_setup_and_canonical_tile_words():

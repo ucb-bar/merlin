@@ -15,6 +15,8 @@ condition holds; an unknown condition, an unknown term or a failed ``requires`` 
 as does a region declared ``unbounded`` (with the reason) whenever it applies. A command whose
 footprint is unbounded, or declared ``unbounded``, may have written any byte the lift does not keep.
 The constant ``None`` stands for a value the description cannot know, such as state no command shows.
+A region with a ``cursor_reset`` names the bit that restarts its address generator. In a stream the
+bound is valid only after observing a reset. A later transfer can start partway through the walk.
 
 ``local_addresses`` names the spec fields that carry local (scratchpad or accumulator) rows and
 joins each spec memory to the RTL storage fact that implements it; the two must agree on banks,
@@ -25,11 +27,11 @@ rows per bank and row width. An RTL word is one row, whatever number of memories
 from __future__ import annotations
 
 import math
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 
 from merlin.contracts.isa.access import StridedBytes
 from merlin.contracts.isa.effect_expression import EffectError, Expr
-from merlin.contracts.isa.indexed import AccessMap
 
 MAX_BYTES = 1 << 24  # a larger footprint is treated as unbounded
 MAX_RANGES = 1 << 16  # as is one of more separate byte ranges
@@ -60,8 +62,8 @@ def _spans(lo: int, hi: int, repeat: list) -> list | None:
     return spans
 
 
-def merged_ranges(spans) -> list:
-    out = []
+def merged_ranges(spans) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
     for lo, hi in sorted(spans):
         if out and lo <= out[-1][1]:
             out[-1] = (out[-1][0], max(out[-1][1], hi))
@@ -85,7 +87,7 @@ class Region:
     elements: tuple = ()  # overrides the footprint's
     unbounded: str | None = None  # why the bytes it writes cannot be bounded, when it applies
 
-    index: AccessMap | None = None
+    cursor_reset: str | None = None
 
     def exprs(self):
         yield from (e for e in (self.address, self.row_bytes, self.rows, self.row_stride, self.when, self.requires) if e)
@@ -119,12 +121,6 @@ class Region:
                 terms[key] = expr(env)
                 if terms[key] is None:
                     return {"unbounded": f"{at}{key} {expr.text} is unknown"}
-        if self.index is not None:
-            try:
-                spans = self.index.runs(env, terms["row_bytes"], max_points=MAX_RANGES, max_bytes=MAX_BYTES)
-            except EffectError as error:
-                return {"unbounded": f"{at}{error}"}
-            return {**terms, "name": self.name, "points": len(spans), "spans": merged_ranges(spans)}
         repeat = []
         for count, stride in self.repeat:
             c, s = count(env), stride(env)
@@ -133,7 +129,7 @@ class Region:
             repeat.append((c, s))
         rows, row_bytes = terms.get("rows", 1), terms["row_bytes"]
         stride = terms.get("row_stride", row_bytes)
-        out = {"name": self.name} if self.name else {}
+        out: dict = {"name": self.name} if self.name else {}
         out |= {"address": terms["address"], "rows": rows, "row_bytes": row_bytes, "row_stride": stride}
         if repeat:
             out["repeat"] = [list(r) for r in repeat]
@@ -148,10 +144,36 @@ class Region:
             return {"unbounded": f"{at}{total} bytes exceed {MAX_BYTES} bytes"}
         if not repeat and abs(stride) <= row_bytes:
             return {**out, "spans": [StridedBytes(0, rows, stride, row_bytes).bounds]}
-        spans = _spans(0, row_bytes, [*repeat, (rows, stride)])
-        if spans is None:
+        runs = _spans(0, row_bytes, [*repeat, (rows, stride)])
+        if runs is None:
             return {"unbounded": f"{at}more than {MAX_RANGES} separate byte ranges"}
-        return {**out, "spans": spans}
+        return {**out, "spans": runs}
+
+
+class WriteCursors:
+    """A reset establishes a known start once. A partial walk can leave the next start unknown."""
+
+    def __init__(self, writes: dict[str, Footprint], *, at_origin: bool = False) -> None:
+        if type(at_origin) is not bool:
+            raise TypeError("initial write cursor state must be a boolean")
+        self.resets = {r.cursor_reset for p in writes.values() for r in p.regions if r.cursor_reset}
+        self.ready = self.resets.copy() if at_origin else set()
+
+    def observe(self, name: str, fields: dict, relative: set[str], *, opaque: bool = False) -> None:
+        if opaque:
+            self.ready.clear()
+            return
+        for reset in self.resets:
+            command, _, field = reset.partition(".")
+            if command == name and field not in relative and fields.get(field) == 1:
+                self.ready.add(reset)
+
+    def consume(self, regions: tuple[Region, ...], env: dict) -> str | None:
+        # Unknown predicates can advance the cursor too, even for a zero-byte bound.
+        active = {r.cursor_reset for r in regions if r.cursor_reset and (r.when is None or r.when(env) != 0)}
+        missing = active - self.ready
+        self.ready.difference_update(active)
+        return min(missing, default=None)
 
 
 @dataclass(frozen=True)
@@ -170,22 +192,23 @@ class Footprint:
     def names(self) -> set[str]:
         exprs = [e for e in (self.when, self.requires) if e] + [c for c, _, _ in self.elements if c]
         exprs += [e for r in self.regions for e in r.exprs()] + [e for _, e in self.values]
-        return set().union(*(e.names for e in exprs), *(r.index.names for r in self.regions if r.index))
+        return set().union(*(e.names for e in exprs))
 
-    def evaluate(self, env: dict, mask: int) -> dict:
-        """``{"ranges": [[first, end], ...], "regions": [...]}``, or ``{"unbounded": why}``."""
+    def evaluate(self, env: dict, mask: int, *, cursors: WriteCursors | None = None) -> dict:
+        """Bound possible accesses. A standalone equation assumes the cursor is at its origin."""
         if self.unbounded:
             return {"unbounded": self.unbounded}
         if self.values:
             env = dict(env)
             for key, expr in self.values:
                 env[key] = expr(env)
-        if self.when is not None:
-            holds = self.when(env)
-            if holds is None:
-                return {"unbounded": f"{self.when.text} is unknown"}
-            if not holds:
-                return {"ranges": [], "regions": []}
+        holds = self.when(env) if self.when is not None else 1
+        if holds == 0:
+            return {"ranges": [], "regions": []}
+        if cursors is not None and cursors.resets and (reset := cursors.consume(self.regions, env)):
+            return {"unbounded": f"write cursor requires {reset}"}
+        if holds is None and self.when is not None:
+            return {"unbounded": f"{self.when.text} is unknown"}
         if self.elements:
             env = {**env, "element_bytes": _element_bytes(self.elements, env)}
             if env["element_bytes"] is None:
@@ -202,9 +225,10 @@ class Footprint:
             if r["spans"]:
                 spans = [(r["address"] + lo, r["address"] + hi) for lo, hi in r.pop("spans")]
                 if any(lo < 0 or hi > mask + 1 for lo, hi in spans):
-                    kind = "indexed " if region.index else ""
-                    return {"unbounded": f"{region.name or self.command}: {kind}address wraps"}
+                    return {"unbounded": f"{region.name or self.command}: address wraps"}
                 ranges += spans
+                if region.cursor_reset:
+                    r["coverage"] = "upper_bound"
                 regions.append({**r, "bytes": sum(hi - lo for lo, hi in spans)})
         return {"ranges": [list(s) for s in merged_ranges(ranges)], "regions": regions}
 
@@ -231,10 +255,10 @@ def _elements(rows, names: set, formats: dict, where: str) -> tuple:
 
 _FOOTPRINT_KEYS = {"when", "requires", "element_bytes", "regions", "values"}
 _REGION_KEYS = {"name", "when", "requires", "element_bytes", "address", "row_bytes", "rows", "row_stride", "repeat",
-                "unbounded", "index"}
+                "unbounded", "cursor_reset"}
 
 
-def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: set[str] = frozenset(),
+def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: AbstractSet[str] = frozenset(),
                local: dict[str, set[str]] | None = None) -> dict[str, Footprint]:
     """Compile ``memory_writes`` or ``memory_reads`` against the spec's fields, formats and configuration.
 
@@ -284,15 +308,22 @@ def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: set[
             scope = own | ({"element_bytes"} if elements or mine else set())
             exprs = {k: Expr(r[k], scope) for k in ("address", "row_bytes", "rows", "row_stride", "when", "requires") if k in r}
             repeat = tuple((Expr(c, scope), Expr(s, scope)) for c, s in r.get("repeat", ()))
-            index = None
-            if "index" in r:
-                if "repeat" in r or "rows" in r:
-                    raise EffectError(f"{where}: indexed and strided layouts cannot be combined")
-                index = AccessMap.compile(r["index"], scope)
-            regions.append(Region(r.get("name"), index=index, repeat=repeat, elements=mine, **exprs))
+            reset = r.get("cursor_reset")
+            if "cursor_reset" in r:
+                command, _, field = reset.partition(".") if isinstance(reset, str) else ("", "", "")
+                if command not in layouts or not any(
+                    f["name"] == field and f["bits"][1] == 1 for f in layouts[command].fields
+                ):
+                    raise EffectError(f"{where}: expected a single-bit cursor reset field")
+            regions.append(Region(
+                r.get("name"), exprs["address"], exprs["row_bytes"], exprs.get("rows"), exprs.get("row_stride"),
+                when=exprs.get("when"), requires=exprs.get("requires"), repeat=repeat,
+                elements=mine, cursor_reset=reset,
+            ))
         scope = own | ({"element_bytes"} if elements else set())
         out[name] = Footprint(name, tuple(regions), elements=elements, values=tuple(values),
-                              **{k: Expr(recipe[k], scope) for k in ("when", "requires") if k in recipe})
+                              when=Expr(recipe["when"], scope) if "when" in recipe else None,
+                              requires=Expr(recipe["requires"], scope) if "requires" in recipe else None)
     return out
 
 

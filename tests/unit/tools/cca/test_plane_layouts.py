@@ -123,6 +123,8 @@ def test_resident_rows_match_lifted_instructions(settings, bounds, launch, expec
     direct = physical(load_design(spec), target, commands)
     recovered = from_instructions(target, commands)
     assert direct["local_rows"] == recovered["local_rows"]
+    assert direct["capacity"] == recovered["capacity"]
+    assert direct["capacity"][0]["required_rows"] == (64 if settings == 0x1C004 and bounds == 0x800040004 else 256)
     assert [row.get("rows") for row in recovered["local_rows"]] == expected
     if expected[-1] is None:
         assert recovered["local_rows"][-1]["status"] == "inactive"

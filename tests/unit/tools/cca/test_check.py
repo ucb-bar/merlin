@@ -86,3 +86,26 @@ def test_the_policy_comes_from_the_given_design(tmp_path):
     program = words(tmp_path, command(8))
     r = api.check(target=target, facts=facts, words=program, design=DESIGNS / "atlas" / "spec")
     assert (r["target"], r["forbidden"], r["findings"]) == ("atlas", [], [])
+
+
+def test_reserved_bits_follow_the_selected_payload_even_after_the_event_limit(tmp_path):
+    target, facts = binding(tmp_path)
+    program = words(tmp_path, command(0, rs1=1), command(0, rs1=1))
+    for value in (1, 33):
+        result = api.check(target=target, facts=facts, words=program, registers={"x1": value}, max_events=0)
+        errors = [(f["rule"], f["pc"]) for f in result["findings"]]
+        assert errors == ([] if value == 1 else [("isa.CONFIG.load.padding", 0), ("isa.CONFIG.load.padding", 1)])
+
+
+def test_disabled_payloads_are_distinct_from_study_policy(tmp_path):
+    target, facts = binding(tmp_path)
+    config = command(0, rs1=1)
+    for selector in range(4):
+        r = api.check(target=target, facts=facts, words=words(tmp_path, config), registers={"x1": selector},
+                      max_events=0)
+        assert [f["rule"] for f in r["findings"]] == (["isa.CONFIG.normalization.availability"] if selector == 3 else [])
+        assert not r["unresolved"]
+    r = api.check(target=target, facts=facts, words=words(tmp_path, config))
+    assert not r["findings"] and r["unresolved"][0]["pc"] == 0
+    r = api.check(target=target, facts=facts, words=words(tmp_path, 0x73, command(23)))
+    assert [(f["rule"], f["executed"]) for f in r["findings"]] == [("isa.STORE_SPAD.store_spad.availability", 0)]

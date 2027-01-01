@@ -6,7 +6,7 @@ from typing import Literal
 
 from ..hardware.channels import ChannelTrace, Handshake
 from ..views import Record
-from .encoding import decode, encode, padding, validate_modes
+from .encoding import decode, encode, padding, unnamed, validate_modes
 from .fields import OperandField
 from .pipeline import Pipeline
 
@@ -16,7 +16,7 @@ class Packet:
     name: str
     selector: int
     fields: tuple[OperandField, ...] = ()
-    ignored: int = 0
+    ignored: int | Literal["padding"] = 0
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,7 @@ class PacketPort:
             mode: Record = {"id": packet.name, "encoding": "word", "priority": index, "width": self.width,
                                 "match": packet.selector << self.opcode.offset, "mask": mask,
                                 "operands": [f.record() for f in packet.fields]}
-            padding(mode, ignored=packet.ignored)
+            padding(mode, ignored=unnamed(mode) if packet.ignored == "padding" else packet.ignored)
             modes.append(mode)
         return modes
 
@@ -67,6 +67,11 @@ class InstructionCatalog:
     port: PacketPort
     pipeline: Pipeline
 
+    def __init_subclass__(cls, *, encoding: type | None = None) -> None:
+        super().__init_subclass__()
+        if encoding is not None:
+            cls.port = vars(encoding)["port"]
+
     @classmethod
     def trace(cls) -> ChannelTrace:
         return cls.pipeline.trace()
@@ -74,11 +79,6 @@ class InstructionCatalog:
     @classmethod
     def dependencies(cls, packet: bytes) -> Handshake:
         return cls.pipeline.route(*cls.port.unpack(packet))[1]
-
-    def family(self, port: PacketPort) -> None:
-        if hasattr(self, "port"):
-            raise ValueError("packet layout already bound")
-        self.port = port
 
     def build(self) -> list[Record]:
         return [dict(mode, byteorder=self.port.byteorder, operand_domains=[]) for mode in self.port.modes()]

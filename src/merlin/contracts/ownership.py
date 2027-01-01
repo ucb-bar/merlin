@@ -22,7 +22,7 @@ _MODULES = {
     "sw.py": (
         "architecture", "controllers", "dataflow", "hardware.completion", "hardware.divergence",
         "hardware.families", "hardware.ports", "hardware.schedule", "isa.equations", "isa.matrix",
-        "isa.registers", "isa.word_stream", "kernels", "numerics.lanes", "programming",
+        "isa.registers", "isa.word_stream", "kernels", "programming",
     ),
     "app.py": ("applications", "decoders"),
     "sys.py": ("hardware.components", "hardware.mailbox", "hardware.systems", "hardware.tiles", "isa.tile_words"),
@@ -34,13 +34,13 @@ _SYMBOLS = {
     "config.py": ("hardware.lanes.ScalableVector",),
     "isa_encoding.py": ("isa.microcode.AddressTable",),
     "isa.py": (
-        "isa.rocc.family", "isa.rocc.fields_only", "isa.rocc.sequencer", "isa.rocc.InstructionFamily",
+        "isa.rocc.family", "isa.rocc.InstructionFamily",
         "isa.rocc.InstructionCatalog", "isa.rv32.InstructionCatalog", "isa.rv32.InstructionFamily",
-        "isa.packets.InstructionCatalog", "isa.row_interface.LocalAddress", "isa.encoding.Padding",
+        "isa.packets.InstructionCatalog", "isa.encoding.Padding",
     ),
     "nums.py": ("numerics.numerical_contract", "kernels.Writeback", "signed", "unsigned", "floating", "scalar"),
     "sw.py": ("hardware.lanes.SIMD", "isa.microcode.AddressProgram", "isa.microcode.Broadcast"),
-    "app.py": ("numerics.scaled.DecoderStudy", "views.Acceptance"),
+    "app.py": ("views.Acceptance",),
 }
 _SHARED = {"isa.operands.Registers", "isa.equations.Equations"}
 _MODULE_OWNER = {name: view for view, names in _MODULES.items() for name in names}
@@ -65,9 +65,12 @@ def _owner(name: str) -> tuple[str, str] | None:
 class Declarations(ast.NodeVisitor):
     """Check signatures, constructor calls, class bases and decorators. Type references are free."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, tree: ast.Module) -> None:
         self.path = path
         self.names: dict[str, str] = {}
+        for node in tree.body:
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                self.visit(node)
 
     def visit_Import(self, node: ast.Import) -> None:
         for item in node.names:
@@ -80,17 +83,17 @@ class Declarations(ast.NodeVisitor):
                 raise ValueError(f"{self.path}:{node.lineno}: import declarations by name")
             self.names[item.asname or item.name] = "." * node.level + f"{node.module}.{item.name}"
 
-    def _qualified(self, expr: ast.expr) -> str:
+    def qualified(self, expr: ast.expr) -> str:
         if isinstance(expr, ast.Name):
             return self.names.get(expr.id, "")
         if isinstance(expr, ast.Subscript):
-            return self._qualified(expr.value)
+            return self.qualified(expr.value)
         if isinstance(expr, ast.Attribute):
-            return f"{self._qualified(expr.value)}.{expr.attr}"
+            return f"{self.qualified(expr.value)}.{expr.attr}"
         return ""
 
     def _check(self, expr: ast.expr) -> None:
-        name = self._qualified(expr)
+        name = self.qualified(expr)
         if not name.startswith("merlin.contracts."):
             return
         if name.endswith(".assemble"):
@@ -112,12 +115,12 @@ class Declarations(ast.NodeVisitor):
         self.generic_visit(node)
         for target in node.targets:
             if isinstance(target, ast.Name):
-                self.names[target.id] = self._qualified(node.value)
+                self.names[target.id] = self.qualified(node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         self.generic_visit(node)
         if isinstance(node.target, ast.Name) and node.value:
-            self.names[node.target.id] = self._qualified(node.value)
+            self.names[node.target.id] = self.qualified(node.value)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         for base in node.bases:

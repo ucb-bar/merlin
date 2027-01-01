@@ -25,12 +25,12 @@ def mover(*, split=False, mixed=False, adjustable=False):
     isa = InstructionCatalog()
     command = isa.family(word(0x2B, xlen=32))
 
-    @command(Encoding.PITCH, bank="channel")
-    def pitch():
+    @command.instruction(Encoding, bank="channel")
+    def PITCH():
         "Set the pitch of one channel."
 
-    @command(Encoding.FETCH)
-    def fetch(address, place, height, width):
+    @command.instruction(Encoding)
+    def FETCH(address, place, height, width):
         "Fill a rectangle."
         Tile("local", place, height, width)[:] = Tile("host", address, stride=last.pitch[0].stride)
 
@@ -38,16 +38,16 @@ def mover(*, split=False, mixed=False, adjustable=False):
         class Rows:
             STEP = Command(13, rs1=(bits("replace_pitch", 3),), rs2=whole("distance"))
 
-        @command(Rows.STEP)
-        def spacing(replace_pitch, distance):
+        @command.instruction(Rows, name="spacing")
+        def STEP(replace_pitch, distance):
             "Update local spacing before a store."
             if replace_pitch:
                 update_only(distance)
 
     row_step = last.spacing.distance if adjustable else None
 
-    @command(Encoding.SEND)
-    def send(address, place, height, width):
+    @command.instruction(Encoding)
+    def SEND(address, place, height, width):
         "Write a rectangle."
         Tile("host", address, stride=last.pitch[1].stride)[:] = Tile("local", place, height, width, stride=row_step)
 
@@ -55,8 +55,8 @@ def mover(*, split=False, mixed=False, adjustable=False):
         class Pair:
             SPLIT = Command(11, rs1=(bits("src", 9, 0), bits("left", 19, 10)), rs2=whole("right"))
 
-        @command(Pair.SPLIT)
-        def split_copy(src, left, right):
+        @command.instruction(Pair, name="split_copy")
+        def SPLIT(src, left, right):
             "Return two tiles simultaneously."
             source = Tile("local", src, 1, 2)
             second = Tile("host", right, 1, 2, stride=2, format="byte") if mixed else Tile("local", right, 1, 2)
@@ -97,11 +97,14 @@ def test_command_scope_and_bank_overwrites(tmp_path):
 
 def test_named_payload_is_invariant_to_padding():
     design = mover()
+    mode = design.isa["instructions"][1]
+    layout = mode["payloads"][0]["registers"][1]
+    assert layout["padding"] == {"reserved_zero": 0xFC0C0C00, "ignored": 0}
+    layout["padding"] = {"reserved_zero": 0, "ignored": 0xFC0C0C00}
     fields = dict(address=40, place=4, height=2, width=3)
     canonical, clean = spec_test.words(design.isa, "FETCH.fetch", fields, perturb_unused=False)
     noisy, stress = spec_test.words(design.isa, "FETCH.fetch", fields)
     assert canonical == noisy and stress != clean
-    mode = design.isa["instructions"][1]
     for data in (clean, stress):
         name, found = decode_payload(mode, dict(zip(("rs1", "rs2"), data, strict=True)))
         assert name == "fetch" and {**found["rs1"], **found["rs2"]} == fields

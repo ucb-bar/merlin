@@ -9,6 +9,7 @@ from merlin.common.digest import canonical_sha256
 
 from ..numerics.identity import contracts
 from ..views import Record
+from .encoding import REGISTER_EFFECTS
 from .operands import commands, partial_update, references, results
 
 if TYPE_CHECKING:
@@ -52,12 +53,8 @@ def describe(design: Design) -> Record:
     modes = {row["id"]: row for row in design.isa["instructions"]}
     controllers = {}
     for name, rule in design.isa.get("controllers", {}).items():
-        if rule["kind"] == "machine":
-            for edge in rule["rules"]:
-                controllers[edge["command"]] = {"owner": name, "action": "transition"}
-            continue
         controllers[name] = {"owner": name, "action": rule["kind"]}
-        for key in ("progress", "rotation", "requires"):
+        for key in ("progress", "rotation", "requires", "ring_slots", "hold_until_fence"):
             if key in rule:
                 controllers[name][key] = rule[key]
         for source in rule.get("configured_by", rule.get("issues", ())):
@@ -80,8 +77,8 @@ def describe(design: Design) -> Record:
             if "scaler_driver" in case:
                 equation["simulator"] = {"driver": case["scaler_driver"], "operation": case["op"]}
             equations.append(equation)
-        facts = ("issue_effect", "load_port", "unavailable_drivers", "enables", "emits", "lane_operation", "mask_control", "warp_operation",
-                 "vector_operation", "vector_transfer", "lane_transfer", "lane_fence", "local_barrier")
+        facts = ("issue_effect", "load_port", "unavailable_drivers", "enables", "emits",
+                 *REGISTER_EFFECTS, "register_equation", "isolate_when")
         table[key] = {
             **{key: form[key] for key in facts if key in form},
             "equations": equations,

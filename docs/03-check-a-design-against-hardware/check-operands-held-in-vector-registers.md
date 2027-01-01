@@ -9,7 +9,7 @@ Some matrix units take their operands from vector registers instead of a memory 
 The bundled Kodiak system states the traversal and the release point. From its [`sys.py`](../../examples/designs/kodiak/spec/sys.py):
 
 ```python
-    panel_reads=PanelReads(inner="rhs", lhs_release="first"),
+    panel_reads=PanelReads(inner="rhs", lhs_release="first", rhs_release="last"),
 ```
 
 `inner` names the operand whose group changes fastest. `lhs_release="first"` says the left operand gives up its protection after its first read, not its last.

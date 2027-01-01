@@ -15,15 +15,25 @@ from merlin.contracts.structure import component_specs
 
 @pytest.mark.parametrize(("make", "reason"), [
     (lambda: AtlasConfig(mreg_banks=64), "two registers"),
+    (lambda: AtlasConfig(tile=16), "tile width"),
+    (lambda: AtlasConfig(dma_outstanding=128), "source IDs"),
     (lambda: AtlasConfig(inner_product_cuts=(1, 1)), "pipeline cuts"),
     (lambda: AtlasConfig(inner_product_cuts=(4,)), "pipeline cuts"),
     (lambda: RvvConfig(vl=0), "vl"),
     (lambda: RvvConfig(sew=24), "active slice"),
     (lambda: MuonConfig(threads=True), "threads"),
+    (lambda: MuonConfig(threads=14), "floating-point packets"),
+    (lambda: MuonConfig(physical_registers=128, registers=64), "8-bit instruction"),
+    (lambda: MuonConfig(register_banks_per_copy=3), "collector banks"),
     (lambda: VortexConfig(barrier_slots=0), "barrier_slots"),
+    (lambda: VortexConfig(barrier_slots=3), "slot count"),
+    (lambda: VortexConfig(lanes=8), "SIMD packets"),
+    (lambda: VortexConfig(shared_bytes=16388), "bank rows"),
     (lambda: VtaConfig(batch=0), "batch"),
     (lambda: VtaConfig(weight_bytes=257), "power-of-two"),
     (lambda: VtaConfig(input_bytes=1 << 25), "micro-op width"),
+    (lambda: VtaConfig(input_bytes=1 << 14), "weight index offset"),
+    (lambda: VtaConfig(block=4), "bus beat"),
 ])
 def test_invalid_dimensions_fail_before_encoding(make, reason):
     with pytest.raises(ValueError, match=reason):
@@ -39,12 +49,13 @@ def test_example_application_scope(root):
 
 
 def test_fresh_catalog_includes_cross_family_rules():
-    from examples.designs.gemmini.spec.isa import CATALOG, ISA, GemminiISA
+    from examples.designs.gemmini.spec.isa import GemminiISA
 
     fresh = GemminiISA()
-    assert fresh.build() == ISA
-    assert fresh.controllers == CATALOG.controllers
-    assert any(form.get("issue_effect") for entry in ISA for form in entry["payloads"])
+    exported = load_design(Path("examples/designs/gemmini/spec")).isa
+    assert fresh.build() == exported["instructions"]
+    assert fresh.controllers == exported["controllers"]
+    assert any(form.get("issue_effect") for entry in fresh.build() for form in entry["payloads"])
 
 
 @pytest.mark.parametrize(("file", "before", "after", "reason"), [
@@ -52,9 +63,10 @@ def test_fresh_catalog_includes_cross_family_rules():
     ("config", "CONFIG = RvvConfig()", "CONFIG = object()", "select CONFIG"),
     ("isa_encoding", "class RvvEncoding:", "class Other:", "RvvEncoding"),
     ("isa_encoding", "class RvvEncoding:", "class ExtraEncoding: pass\nclass RvvEncoding:", "RvvEncoding"),
-    ("isa", "ISA = CATALOG.build()", "CATALOG.issue.reset()\nISA = CATALOG.build()", "inside RvvISA"),
-    ("isa", "encoding = RvvEncoding", "encoding = object", "bind encoding"),
-    ("isa", "CATALOG = RvvISA()", "local = RvvISA()\nCATALOG = local", "construct CATALOG"),
+    ("isa", "UNRESOLVED = (", "CATALOG.issue.reset()\nUNRESOLVED = (", "derives CATALOG"),
+    ("isa", "VSUB_VV   =", "VADD_VV = vd.write(vs2 - vs1)\n        VSUB_VV   =", "duplicate equation for VADD_VV"),
+    ("isa", "encoding=RvvEncoding", "encoding=object", "bind encoding"),
+    ("isa", "UNRESOLVED = (", "local = RvvISA()\nCATALOG = local\nUNRESOLVED = (", "derives CATALOG"),
     ("nums", "def numerics()", "def numerics(width: int)", "callable numerics"),
     ("sw", "def lanes(", "async def helper(self) -> None: pass\n\n    def lanes(", "asynchronous"),
     ("sw", "port = DirectPort(", "port = object(", "expected port = DirectPort"),
@@ -125,7 +137,7 @@ def test_review_inventory_profiles_execution_families_and_composition():
 
     roots = Path("examples/designs")
     v = inspect_package(roots / "rvv/spec", qualify=True)
-    assert v["component"]["evidence_counts"]["vector_transfer"] == 16
+    assert v["component"]["evidence_counts"]["vector_transfer"] == 24
     assert v["component"]["guards"]["witnesses_sha256"] is None
     instance = v["systems"]["rvv"]["qualification"]["components"]["vector/vector"]
     assert all(c["status"] == "blocked" for c in instance["register_chains"].values())

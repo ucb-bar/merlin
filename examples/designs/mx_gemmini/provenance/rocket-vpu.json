@@ -1,0 +1,36 @@
+{
+  "schema": "mx_gemmini.target_profile.v2",
+  "name": "MxGemminiRocketConfig",
+  "transport": "rocket_rocc",
+  "qualification": "structural_unqualified",
+  "geometry": {
+    "mesh_rows": 16,
+    "mesh_columns": 16,
+    "tile_rows": 1,
+    "tile_columns": 1
+  },
+  "resources": {
+    "vpu": true,
+    "vpu_config": {
+      "units": 2,
+      "lanes": 8,
+      "exp_sub": true,
+      "exp_sum": true
+    },
+    "scratchpad_bytes": 262144,
+    "scratchpad_banks": 4,
+    "accumulator_bytes": 65536,
+    "accumulator_banks": 2
+  },
+  "source": {
+    "gemmini_revision": "6ef699bafad985ae0bdb07ed1e527b7ad94403bc",
+    "mxgen_revision": "0fe52bc659d42352cd3893b389cae33bd44af662",
+    "sha256": {
+      "src/main/scala/gemmini/vpu/Vpu.scala": "0cd965830502e807ccee0d9c5329f8e514438b5826248c0c4bfd821548b2f767",
+      "src/main/scala/gemmini/GemminiISA.scala": "8efbbcac248f39e19aa3d5b91ed1774401bb6fa9aad33277b791110ffa958942",
+      "src/main/scala/gemmini/vpu/VpuMath.scala": "d580deb4fd95cb22e2caa2b32daf5e9db9a2b244e28c911201de180e68137fa8",
+      "src/main/scala/gemmini/ConfigsMx.scala": "17705dbeaf79b86a0f8379397ba807ef270f7d239a877c7b35ae4dcd01bbb005",
+      "chipyard/GemminiConfigs.scala": "176132978cb576ce3c3d580d5865433a0273c2587f5ec3bc2960c25b855d7d26"
+    }
+  }
+}

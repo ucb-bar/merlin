@@ -16,11 +16,12 @@
       "url": "https://github.com/ucb-bar/muon-mlir",
       "revision": "e728be76b553b27d816f6ce2999cce1adc8125f8",
       "sha256": {
-        "profiles/radiance-muon-one-core.json": "7daa251d86a979ee88109e359b3d2738ccea8fe9fbdae529029ba3358a06814c",
         "include/Muon/MuonOps.td": "dfc478fb5ba62b34d53afb9a33e2c57c6e1a00f265890ec8a517aa1ea7a68697",
         "lib/MuonOps.cpp": "3249467d1cf2323368363b14f03850cb1dc2ac790586a797ed305fa27e4e5b47",
+        "profiles/radiance-muon-one-core.json": "7daa251d86a979ee88109e359b3d2738ccea8fe9fbdae529029ba3358a06814c",
         "runtime/muon_mlir_runtime.cpp": "d350ac02d2408758b64865c694614a58a967a09639ac6248a6d40fb9ad9a9e93",
-        "tests/host_runtime.c": "89e2e2357739c6044e44a4e0d297c5795f8a8c7250038a00f6567e3628cc1fb8"
+        "tests/host_runtime.c": "89e2e2357739c6044e44a4e0d297c5795f8a8c7250038a00f6567e3628cc1fb8",
+        "tools/muon-compile.py": "7527c2a98fbb656a4bfcbc20753b21f96ba41f3f4c6445ca246deea4afd19b09"
       }
     },
     "radiance": {
@@ -28,11 +29,28 @@
       "revision": "ff8562622c7aa3491816e10a74e10be69a9c58bc",
       "sha256": {
         "chipyard/RadianceConfigs.scala": "1a1c854b8789959f03dd107a2c50f3d04e97eb2342e9c68c3569f74a216fab78",
+        "src/main/scala/radiance/cluster/RadianceCluster.scala": "f3f2fb0ba30644a5c4ea7b0074157bb15d3a8c236ecc99a37d2ffe614581458b",
+        "src/main/scala/radiance/cluster/RadianceSharedMem.scala": "ed9ac8b0b3a53777926cef043eccf7261cbb6137dc78f8e8d54ac5c5bc1b5422",
+        "src/main/scala/radiance/cluster/RadianceSharedMemComponents.scala": "cfc9db516343b2d2ce97cabed44814402cdc4a81339cdc49193ad8c6450db2c6",
+        "src/main/scala/radiance/memory/AddressRewriterNode.scala": "05bcc35f9f52457e05c18da0225863a7999c0d7139d394becaaae1231c97830b",
+        "src/main/scala/radiance/memory/AddressScopeNode.scala": "00750747b0708925a69b07f097b3a6ed9412af942323e46556c1207c09ca51d0",
         "src/main/scala/radiance/muon/Collector.scala": "5e0b3cb89b00a6ba8c19f5bbbfc3e0849ed6847d7a5799c29c40cc6f753860ed",
         "src/main/scala/radiance/muon/Decode.scala": "ca0af8726250346668dd72c647b894213407f041c3e2bdfbcee6736748fe82d0",
+        "src/main/scala/radiance/muon/Execute.scala": "2ded21801e0ea2118f4dff2790ddb1cc348324d0aef8a639c76389d8fb724e1b",
+        "src/main/scala/radiance/muon/InstBuffer.scala": "d0ed03046bb45acdf462d16fb7f5e6b81489ab1102afd6865ecdaf0bae90acbd",
+        "src/main/scala/radiance/muon/LSU.scala": "2660280730b7e596a343b3951eb16da0f139ff751809edd916314c66166083b9",
         "src/main/scala/radiance/muon/MuonCore.scala": "52b65c3744206379322bb53a3f876e40d72706048623dfa762f4e26d66dff007",
+        "src/main/scala/radiance/muon/MuonTile.scala": "145bcde4fc585b1f84581d811822ef92c12045f591970eb3b4a66a939460181b",
+        "src/main/scala/radiance/muon/Rename.scala": "d2e4fe410f23c4b78ac6f99550c3c5497746cf882aea8ae84f309f031fc458ce",
+        "src/main/scala/radiance/muon/ReservationStation.scala": "0df54e50c7c7d1d344e6718b06a2cc050aac3fcaa24592d7d74ff5f55060b68a",
+        "src/main/scala/radiance/muon/Synchronizer.scala": "4934402a8f97fe3b3548fc585ee613be2f45473fa52af4ee055e0333e9b6326d",
         "src/main/scala/radiance/muon/WarpScheduler.scala": "ce2ab802ca605516f57a4f99fe258b9f7daf2f6daac745bbf87e7ad918d88093",
+        "src/main/scala/radiance/muon/backend/Sequencer.scala": "ca6d313325d348a39bacef4ed6dbdb08764f02a31ed8c000b85654d78e3c44be",
+        "src/main/scala/radiance/muon/backend/fp/FPExPipe.scala": "bf3a8b8484e36672e98edcf6bf50ce401cdbfe92bf43acd21b575ebd7d6eaa10",
+        "src/main/scala/radiance/muon/backend/fp/FPPipe.scala": "0d0f41b2edfcfd4eb22f9721e081d68bb5a1725f1393ac1af42bbfe8ef6682db",
+        "src/main/scala/radiance/muon/backend/int/ALUPipe.scala": "110d808ff5d41ceaddb845699ee24b26482d9285376073ebcadec192d5acf480",
         "src/main/scala/radiance/muon/backend/int/IntPipe.scala": "f5bea51da54dd3cbee8e551f4119f114c6306609733eda589f95021147b1dd72",
+        "src/main/scala/radiance/muon/backend/int/LSUPipe.scala": "99f80a45d0973b4cf3c9971bab053a96938c74f0d4564a0edba4a696dfcca390",
         "src/main/scala/radiance/muon/backend/int/SFUPipe.scala": "a45da6ebdb8149f0fcf0f9e7e00bee2d816a398a0feabab90558e7a064b5bfa8",
         "src/main/scala/radiance/subsystem/Configs.scala": "4d0194bc84cbbb01d3b2f2bb487229c78c1bcfc694a8a989b0fbfa7c4d5ba3d7"
       }

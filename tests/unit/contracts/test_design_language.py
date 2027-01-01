@@ -13,11 +13,10 @@ from merlin.contracts.hardware.placement import RowLayout
 from merlin.contracts.hardware.schedule import Buffer, Issue, Resource, place
 from merlin.contracts.isa.command_binding import _spec_layout
 from merlin.contracts.isa.effect_memory import footprints
+from merlin.contracts.isa.effects import hardware_loop
 from merlin.contracts.isa.equations import (
     Address,
-    Axes,
     Bytes,
-    Controller,
     Rows,
     Transfer,
 )
@@ -92,12 +91,16 @@ def test_physical_units_and_loop_shape():
         Bytes(4) + Rows(4)
     with pytest.raises(ValueError, match="dimension"):
         Transfer("bad", start, Bytes(4), Rows(0), Bytes(8))
+    args = {
+        "source": "example", "slots": 1, "values": {"n": v.bound}, "unrolls_when": v.n > 0,
+        "product_order": ["step"], "unrolls_to": {"step": v.n}, "overwrites": {},
+    }
     with pytest.raises(ValueError, match="distinct"):
-        Axes((v.n, v.n))
-    controller = Controller("example", 1, ("step",))
+        hardware_loop(shape=[v.n, v.n], **args)
     with pytest.raises(ValueError, match="shape"):
-        controller.expand(axes=Axes((v.m,)), values={"n": v.bound}, when=v.n > 0,
-                          counts={"step": v.n}, overwrites={})
+        hardware_loop(shape=[v.m], **args)
+    with pytest.raises(ValueError, match="command count"):
+        hardware_loop(shape=[v.n], **(args | {"unrolls_to": {"step": -1}}))
 
 
 def test_joint_placement_and_issue_order():
@@ -129,8 +132,8 @@ def test_search_backtracks_and_respects_replicated_resources():
 
 def test_assembly_rejects_catalog_drift(independent):
     path = independent / "isa.py"
-    path.write_text(path.read_text().replace("ISA = CATALOG.build()", "other = SpanISA()\nISA = other.build()"))
-    with pytest.raises(ValueError, match="CATALOG"):
+    path.write_text(path.read_text().replace("UNRESOLVED = (", "other = SpanISA()\nISA = other.build()\nUNRESOLVED = ("))
+    with pytest.raises(ValueError, match="derives ISA"):
         check_structure(independent)
 
 

@@ -23,11 +23,14 @@ def trace():
 def test_encoded_gateway_transport(trace):
     system, sources, events, forms = trace
     frames = observe(system, *sources, events)
-    assert len(forms) == len(frames) == 37
+    assert len(forms) == len(frames) == 32
     assert [f"{row['instruction']}.{row['form']}" for row in frames] == forms
     receipt = qualify_system(system, sources)["mailbox"]
-    assert receipt["events"] == 189 and receipt["forms"] == forms
-    assert set(receipt["unavailable"]) == {"VPU_EXEC", "COUNTER_OP", "SPAD_REQUANT"}
+    assert receipt["events"] == 164 and receipt["forms"] == forms
+    assert set(receipt["unavailable"]) == {
+        "VPU_EXEC", "COUNTER_OP", "SPAD_REQUANT", "QUEUE_FREE", "LOOP_WS_CONFIG_LUTS",
+        "LOOP_WS_CONFIG_KMIX", "LOOP_WS_CONFIG_KMASK", "LOOP_WS_CONFIG_KMIX_A",
+    }
     assert not {row["instruction"] for row in frames}.intersection(receipt["unavailable"])
     assert receipt["physical_base"] == 0x40084000
     assert not receipt["receiver_executed"]
@@ -69,10 +72,11 @@ def test_shared_capacity_is_not_added_to_standalone_storage(trace):
     system, sources, *_ = trace
     stores = system.fabric.receiver_storage()
     assert stores["scratchpad"] == {"bytes": 131072, "standalone_bytes": 262144,
-                                    "row_bytes": 16, "rows": 8192, "shared_with": "smem"}
+                                    "row_bytes": 16, "rows": 8192, "banks": 4, "shared_with": "smem"}
     assert stores["accumulator"]["bytes"] == 32768
+    assert stores["accumulator"]["banks"] == 1
     for change in ({"shared_store": "typo"}, {"private_bytes": (("scratchpad", 256),)},
-                   {"private_bytes": (("accumulator", 255),)}):
+                   {"private_bytes": (("accumulator", 255),)}, {"private_banks": (("accumulator", 3),)}):
         with pytest.raises(ValueError):
             replace(system, fabric=replace(system.fabric, **change))
     for bad in ([], [True], [[False]], [[1, 0, 0]]):
@@ -115,7 +119,7 @@ def test_unresolved_settings_and_opaque_commands_cut_dataflow(trace):
     def check(*rows):
         return packet_bounds(system, sources, list(rows))["status"]
 
-    load = [2142331, 8192 << 16 | 1, 32]
+    load = [2142331, 8191 << 16 | 1, 32]
     transfer = [69251195, 4096, (32 << 32) | (4 << 48)]
     launch = [505458811, 0, 1]
     assert check(load) == "no_row_access"

@@ -35,12 +35,10 @@ class Geometry:
 
     def rows(self, name: str, memory: SRAM) -> None:
         """Export row capacity and physical geometry when the bank partition is known."""
-        layout = (
-            {"banks": memory.banks, "bank_bytes": memory.bank_bytes, "address_bits": memory.address_bits}
-            if isinstance(memory, BankedMemory)
-            else {"row_bytes": memory.row_bytes}
-        )
-        self._group(name, rows=memory.rows, constants={"bytes": memory.size, **layout})
+        layout = {"bytes": memory.size, "row_bytes": memory.row_bytes}
+        if memory.banks is not None:
+            layout.update(banks=memory.banks, bank_bytes=memory.bank_bytes, address_bits=memory.address_bits)
+        self._group(name, rows=memory.rows, constants=layout)
 
     def lines(self, name: str, memory: BankedMemory) -> None:
         """Line and byte masks bound address fields, not necessarily the valid memory interval."""

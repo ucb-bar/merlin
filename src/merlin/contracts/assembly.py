@@ -4,7 +4,7 @@ from importlib import import_module
 
 from .architecture import Architecture
 from .model import Design, assemble
-from .programming import SoftwareTarget
+from .programming import SoftwareTarget, register_state
 from .views import Record
 
 
@@ -18,11 +18,12 @@ class Assembly:
         self.nums = import_module(".nums", package)
         self.app = import_module(".app", package)
 
-        prefix = type(self.isa.CATALOG).__name__.removesuffix("ISA")
+        prefix = type(self.config.CONFIG).__name__.removesuffix("Config")
+        catalog = getattr(self.isa, prefix + "ISA")()
         declaration = getattr(self.sw, prefix + "Software", None)
         if not isinstance(declaration, type) or not issubclass(declaration, Architecture):
             raise ValueError(f"expected {prefix}Software to inherit Architecture")
-        self.software = declaration(self.config.CONFIG, self.isa.CATALOG)
+        self.software = declaration(self.config.CONFIG, catalog)
 
     def target(self) -> SoftwareTarget:
         return self.software.target()
@@ -40,13 +41,12 @@ class Assembly:
 
     def build(self, profile: dict | None = None) -> dict:
         cfg, isa = self.config.CONFIG, self.isa
-        if isa.ISA != isa.CATALOG.build():
-            raise ValueError("ISA differs from its catalog. Declare effects before export")
+        catalog = self.software.isa
         record = assemble(
             config=self.config.configuration(cfg),
-            instructions=isa.ISA, controllers=getattr(isa.CATALOG, "controllers", None) or None,
+            instructions=catalog.build(), controllers=getattr(catalog, "controllers", None) or None,
             xlen=getattr(isa, "XLEN", None),
-            stream=getattr(isa, "STREAM", None), state=getattr(isa, "STATE", None),
+            stream=getattr(isa, "STREAM", None), state=register_state(catalog) or None,
             numerics=self.nums.numerics(), software=self.target(), application=self.app.application(),
             unresolved=isa.UNRESOLVED,
         )
@@ -61,7 +61,7 @@ class Assembly:
         return Design(record["sw"], record["nums"], record["isa"], record["app"], {}, record["config"], record.get("rtl"))
 
     def _aliases(self) -> dict[str, str]:
-        return getattr(self.isa.CATALOG, "aliases", {})
+        return getattr(self.software.isa, "aliases", {})
 
     def bound_design(self) -> tuple[Design, Record]:
         """Build both views from the same immutable set of source bytes."""

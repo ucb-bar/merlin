@@ -8,7 +8,7 @@ from merlin.contracts.hardware.divergence import Rendezvous
 from merlin.contracts.isa.collective import LocalBarrier
 from merlin.contracts.isa.encoding import decode, encode
 from merlin.contracts.isa.lane_memory import LaneFence
-from merlin.contracts.isa.lane_ops import WarpOp
+from merlin.contracts.isa.lane_ops import MaskOp, WarpOp
 from merlin.contracts.isa.policy import require_form
 from merlin.contracts.model import Design
 from merlin.contracts.views import Record
@@ -52,7 +52,7 @@ def _leader(warp: WarpTrace, mode: Record, fields: dict[str, int], field: str) -
 class WarpBlock:
     """One barrier namespace. Specify the participants of each collective at launch.
 
-    Only whole, reconverged launch masks qualify. A held arrival must retry
+    Only whole, reconverged work masks qualify. A held arrival must retry
     the same instruction. Ready signals are observed inputs to the drain rule.
     A uniform cluster launch numbers warps in core-major order and shares
     one counter and generation for each physical context and slot.
@@ -87,7 +87,17 @@ class WarpBlock:
             raise ValueError("expected nonempty launch masks")
         self.warps = tuple(WarpTrace(LaneRegisters(design), m) for m in masks)
         self._spawned = False
+        self._startup: set[int] = set()
+        self._expanded: set[int] = set()
+        self._activate = {
+            m["id"] for m in self._memory.modes if "mask_control" in m and MaskOp.read(m) == MaskOp.SET
+        }
         self._entries: dict[int, int] = {}
+        self._allocations: list[set[tuple[int, str, int]]] = [set() for _ in self.cores]
+        self._destinations = {
+            m["id"]: tuple(p for p in m.get("register_operands", ()) if p["access"] == "write")
+            for m in self._memory.modes
+        }
         self._slots: dict[tuple[int, int], Rendezvous] = {}
         self._history: dict[tuple[int, int], int] = {}
         self._sources: dict[tuple[int, int], str] = {}
@@ -151,14 +161,26 @@ class WarpBlock:
     def _check(self, wid: int, context: int, slot: int) -> Rendezvous:
         warp = self._running(wid)
         warp.finish()
-        if warp.active != self.masks[wid]:
-            raise ValueError("partial launch mask cannot establish full participation")
         if type(context) is not int or type(slot) is not int:
             raise ValueError("expected integer context and slot")
         state = self._slots.get((context, slot))
         if state is None or wid not in state.participants:
             raise ValueError("unbound barrier or unexpected warp")
+        # A lane-zero launch can start full-width work. Each participant must
+        # explicitly enable its own lanes, even when their arrivals interleave.
+        expected = self.masks[wid]
+        if expected == 1 and not self._expanded.isdisjoint(state.participants):
+            if wid not in self._expanded:
+                raise ValueError("missing full-warp activation before arrival")
+            expected = (1 << warp.cpu.warp.width) - 1
+        if warp.active != expected:
+            raise ValueError("partial launch mask cannot establish full participation")
         return state
+
+    def _bind_masks(self, state: Rendezvous) -> None:
+        # Once a group participates at startup width, a peer cannot widen it mid-barrier.
+        if self._expanded.isdisjoint(state.participants):
+            self._startup.difference_update(state.participants)
 
     def arrive(self, wid: int, context: int, slot: int, generation: int) -> Arrival:
         """Observe a completed runtime arrival, separate from an encoded synchronization instruction."""
@@ -173,6 +195,7 @@ class WarpBlock:
         if self._sources.get((context, slot), source) != source:
             raise ValueError("cannot mix runtime and encoded arrivals at a bound slot")
         released = state.arrive(wid, generation)
+        self._bind_masks(state)
         self._sources[context, slot] = source
         return Arrival(context * self.limits.barrier_ids + slot, state.phase, (), frozenset(state.waiting),
                        state.participants if released else frozenset())
@@ -184,6 +207,8 @@ class WarpBlock:
     def barrier(self, wid: int, word: int, *, ready: Mapping[str, bool], generation: int | None = None,
                 pc: int | None = None) -> Arrival:
         warp = self._running(wid)
+        if pc is not None:
+            warp.check_pc(pc)
         self._check_entry(wid, pc)
         cpu = warp.cpu
         name, fields = decode(cpu.modes, word)
@@ -211,6 +236,7 @@ class WarpBlock:
         if self._sources.get((context, slot), "encoded") != "encoded":
             raise ValueError("cannot mix runtime and encoded arrivals at a bound slot")
         if pending:
+            self._bind_masks(state)
             self._sources[context, slot] = "encoded"
             self._held[wid] = request
             return Arrival(context * self.limits.barrier_ids + slot, state.phase, pending,
@@ -238,12 +264,14 @@ class WarpBlock:
             raise ValueError("expected a warp launch")
         count, entry = (_leader(warp, mode, fields, port["field"]) for port in mode["register_operands"])
         self.limits.check(count)
-        if entry % (mode["width"] // 8):
+        if entry % warp.stride:
             raise ValueError("unaligned entry outside fixed-word replay")
         active = 1 if op == WarpOp.SPAWN_FIRST else (1 << cpu.warp.width) - 1
         children = tuple(range(1, count))
         self.warps += tuple(WarpTrace(LaneRegisters(self._design), active) for _ in children)
         self.masks += (active,) * len(children)
+        if op == WarpOp.SPAWN_FIRST:
+            self._startup = {wid for wid, mask in enumerate(self.masks) if mask == 1}
         self.warps_per_core = count
         self._entries = dict.fromkeys(children, entry)
         self._spawned = True
@@ -251,17 +279,30 @@ class WarpBlock:
 
     def issue(self, wid: int, word: int, pc: int) -> LaneUpdate | ControlStep | tuple[Access, ...] | Fence:
         warp = self._running(wid)
-        if type(pc) is not int or not 0 <= pc < 1 << warp.cpu.xlen:
-            raise ValueError("expected a byte address")
+        warp.check_pc(pc)
         if wid in self._held:
             raise ValueError("barrier still draining")
         self._check_entry(wid, pc)
-        result = self._issue(wid, warp, word, pc)
+        name, fields = decode(warp.cpu.modes, word)
+        assigned = self._allocations[wid // self.warps_per_core]
+        new = set()
+        if self.limits.rename_slots is not None:
+            # This is a lower bound. Earlier assignments outside the observed prefix are unknown.
+            for port in self._destinations[name]:
+                index = fields[port["field"]]
+                if index or not port["hardwired_zero"]:
+                    new.add((wid, port["register_file"], index))
+            if len(assigned) + len(new - assigned) > self.limits.rename_slots:
+                raise ValueError("distinct register destinations exceed the core's rename slots")
+        result = self._issue(wid, warp, word, pc, name, fields)
+        if wid in self._startup and name in self._activate and warp.active == (1 << warp.cpu.warp.width) - 1:
+            self._expanded.add(wid)
+        assigned.update(new)
         self._entries.pop(wid, None)
         return result
 
-    def _issue(self, wid: int, warp: WarpTrace, word: int, pc: int) -> LaneUpdate | ControlStep | tuple[Access, ...] | Fence:
-        name, fields = decode(warp.cpu.modes, word)
+    def _issue(self, wid: int, warp: WarpTrace, word: int, pc: int, name: str,
+               fields: dict[str, int]) -> LaneUpdate | ControlStep | tuple[Access, ...] | Fence:
         if name in self._fences:
             require_form(warp.cpu.rules, name)
             if word != encode(warp.cpu.modes, name, fields) or not warp.active:

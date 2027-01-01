@@ -90,6 +90,7 @@ def check(unit, entries):
             "SF_VSETTK": encoding.setup.depth,
             "SF_VTZERO_T": encoding.zero,
             "SF_MM_INT": encoding.update,
+            "SF_VTMV_T_V": encoding.write_row,
             "SF_VTMV_V_T": encoding.read_row,
             "SF_VTDISCARD": encoding.discard,
         }
@@ -173,6 +174,7 @@ def test_iris_words():
             ("SF_VSETTK", 126, "MSETTK", (regs, regs, [2])),
             ("SF_VTZERO_T", 159, "VTZERO", (tiles, z, [30])),
             ("SF_MM_INT", 140, "VTMMS_TVV", ([t + 1 for t in tiles], vec, vec)),
+            ("SF_VTMV_T_V", 165, "VTMV_T_V", (z, regs, row)),
             ("SF_VTMV_V_T", 163, "VTMV_V_T", (row, regs, [31])),
             ("SF_VTDISCARD", 161, "VTDISCARD", (z, z, [28])),
         ],

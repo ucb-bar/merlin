@@ -8,12 +8,14 @@ from merlin.contracts.controllers import VisitAxis
 from merlin.contracts.formulas import Formula, Symbols, negate
 from merlin.contracts.isa.contraction import (
     ElementWidths,
+    MatrixLayout,
+    Panel,
     PanelLoads,
-    PanelPort,
 )
 from merlin.contracts.isa.effect_expression import Expr
 from merlin.contracts.isa.effects import footprint
 from merlin.contracts.isa.equations import Equations, LoopInputs
+from merlin.contracts.isa.fields import packed
 from merlin.contracts.isa.rocc import (
     Command,
     InstructionCatalog,
@@ -21,21 +23,19 @@ from merlin.contracts.isa.rocc import (
     bits,
     word,
 )
-from merlin.contracts.isa.rocc_binding import settings
-from merlin.contracts.isa.sequence import Sequence, Setup, invalidates
+from merlin.contracts.isa.rocc_binding import Fields
+from merlin.contracts.isa.sequence import Schedule, Stage
 from merlin.contracts.isa.spatial import PoolWindow
 from merlin.contracts.isa.stencil import (
     Bias,
+    Conv2D,
     FilterPlane,
     ImagePlane,
-    Pooling,
-    Sampling,
     Stencil,
 )
 from merlin.contracts.isa.transitions import Controllers
-from merlin.contracts.isa.traversal import ProductStages, TileGrid
+from merlin.contracts.isa.traversal import ProductStages
 from merlin.contracts.isa.visits import Visits
-from merlin.contracts.iteration import MATMUL
 
 v = Symbols()
 stages = ProductStages("CAPTURE", "DOT", "AGAIN")
@@ -45,47 +45,78 @@ def value(expr, **env):
     return Expr(str(expr), set(env))(env)
 
 
+def test_setup_port_names_the_fields_of_its_command():
+    class Stream:
+        rocc = word(0x0B)
+        LIMIT = Command(2, port="limit", rs1=(bits("rows", 7, 0),))
+        START = Command(3, SourceRegisters(), description="Start streaming.")
+
+    isa = InstructionCatalog(encoding=Stream())
+    isa.sequencer(Stream, launch=Stream.START, slots=3)
+    assert str(isa.registers("START").limit.rows) == "LIMIT.rows"
+    with pytest.raises(TypeError, match="second"):
+        isa.sequencer(Stream, launch=Stream.START, slots=3, second=Stream.LIMIT)
+
+
+def test_flags_and_integer_masks_use_different_operators():
+    class Stream:
+        rocc = word(0x0B)
+        limit = SourceRegisters(rs1=(bits("rows", 4, 0, step=2), bits("send", 5), bits("stop", 6)))
+        KNOBS = Command(2, limit, port="control")
+        RUN = Command(3, SourceRegisters(), description="Stream the rows.")
+
+    isa = InstructionCatalog(encoding=Stream())
+    loop = isa.sequencer(Stream, launch=Stream.RUN, slots=2)
+    c = isa.registers("RUN").control
+    assert str(v.active == c.send) == "active == KNOBS.send"
+    loop.require(c.send & ~c.stop, Stream.limit.fits(rows=v.length))
+    for send in (0, 1):
+        for stop in (0, 1):
+            for n in (1, 30, 32):
+                env = {"KNOBS.send": send, "KNOBS.stop": stop, "length": n}
+                assert value(loop.launch_guard, **env) == (not send or stop or n == 30)
+    assert value(~(c.send ^ c.stop), **{"KNOBS.send": 1, "KNOBS.stop": 1})
+    assert value(c.rows ^ 6, **{"KNOBS.rows": 12}) == 10
+    assert value(c.rows & 6, **{"KNOBS.rows": 12}) == 4
+    assert value(c.rows & c.send, **{"KNOBS.rows": 12, "KNOBS.send": 1}) == 0
+    with pytest.raises(ValueError, match="condition"):
+        loop.require(c.send | c.rows)
+    with pytest.raises(TypeError, match="flag"):
+        _ = ~c.rows
+    with pytest.raises(TypeError, match="predicate"):
+        loop.require(c.send, c.rows)
+
+
 def test_launch_scope_and_decoder_names_are_checked():
     class Layout:
         rocc = word(0x0B)
-        SET = Command(4, rs1=(bits("size", 4, 0),))
-        AUX = Command(5, rs1=(bits("size", 4, 0),))
+        SET = Command(4, rs1=(bits("size", 4, 0),), port="primary")
+        AUX = Command(5, rs1=(bits("size", 4, 0),), port="secondary")
         START = Command(6, SourceRegisters())
         COPY = Command(7, SourceRegisters(), rtl="BURST")
 
     isa = InstructionCatalog(encoding=Layout())
     group = isa.sequencer(launch=Layout.START, slots=3)
-    group.setting(Layout.AUX, "Set secondary size")
-    group.setting(Layout.SET, "Choose the size")
+    group.latch(Layout.AUX, "Set secondary size")
+    group.latch(Layout.SET, "Choose the size")
     group(Layout.START, "Launch")
     assert isa.aliases == {"BURST": "COPY"}
 
-    class Scan(Sequence):
-        command = "START"
-        setup = Setup(primary="SET", secondary="AUX")
-        source = "Example"
+    class Scan(Schedule, command="START", source="Example"):
         when = v.length > 0
         constants = Equations()
         counts = Equations(stages.uniform(v.length, Formula.constant(2)), BURST=v.words)
-        overwrites = invalidates((v.SET, 1))
+        overwrites = (v.SET, 1),
 
-        def inputs(self):
-            sizes = self.registers.primary
-            return LoopInputs(shape={"length": sizes.size})
-
-        def equations(self):
-            return Equations(words=v.length * 2)
-
-        def reads(self):
-            return footprint()
-
-        def writes(self):
-            return footprint()
+        def schedule(self, r):
+            inputs = LoopInputs(shape={"length": r.primary.size})
+            return inputs, Stage(equations=Equations(words=v.length * 2), counts=self.counts,
+                                 reads=footprint(), writes=footprint())
 
     scan = Scan(isa)
     assert str(scan.registers.secondary.size) == "AUX.size"
     with pytest.raises(ValueError, match="duplicate"):
-        Setup(Scan.setup, duplicate="SET")
+        group.latch(Layout.SET, "Ambiguous")
     with pytest.raises(AttributeError, match="setup port"):
         _ = scan.registers.unknown
     launch = scan.expand()
@@ -94,10 +125,12 @@ def test_launch_scope_and_decoder_names_are_checked():
     assert value(launch.counts["BURST"], words=8) == 8
     with pytest.raises(ValueError, match="no such field"):
         _ = scan.registers.primary.sizes
-    with pytest.raises(ValueError, match="distinct setup"):
-        settings(isa, "START", "COPY")
+    with pytest.raises(ValueError, match="distinct declared setup"):
+        group.settings("COPY")
+    with pytest.raises(ValueError, match="sequencer launch"):
+        isa.registers("COPY")
     with pytest.raises(ValueError, match="repeated"):
-        invalidates((v.SET, 1), (v.SET, v.write))
+        replace(launch, overwrites=((v.SET, 1), (v.SET, v.write))).invalidated()
 
     class Collision:
         rocc = word(0x0B)
@@ -109,21 +142,18 @@ def test_launch_scope_and_decoder_names_are_checked():
 
 
 def test_product_counts_and_addresses_keep_different_guards():
-    source = PanelPort("X", v.src, v.pitch, v.skip)
-    port = source.via(v.local_pitch, 2)
-    with pytest.raises(TypeError, match="symbolic address spacing"):
-        source.via(v.local_pitch, 2, spacing=0)
-    weights = replace(port, name="Y", base=v.rhs)
-    output = replace(port, name="Z", base=v.dst)
-    with pytest.raises(ValueError, match="at most one seed"):
-        _ = port @ weights + output + output
-    loop = output.write(
-        port @ weights,
-        tile=4,
-        offset_bits=18,
-        bounds={"a": v.A, "b": v.B, "c": v.C},
+    grid = MatrixLayout(
+        widths=ElementWidths(16, 32), tile=4, offset_bits=18, bounds={"a": v.A, "b": v.B, "c": v.C},
         padding=(v.end_a, v.end_b, v.end_c),
     )
+    port = Panel("X", v.src, v.pitch, v.local_pitch, v.skip, 2, layout=grid)
+    with pytest.raises(TypeError, match="symbolic address spacing"):
+        replace(port, spacing=0)
+    weights = replace(port, name="Y", base=v.rhs)
+    output = grid.output("Z", (v.dst, v.pitch), v.skip, pitch=v.local_pitch, full=Formula.constant(0))
+    with pytest.raises(ValueError, match="at most one seed"):
+        _ = port @ weights + port + port
+    loop = output.write(port @ weights)
     model = loop.stationary(
         "lhs",
         stages,
@@ -142,10 +172,10 @@ def test_product_counts_and_addresses_keep_different_guards():
     assert not value(model.reads["requires"], **(env | {"x": 1}))
     assert not value(model.writes["requires"], **(env | {"end_c": 4}))
     with pytest.raises(ValueError, match="three ordered"):
-        replace(loop, bounds={"a": v.A, "c": v.C})
+        replace(grid, bounds={"a": v.A, "c": v.C})
 
-    grid = TileGrid(MATMUL.bind(v.a, v.b, v.c), loop.padding, Formula.constant(4), 1 << 18)
-    loads = PanelLoads(grid, {"COPY": ("lhs", port, 2)})
+    assert loop.layout is grid
+    loads = PanelLoads(grid.tiles, {"COPY": ("lhs", port, 2)})
     assert value(loads.enables["loads_X"], src=9, skip=0)
     assert not value(loads.enables["loads_X"], src=0, skip=0)
     assert not value(loads.bounds(v.limit)[0], src=64, limit=64, skip=0)
@@ -154,37 +184,30 @@ def test_product_counts_and_addresses_keep_different_guards():
 
 def test_stencil_reuse_with_and_without_a_pool_stage():
     zero, one = Formula.constant(0), Formula.constant(1)
-    sampling = Sampling(
-        stride=one,
-        dilation=one,
-        vertical=(zero, zero),
-        horizontal=(zero, zero),
-        expand=v.expand,
-        decimate=zero,
-    )
-    image = ImagePlane(v.base, (v.height, v.width), v.depth, v.depth, zero)
-    pool = Pooling(
-        bypass=v.plain,
-        image=(v.small_h, v.small_w),
-        counter_bits=6,
-        window=PoolWindow(stride=one, size=one, left=zero, top=zero, field_bits=2),
-    )
+    image = ImagePlane(v.base, (v.height, v.width), v.depth, v.depth)
+    out = replace(image, base=v.dst)
+    convolution = Conv2D(image, FilterPlane(v.filter, v.side, v.depth), stride=one, dilation=one,
+                         vertical=(zero, zero), horizontal=(zero, zero), expand=v.expand)
+    result = convolution + Bias(v.bias, one, 2)
+    window = PoolWindow(stride=one, size=one, left=zero, top=zero, field_bits=2)
+    pooled = result.max_pool(window, bypass=v.plain, image=(v.small_h, v.small_w), counter_bits=6)
+    with pytest.raises(TypeError, match="bias port"):
+        out.write(convolution)
+    with pytest.raises(ValueError, match="without pooling"):
+        out.write(pooled).channels_last()
+    output = Fields(SourceRegisters(packed("batches", "rows", "columns", "channels", width=8)), scope="TILE")
+    filters = Fields(SourceRegisters(packed("y", "x", "z", width=8)), scope="KERNEL")
     tile = Stencil(
-        tile={"batches": v.batch, "rows": v.h, "columns": v.w, "channels": v.depth},
-        reduction={"y": v.kh, "x": v.kw, "z": v.c},
-        inputs=image,
-        outputs=replace(image, base=v.dst),
-        sampling=sampling,
+        tile=tuple(output), reduction=tuple(filters),
+        product=out.write(pooled),
         batch=v.batch,
-        weights=FilterPlane(v.filter, v.side, v.depth, zero, zero),
-        bias=Bias(v.bias, one, 2),
         before_pool=(v.raw_h, v.raw_w),
-        pool=pool,
         counter_bits=10,
         offset_bits=16,
     )
-    with pytest.raises(ValueError, match="distinct reduction"):
-        replace(tile, reduction={"y": v.kh, "x": v.kw, "rows": v.c})
+    for wrong in ((filters.y, filters.x, output.rows), (filters.y, filters.x), (filters.y, filters.x, v.depth)):
+        with pytest.raises(ValueError, match="distinct fields"):
+            replace(tile, reduction=wrong)
     def visits(**inputs):
         return Visits(tuple(tuple(value(x, **inputs) for x in (axis.extent, *axis.pattern))
                             for axis in tile.visits(4)))
@@ -239,36 +262,31 @@ def test_transfer_widths_come_from_the_element_formats():
 def test_setup_roles_declared_at_the_instruction_follow_their_command():
     class Layout:
         rocc = word(0x0B)
-        SIZE = Command(4, rs1=(bits("n", 4, 0),))
-        OFFSET = Command(5, rs1=(bits("n", 4, 0),), rtl="SHIFT")
+        SIZE = Command(4, rs1=(bits("n", 4, 0),), port="size")
+        OFFSET = Command(5, rs1=(bits("n", 4, 0),), rtl="SHIFT", port="offset")
         GO = Command(6, SourceRegisters())
 
     isa = InstructionCatalog(encoding=Layout())
     group = isa.sequencer(launch=Layout.GO, slots=1)
-    shift = group.setting(Layout.OFFSET, port="offset")
-    size = group.setting(Layout.SIZE, port="size")
-    group.require(shift.n < size.n)
+    offset = group.latch(Layout.OFFSET)
+    size = group.latch(Layout.SIZE)
+    bound = group.settings()
+    assert list(bound.values()) == [isa["OFFSET"], isa["SIZE"]]
     group(Layout.GO, "Launch")
+    ports = isa.registers("GO")
+    assert str(ports.offset.n) == str(offset.n) == "SHIFT.n"
+    assert str(ports.size.n) == str(size.n) == "SIZE.n"
+    group.require(offset.n < size.n)
 
-    class Scan(Sequence):
-        command = "GO"
-        source = "Test"
+    class Scan(Schedule, command="GO", source="Test"):
         when = v.length > 0
         constants = Equations()
         counts = Equations(ISSUE=v.length)
-        overwrites = invalidates()
+        overwrites = ()
 
-        def inputs(self):
-            return LoopInputs(shape={"length": self.registers.size.n, "start": self.registers.offset.n})
-
-        def equations(self):
-            return Equations()
-
-        def reads(self):
-            return footprint()
-
-        def writes(self):
-            return footprint()
+        def schedule(self, r):
+            inputs = LoopInputs(shape={"length": r.size.n, "start": r.offset.n})
+            return inputs, Stage(counts=self.counts, reads=footprint(), writes=footprint())
 
     launch = Scan(isa).expand()
     inputs = launch.inputs
@@ -289,15 +307,16 @@ def test_setup_roles_declared_at_the_instruction_follow_their_command():
     with pytest.raises(ValueError, match="distinct declared"):
         group.settings("other")
     with pytest.raises(ValueError, match="duplicate"):
-        group.setting(Layout.OFFSET, "Ambiguous", port="size")
-    Scan.setup = Setup(size="OFFSET")
+        group.latch(Layout.OFFSET, "Ambiguous")
+    with pytest.raises(TypeError, match="port"):
+        group.latch(Layout.OFFSET, port="distance")
+    Scan.setup = {"size": "OFFSET"}
     with pytest.raises(ValueError, match="once"):
         Scan(isa)
 
 
 def test_window_copies_respect_partition_boundaries_and_row_width():
-    from merlin.contracts.controllers import WindowCopies
-    from merlin.contracts.isa.access import LocalTiles
+    from merlin.contracts.isa.access import LocalTiles, WindowCopies
 
     shape = WindowCopies(partitions=3)
     for row in range(24):

@@ -69,10 +69,7 @@ def replay(system: System, sources: Sequence[Design], elf: Path, call: Record) -
     _registers(cpu, call["registers"])
     warp = WarpTrace(cpu, call["active"])
     memory = WarpMemory(design)
-    widths = {m["width"] for m in cpu.modes}
-    if len(widths) != 1 or (bits := widths.pop()) % 8:
-        raise ValueError("expected one byte-aligned instruction width")
-    stride = bits // 8
+    stride = warp.stride
     limit = call.get("limit", 10000)
     if type(limit) is not int or not 1 <= limit <= 1_000_000:
         raise ValueError("expected a positive instruction limit up to one million")
@@ -90,10 +87,17 @@ def replay(system: System, sources: Sequence[Design], elf: Path, call: Record) -
             or any(a <= stop < b for a, b in program.code)):
         raise ValueError("expected a linked entry and a distinct aligned return sentinel")
     space = call["data_space"]
-    if space not in {b.rule.space.name for b in memory.bindings.values()}:
-        raise ValueError("unknown memory space for the ELF")
+    layouts = {(s.ram_limit, s.windows) for b in memory.bindings.values() if (s := b.rule.space).name == space}
+    if len(layouts) != 1:
+        raise ValueError("expected one known memory layout for the ELF")
+    (capacity, windows), = layouts
+
+    def backed(start: int, end: int) -> bool:
+        # The flat loader writes canonical offsets. Lane aliases cannot extend the image or the stack.
+        return 0 <= start < end <= capacity and not any(start < w.stop and w.start < end for w in windows)
+
     low, high = call["stack"]
-    if (type(low) is not int or type(high) is not int or not 0 <= low < high <= 1 << cpu.xlen
+    if (type(low) is not int or type(high) is not int or not backed(low, high)
             or any(low < seg["address"] + seg["bytes"] + seg["zero_fill"] and seg["address"] < high
                    for seg in mapping["segments"])):
         raise ValueError("expected a disjoint writable stack interval")
@@ -105,6 +109,8 @@ def replay(system: System, sources: Sequence[Design], elf: Path, call: Record) -
         if segment["flags"] & 1:
             code.append(range(begin, begin + size))
         elif segment["flags"] & 4:
+            if not backed(begin, end):
+                raise ValueError("ELF data segment outside contiguous RAM in the selected space")
             if segment["flags"] & 2:
                 writable.append(range(begin, end))
             if len(memory.data) + end - begin > 1 << 20:
@@ -135,14 +141,13 @@ def replay(system: System, sources: Sequence[Design], elf: Path, call: Record) -
     status, reason = "incomplete", "instruction limit reached"
     word = None
     for _ in range(limit):
-        if pc == stop:
-            break
         word = None
         if not any(pc in r and pc + stride <= r.stop for r in code):
             reason = "PC outside initialized executable memory"
             break
         offset = pc - mapping["base"]
         word = int.from_bytes(image[offset:offset + stride], "little")
+        redirect = None
         nxt = (pc + stride) % (1 << cpu.xlen)
         try:
             instruction, _fields = decode(cpu.modes, word)
@@ -156,8 +161,9 @@ def replay(system: System, sources: Sequence[Design], elf: Path, call: Record) -
             else:
                 result = warp.issue(word, pc)
                 if isinstance(result, ControlStep):
-                    if result.redirect is not None:
-                        nxt = result.redirect
+                    redirect = result.redirect
+                    if redirect is not None:
+                        nxt = redirect
                     if len(branches) < 64:
                         branches.append({"pc": pc, "instruction": instruction, "next": nxt,
                                          "active": result.after, "depth": warp.trace.depth})
@@ -167,13 +173,20 @@ def replay(system: System, sources: Sequence[Design], elf: Path, call: Record) -
         counts[instruction] += 1
         peak = max(peak, warp.trace.depth)
         pc = nxt
-    if pc == stop:
-        word = None
-        try:
-            warp.finish()
-            status, reason = "returned", ""
-        except ValueError as exc:
-            reason = str(exc)
+        if not warp.active:
+            reason = "warp deactivated before returning"
+            break
+        if pc == stop:
+            word = None
+            if redirect is None:
+                reason = "fell through to the return sentinel"
+                break
+            try:
+                warp.finish()
+                status, reason = "returned", ""
+            except ValueError as exc:
+                reason = str(exc)
+            break
     return {"scope": "single_warp_cpu_replay", "component": call["component"], "design_sha256": design.sha256,
             "entry": name, "entry_pc": program.symbols[name], "elf_sha256": program.sha256,
             "call_sha256": canonical_sha256(call), "status": status, "reason": reason,

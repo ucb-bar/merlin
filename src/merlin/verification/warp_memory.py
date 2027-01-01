@@ -7,6 +7,7 @@ that program order across warps establishes visibility, or that a fence has drai
 from dataclasses import dataclass
 
 from merlin.contracts.hardware.lanes import Activity
+from merlin.contracts.hardware.mailbox import Mailbox
 from merlin.contracts.isa.command_binding import _spec_layout
 from merlin.contracts.isa.effect_memory import footprints
 from merlin.contracts.isa.encoding import decode, encode
@@ -33,7 +34,7 @@ class Access:
 class WarpMemory:
     """One physical byte store per named space shared by the supplied warp traces."""
 
-    def __init__(self, design: Design):
+    def __init__(self, design: Design, *, mailbox: Mailbox | None = None):
         self.data: dict[tuple[str, int], int] = {}
         self.warp = warp_of(design)
         self.modes = tuple(design.isa["instructions"])
@@ -50,7 +51,8 @@ class WarpMemory:
             if access.rule.space.bits != self.xlen:
                 raise ValueError("address width differs from XLEN")
             layouts[name] = _spec_layout(mode, access.bank)
-            recipes[name] = access.footprint()
+            page = mailbox.page if mailbox and name in (mailbox.load, mailbox.store) else None
+            recipes[name] = access.footprint(page=page)
         self.effects = footprints(recipes, layouts, set(layouts), design)
 
     def step(self, warp: WarpTrace, word: int) -> tuple[Access, ...]:

@@ -1,25 +1,23 @@
 """Each operation reads both old values before committing its result."""
 
-from merlin.contracts.isa.lane_ops import LaneEquation
 from merlin.contracts.isa.rv32 import InstructionCatalog
-from merlin.contracts.numerics.words import WordOp
+from merlin.contracts.isa.vector_ops import Lane
 
 from .config import CONFIG
 from .isa_encoding import RelayEncoding
 
-
-class RelayISA(InstructionCatalog):
-    encoding = RelayEncoding
-
-    def __init__(self) -> None:
-        super().__init__()
-        word = self.family(self.encoding.arithmetic)
-        for name, op in (("LOW", WordOp.MIN), ("SCALE", WordOp.MUL), ("DISTANCE", WordOp.SUB),
-                         ("COMBINE", WordOp.ADD), ("HIGH", WordOp.MAX)):
-            word(name, f"Write the {op.value} result to the selected cell.")
-            self.issue.lanes(name, LaneEquation(op, "south", "north", "east", CONFIG.bits))
+north, south, east = Lane(RelayEncoding.north), Lane(RelayEncoding.south), Lane(RelayEncoding.east)
 
 
-CATALOG = RelayISA()
-ISA = CATALOG.build()
+class RelayISA(InstructionCatalog, encoding=RelayEncoding):
+    lane_bits = CONFIG.bits
+
+    class Arithmetic:
+        LOW      = south.write(north.minimum(east, signed=True))
+        SCALE    = south.write(north * east)
+        DISTANCE = south.write(north - east)
+        COMBINE  = south.write(north + east)
+        HIGH     = south.write(north.maximum(east, signed=True))
+
+
 UNRESOLVED = ("No instruction timing or external memory model.",)

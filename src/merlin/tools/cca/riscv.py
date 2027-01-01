@@ -15,6 +15,7 @@ accelerator commands.
 from __future__ import annotations
 
 from array import array
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from merlin.contracts.isa.host import HostMachine as Machine
@@ -580,7 +581,8 @@ IMMEDIATE = {"addi": "add", "slti": "slt", "sltiu": "sltu", "xori": "xor", "ori"
              "binvi": "binv", "bexti": "bext"}
 
 
-def execute(state: State, pc: int, inst: Inst) -> Step:
+def execute(state: State, pc: int, inst: Inst, *,
+            local_address: Callable[[int, int, int, bool], int] | None = None) -> Step:
     m = state.machine
     regs, ids = state.regs, state.reg_ids
     step_bytes = inst.size if m.pc_unit == "byte" else 1
@@ -644,7 +646,10 @@ def execute(state: State, pc: int, inst: Inst) -> Step:
         if base is None:
             write(None, ids[inst.rs1], note="load from an unknown address")
         else:
-            value, sources = state.load((base + inst.imm) & m.mask, size)
+            address = (base + inst.imm) & m.mask
+            if local_address:
+                address = local_address(pc, address, size, False)
+            value, sources = state.load(address, size)
             if value is not None and signed:
                 value = sext(value, 8 * size)
             write(value, *sources, note="" if value is not None or any(sources) else "memory the program did not write")
@@ -660,6 +665,8 @@ def execute(state: State, pc: int, inst: Inst) -> Step:
             write(None, ids[inst.rs1], note="atomic memory operation")
         address = None if base is None else (base + (inst.imm if k != "amo" else 0)) & m.mask
         if address is not None:  # memory keeps the provenance of the stored value
+            if local_address and k == "store":
+                address = local_address(pc, address, size, True)
             wid = state.new_write(pc, (source,), value, "store") if source else state.new_write(pc, (), value, "store")
             state.store(address, size, value, wid)
         return Step(nxt, memory_write=(address, size))

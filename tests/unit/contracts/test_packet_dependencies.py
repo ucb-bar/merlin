@@ -6,7 +6,7 @@ from examples.designs.vta.spec.isa import VtaISA
 from examples.designs.vta.spec.isa_encoding import VtaEncoding
 from merlin.contracts.hardware.channels import Channel, ChannelTrace, Handshake
 from merlin.contracts.isa.encoding import ReservedBitsError
-from merlin.contracts.isa.fields import bits
+from merlin.contracts.isa.fields import bits, packed
 from merlin.contracts.isa.packets import Packet, PacketPort
 
 
@@ -22,6 +22,21 @@ def test_packet_domain_and_framing() -> None:
             port.unpack(raw)
     with pytest.raises(ValueError, match="ambiguous"):
         PacketPort(8, "little", bits("op", 1, 0), (Packet("a", 0), Packet("b", 0)))
+
+
+def test_word_packing_moves_only_fields_that_cross_the_boundary() -> None:
+    fields = packed(offset=2, word_bits=8, source=3, length=4, count=4)
+    port = PacketPort(16, "big", bits("op", 1, 0), (Packet("fill", 2, fields, ignored="padding"),))
+    values = {"source": 3, "length": 9, "count": 8}
+    assert port.pack("fill", values) == b"\x89\x0e"
+    assert port.unpack(b"\x89\xee") == ("fill", values)
+    even = bits(width=4, step=2, maximum=10)
+    sizes = packed(offset=2, word_bits=8, source=3, length=even, count=even)
+    assert sizes[1:] == (bits("length", 11, 8, step=2, maximum=10), bits("count", 15, 12, step=2, maximum=10))
+    with pytest.raises(ValueError, match="word size"):
+        packed(word_bits=8, length=9)
+    with pytest.raises(ValueError, match="packed field"):
+        packed(length=bits(11, 8))
 
 
 def test_vta_memory_packet_and_dependencies() -> None:
@@ -107,6 +122,104 @@ def test_table_rejects_excessive_expansion_before_iteration() -> None:
     assert list(table.walk(b"\x91", 0, 1, Repeat(2, (-1, 2)))) == [(9, 1), (8, 3)]
     with pytest.raises(ValueError, match="budget"):
         next(table.walk(b"\x12", 0, 1, Repeat(1 << 40, (0, 0))))
+
+
+def _difference():
+    from merlin.contracts.indexed import Axis, Tensor
+    from merlin.contracts.isa.microcode import AddressTable
+
+    lane = Axis("lane", 3)
+    sink, left = (Tensor(name, (3,), "int32") for name in ("sink", "left"))
+    equation = Tensor("out", (3,), "int32")[lane].write(sink[lane] - left[lane], "wrap")
+    return equation, AddressTable.packed(16, "big", sink=8, left=8)
+
+
+def _trace(body, table):
+    from merlin.contracts.kernels import Kernel, Writeback
+
+    return Kernel.microcoded("difference", "SUB", table, body, Writeback(None, "bytes", 8, False))
+
+
+def test_traced_loops_visit_the_same_tiles_as_plain_python_loops() -> None:
+    from merlin.contracts.isa.microcode import temporal
+
+    equation, table = _difference()
+
+    def nested(first, second):
+        def body(packet, uops, sums):
+            for i in temporal(getattr(packet, first)):
+                for j in temporal(getattr(packet, second)):
+                    step = {first: i, second: j}
+                    for uop in temporal(uops[packet.start:packet.stop]):
+                        sink = uop.sink + step["m"] * packet.sink_m + step["n"] * packet.sink_n
+                        y = sums.load(packet.left_n * step["n"] + uop.left + step["m"] * packet.left_m)
+                        sums.store(sink, equation(sums.load(sink), y))
+        return body
+
+    image = bytes((1, 2, 7, 9, 4, 5))
+    fields = {"m": 2, "n": 3, "start": 1, "stop": 3, "sink_m": 10, "sink_n": 1, "left_m": 20, "left_n": 3}
+    rows = [(9, 7), (5, 4)]  # big-endian words hold the low field, sink, in their second byte
+    expected = {
+        ("m", "n"): [(a + 10 * m + n, b + 20 * m + 3 * n) for m in range(2) for n in range(3) for a, b in rows],
+        ("n", "m"): [(a + 10 * m + n, b + 20 * m + 3 * n) for n in range(3) for m in range(2) for a, b in rows],
+    }
+    assert expected["m", "n"] != expected["n", "m"]
+    for order, visits in expected.items():
+        kernel = _trace(nested(*order), table)
+        assert (kernel.inputs, kernel.output, kernel.program.memory) == (("sums", "sums"), "sums", "uops")
+        assert list(kernel.program.walk(fields, image)) == visits
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ("no stride", "one stride for each loop"), ("two columns", "one stride for each loop"), ("constant", "one stride for each loop"),
+    ("outside", "one stride for each loop"), ("source written", "writes the first address column"),
+    ("other memory", "writes the first address column"), ("operand repeated", "one loaded operand for each"),
+    ("unused load", "one loaded operand for each"), ("destination immediate", "writes the first address column"),
+    ("operand missing", "expected 2 operands"), ("written twice", "expected one tile update"),
+    ("late loop", "enclose one micro-op loop"), ("second uop loop", "enclose one micro-op loop"),
+    ("step", "ascending"), ("no end", "a begin to an end"), ("nothing", "expected one tile update"),
+])
+def test_loops_that_do_not_describe_one_update_are_refused(change: str, message: str) -> None:
+    from merlin.contracts.isa.microcode import temporal
+
+    equation, table = _difference()
+
+    def body(packet, uops, sums, other):
+        for i in temporal(packet.m):
+            for uop in temporal(uops[packet.start:None if change == "no end" else packet.stop:2 if change == "step" else None]):
+                if change == "late loop":
+                    next(temporal(packet.n))
+                sink = uop.sink if change == "no stride" else uop.sink + i * packet.sink_m
+                left = uop.left + i * packet.left_m
+                x = sums.load(sink)
+                y = sums.load(left + {"two columns": uop.sink, "constant": 1}[change]
+                              if change in ("two columns", "constant") else left)
+                if change == "nothing":
+                    continue
+                if change == "unused load":
+                    other.load(left)
+                if change == "destination immediate":
+                    x = x.or_immediate(packet.a, when=packet.b, bits=8, signed=True, reads_row=True)
+                operands = {"operand missing": (x,), "operand repeated": (x, x)}.get(change, (x, y))
+                memory = other if change == "other memory" else sums
+                memory.store(left if change == "source written" else sink, equation(*operands))
+                if change == "written twice":
+                    sums.store(sink, equation(x, y))
+            if change == "second uop loop":
+                next(temporal(uops[packet.start:packet.stop]))
+        if change == "outside":
+            sums.load(uop.sink + i * packet.sink_m)
+
+    with pytest.raises(ValueError, match=message):
+        _trace(body, table)
+
+
+def test_loops_run_only_inside_a_packet_body() -> None:
+    from merlin.contracts.formulas import Symbols
+    from merlin.contracts.isa.microcode import temporal
+
+    with pytest.raises(ValueError, match="of a packet"):
+        next(temporal(Symbols().count))
 
 
 def test_ordered_updates_and_reset_readout() -> None:

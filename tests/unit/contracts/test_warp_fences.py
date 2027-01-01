@@ -133,7 +133,11 @@ def test_field_selected_maintenance():
 
 def test_all_canonical_order_masks():
     design = load_design("examples/designs/vortex/spec")
-    row = qualify_fences(design)["FENCE"]
+    fences = qualify_fences(design)
+    wait = fences["WSYNC"]
+    assert wait["status"] == "checked_cpu" and wait["word"] == "0x700b"
+    assert wait["drain_holds"] == ["pending"] and wait["phases"] == []
+    row = fences["FENCE"]
     assert row["status"] == "checked_cpu" and row["without_memory_order"] == 16
     assert {(bool(case["effects"]["flush"]), bool(case["effects"].get("acquire"))): case["count"]
             for case in row["cases"]} == {(True, False): 28, (True, True): 196, (False, True): 16}

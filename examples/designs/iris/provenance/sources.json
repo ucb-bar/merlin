@@ -1,6 +1,6 @@
 {
   "public_format": "merlin.design",
-  "status": "Canonical signed data and setup words. Retained three-case RTL and Spike observations. No fresh hardware timing.",
+  "status": "Signed integer matrix commands and setup. Isolated logic checks only. The FP8 model and RTL differ in accumulation and rounding.",
   "sources": {
     "iris-mlir": {
       "url": "https://github.com/ucb-bar/iris-mlir",
@@ -18,10 +18,16 @@
       "revision": "536774bd4c5e3bcd7813a4a0dc72fc87e5818532",
       "sha256": {
         "benchmarks/common/vme.h": "f340e62fd813406f1eba5635e7476b20ef07cee6c4721f91f65b22b273168208",
+        "src/main/scala/backend/Backend.scala": "d4a4df872b47f50bcca1b845890845084deaf884daf0ce4e1c7aa11b8a6b8c96",
         "src/main/scala/backend/OuterProductSequencer.scala": "59dd5e0c462272ab0aca03516ab5516af62c1609029c0fdf8ebad8f04bff3580",
         "src/main/scala/common/Consts.scala": "e0e4d75be9b2c97ca1dd8b03cdc2b2aec94bfcae8499b227446d09fa54ce586d",
         "src/main/scala/common/Parameters.scala": "1169c089a0fd29e1e5c4ebd83c43acc5775a704298dc764c05859162b918b332",
+        "src/main/scala/common/PipeScheduler.scala": "78b6d6e12eefcc462fa96f1d53e5720959ff114b7bfbe18ba098d181c675f2f9",
         "src/main/scala/exu/OuterProductUnit.scala": "daf0818c30404a870ae643c75570014941d36b6afa79c9d2dada1c6c6f3671a1",
+        "src/main/scala/exu/fp/MXFType.scala": "74be22b5ff7165169e80bdb9af8dc991cbe69eafaa02cb70679e492a6ce02333",
+        "src/main/scala/exu/fp/fp8ToE5M3.scala": "b397dccf44a6beb3800b52e88bbc7138ef7dedb03a0f368283f0ae29003762b4",
+        "src/main/scala/frontend/EarlyDecode.scala": "1a207d20a11bd2acc590eadfa56a5bee0d605c7fbb4977eaad26039554163650",
+        "src/main/scala/insns/Control.scala": "356c3ccb7d47ad5b10a35f97e30e10be0a4806055ff31fe792660e3c2e34868d",
         "src/main/scala/insns/Instructions.scala": "2507afac954314076c174350dee1c4058d7d67675e34f33db104f543f1bc166c",
         "src/main/scala/shuttle/Configs.scala": "74850fbda13a0ad1ed5a215cbfc28485a9dc4e782ecace3dccc336981a61abf8"
       },
@@ -31,13 +37,18 @@
       "url": "https://github.com/chipsalliance/rocket-chip",
       "revision": "fc745a8c377fdbf1d278eea81da9ac47b4b5fbc0",
       "sha256": {
-        "src/main/scala/rocket/Matrix.scala": "ae61b49059dfa45b0812d5ab684c07ad54eee4959f5cdd2752de8cc13a0538d7"
+        "src/main/scala/rocket/CSR.scala": "9e8dcfe5af2ef6b05626fcacd9878351f3593554ca7c0d0420ed27294bdd6d10",
+        "src/main/scala/rocket/IDecode.scala": "56ff065ff7b6ed15283afe071f2e79b6f09d2848df6729f0fc4ba3bea9036ace",
+        "src/main/scala/rocket/Matrix.scala": "ae61b49059dfa45b0812d5ab684c07ad54eee4959f5cdd2752de8cc13a0538d7",
+        "src/main/scala/rocket/RocketCore.scala": "f48f80d1e1738067bd1ef2c2d4356345c959e97f5b007b1d042c2bc51413cb21",
+        "src/main/scala/tile/FPU.scala": "5161b5324c62f887a0d2afd938159d818de43d8d29543d278888eac8b8b35c0a"
       }
     },
     "riscv-isa-sim": {
       "url": "https://github.com/riscv-software-src/riscv-isa-sim",
       "revision": "f90d5af53f50b0feec7a7cbcb4411e1e0410c465",
       "sha256": {
+        "riscv/bulknormdot.h": "159b65982a433e8155a4258530d578839ea9dee3fa9bd27c2acd06692b9cc7c4",
         "riscv/decode_macros.h": "c2a6e072b69f9f7d0e6729ec104cf08f31258e3cb9df41a8bdb7b6d08ad699c8",
         "riscv/encoding.h": "3359aceb08fcc9f2f5f475c2e8e41610d9ea0b4e50cfc866f5551639af7a6b8d",
         "riscv/insns/msetmtype.h": "e7b540eecf89d141fa9bb2d2ec1cddce5bed90acfc44f6236d4f7bb8da20ed4d",
@@ -45,6 +56,8 @@
         "riscv/insns/msettm.h": "7aecd7a10e5f3b846b8a3aa529b41419627793e67790b23a638566f7236b986d",
         "riscv/insns/msettn.h": "2943fa20a437ededdffee38de3714fa57df05b7b27deafc16c9ad34428e61b6a",
         "riscv/insns/vtdiscard.h": "023b5c46d2dfb2da74707e481418e21ff1b5464e4c4ab56224cc688e55a69fe1",
+        "riscv/insns/vtfmm_alt_tvv.h": "7787e733beaddaf575dcf6e9663a10d71b7f2fe0c36c5aba614ca553dd976372",
+        "riscv/insns/vtfmm_tvv.h": "bab2bff16ddd9c231b311f395373dd3a95639441fdba8c1ebec3301f7efaee2d",
         "riscv/insns/vtmms_tvv.h": "d9b07a13fad9fae837030fdef48457b17b08df664f797ba3cdfae27fcaec3edc",
         "riscv/insns/vtmmu_tvv.h": "e9b5fa906188402ce6f1a5542b1052a5317c7e481e8fdb457035ffefb3e2fc01",
         "riscv/insns/vtmv_t_v.h": "427a421a7ae96096355d7c002bfaea78caaae309602ddfaff43bb885198f69ae",
@@ -52,7 +65,11 @@
         "riscv/insns/vtzero.h": "63827c562268f545734edb9fdcccf838dcf993984b5825d5678c18fcc009c5ba",
         "riscv/v_ext_macros.h": "d1c0f199b99c82fd3e4138d90f3db464b15547294749e385e51b50491f5e64f2",
         "riscv/vector_unit.cc": "36065b8811200429d9b28fc8259baecf83b4271654e881cd95cdb123a281bb02",
-        "riscv/vector_unit.h": "6c3ba32314a1fccd2a765dcdf6a564d9a775467c319f104e946a7d089f96d0bd"
+        "riscv/vector_unit.h": "6c3ba32314a1fccd2a765dcdf6a564d9a775467c319f104e946a7d089f96d0bd",
+        "riscv/zvbdot.h": "a0c03389f572edf9cfbfc6887fcd2068e46e1145d07d0ae905b0285ca90c1904"
+      },
+      "submodules": {
+        "berkeley-softfloat-3": "07ebd29db0cfb55723a79fbbffe99103ef38e305"
       }
     },
     "iris-mlir-frames": {

@@ -14,7 +14,8 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from ..formulas import Formula
-from .declarations import STANDARD_FLOATS
+from ..views import Record
+from .declarations import STANDARD_FLOATS, Word, lane
 
 if TYPE_CHECKING:
     import numpy as np
@@ -70,8 +71,6 @@ def word_equation(function: Callable[..., Formula | int]) -> ScalarFunction:
     """Trace annotated storage words to the same checked integer IR as scalar()."""
     from inspect import Parameter, signature
 
-    from merlin.contracts.formulas import Formula
-
     def port(annotation):
         from typing import Annotated, get_args, get_origin
 
@@ -94,6 +93,27 @@ def word_equation(function: Callable[..., Formula | int]) -> ScalarFunction:
     if not isinstance(result, Formula):
         raise TypeError("return an equation over the declared ports")
     return scalar(function.__name__, args, port(sig.return_annotation), result.node)
+
+
+class WordEquations:
+    """Name each checked word equation once, in the order declared by this arithmetic view."""
+
+    def __init__(self) -> None:
+        self.functions: dict[str, ScalarFunction] = {}
+
+    def equation(self, function: Callable[..., Formula | int]) -> ScalarFunction:
+        rule = word_equation(function)
+        if rule["name"] in self.functions:
+            raise ValueError(f"duplicate word equation {rule['name']}")
+        self.functions[rule["name"]] = rule
+        return rule
+
+    def lane(self, operation: str, function: ScalarFunction, output: str = "result", *,
+             input_format: str = "result", **extra: object) -> Record:
+        if not isinstance(function, dict) or self.functions.get(function.get("name", "")) is not function:
+            raise ValueError(f"{operation} requires a word equation from this arithmetic view")
+        return dict(lane(operation, format=input_format, rounding="function"),
+                    function=function["name"], output=output, **extra)
 
 
 def scalar(name: str, arguments, result, expression: str | ast.expr, constants=None) -> ScalarFunction:
@@ -121,6 +141,19 @@ def scalar(name: str, arguments, result, expression: str | ast.expr, constants=N
             return [_BINARY[type(node.op)][0], capture(node.left), capture(node.right)]
         if isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in _COMPARE:
             return ["compare", _COMPARE[type(node.ops[0])][0], capture(node.left), capture(node.comparators[0])]
+        if isinstance(node, ast.BoolOp) and all(
+            isinstance(v, ast.Compare | ast.BoolOp) or isinstance(v, ast.UnaryOp) and isinstance(v.op, ast.Not)
+            for v in node.values
+        ):
+            # Comparisons produce exactly zero or one in the integer expression format.
+            op = "andi" if isinstance(node.op, ast.And) else "ori"
+            first, *rest = node.values
+            result = capture(first)
+            for term in rest:
+                result = [op, result, capture(term)]
+            return result
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return ["compare", "eq", capture(node.operand), ["const", 0]]
         if isinstance(node, ast.IfExp):
             return ["select", capture(node.test), capture(node.body), capture(node.orelse)]
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("min", "max")
@@ -188,9 +221,13 @@ def _word(bits, is_signed):
         raise ValueError("scalar ports require a 1 to 32-bit width and explicit signedness")
 
 
-def wrap(value: int, bits: int, is_signed: bool) -> int:
-    value &= (1 << bits) - 1
-    return value - (1 << bits) if is_signed and value >= 1 << (bits - 1) else value
+def wrap(value: Word, bits: int, is_signed: bool) -> Word:
+    """Wrap an integer or its symbolic expression at the declared word width."""
+    mask = (1 << bits) - 1
+    if not is_signed:
+        return value & mask
+    sign = 1 << (bits - 1)
+    return ((value + sign) & mask) - sign
 
 
 def _evaluate(record: dict, values) -> int:

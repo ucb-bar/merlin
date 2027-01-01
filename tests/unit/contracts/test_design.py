@@ -269,7 +269,7 @@ def test_mx_storage_precision_and_scale_policy_are_not_int8_gemmini():
     assert design.memory("accumulator")["rows"] == 512
     assert design.memory("accumulator")["row_bytes"] == 128
     assert design.memory("accumulator")["row_elements"] == 64
-    assert design.memory("accumulator")["banks"] is None
+    assert design.memory("accumulator")["banks"] == 2
     assert design.tile_storage("projection")["bytes"]["accumulator"] == 512
     policy = design.numerics["policy"]
     assert policy["scale_block"] == 32

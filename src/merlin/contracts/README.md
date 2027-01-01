@@ -41,14 +41,15 @@ This [generates](../verification/command_cases.py) short programs for each descr
 In the [encoding of Gemmini](../../../examples/designs/gemmini/spec/isa_encoding.py), the class attribute names the command. Its function code and the fields of its source registers stay together:
 
 ```python
-MVOUT = Command(3, rs1=host, rs2=prefixed("source", move), rtl="STORE_CMD")
+MoveOut = registers(host_address=whole, source=TransferTile)
+MVOUT = Command(3, MoveOut, rtl="STORE_CMD")
 ```
 
 The [catalog](../../../examples/designs/gemmini/spec/isa.py) attaches the behaviour to that declaration:
 
 ```python
-@command.behavior(tiles.MVOUT)
-def mvout(host: Annotated[Host, last.store], source: Local) -> None:
+@command.instruction()
+def MVOUT(host: Annotated[Host, last.store], source: Local) -> None:
     "Store local rows to host. The accumulator holds wider numbers, which are scaled unless the full ones are asked for."
     host[:] = source
 ```

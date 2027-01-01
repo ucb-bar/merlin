@@ -28,14 +28,15 @@ def write_note(command: str, effect: dict, keep: list) -> str:
         return f"accelerator may have written any memory except {kept} ({command}: {effect['unbounded']})"
     lo, hi = effect["ranges"][0][0], effect["ranges"][-1][1]
     regions = effect["regions"]
+    action = "may have written" if any(r.get("coverage") == "upper_bound" for r in regions) else "wrote"
     if len(regions) == 1 and "name" not in regions[0]:
         r = regions[0]
         shape = "" if r["rows"] == 1 and "repeat" not in r else f", {_shape(r)}"
     else:
         shape = ": " + "; ".join(f"{r.get('name', 'region')} {_shape(r)}" for r in regions)
     if "relative_to" in effect:
-        return f"accelerator wrote memory [sp0{lo:+#x}, sp0{hi:+#x}) where sp0 is {effect['relative_to']} ({command}{shape})"
-    return f"accelerator wrote memory [0x{lo:x}, 0x{hi:x}) ({command}{shape})"
+        return f"accelerator {action} memory [sp0{lo:+#x}, sp0{hi:+#x}) where sp0 is {effect['relative_to']} ({command}{shape})"
+    return f"accelerator {action} memory [0x{lo:x}, 0x{hi:x}) ({command}{shape})"
 
 
 # ---- local addresses ------------------------------------------------------------------------

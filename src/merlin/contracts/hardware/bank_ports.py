@@ -1,4 +1,4 @@
-"""Single-ported contiguous memory banks in a software issue model."""
+"""Port reservations and write queues for contiguous memory banks."""
 
 from __future__ import annotations
 
@@ -6,6 +6,68 @@ from dataclasses import dataclass
 
 from ..views import Record
 from .storage import BankedMemory
+
+
+@dataclass(frozen=True)
+class RowWriters:
+    """Each unit has a write queue feeding a shared port per bank.
+
+    Row dependencies serialize commands. A read-bank interlock can serialize
+    even disjoint rows. The arbiter need not grant a particular writer a turn.
+    """
+
+    command: str
+    memory: str
+    units: int
+    depth: int
+    stall_at: int
+    in_flight: int
+    interlock_read_banks: bool
+
+    def __post_init__(self) -> None:
+        if (not all(isinstance(s, str) and s.isidentifier() for s in (self.command, self.memory))
+                or type(self.interlock_read_banks) is not bool
+                or any(type(n) is not int or n < 1 for n in (self.units, self.depth, self.stall_at))
+                or type(self.in_flight) is not int or self.in_flight < 0 or self.stall_at > self.depth):
+            raise ValueError("invalid banked row writers")
+
+    @classmethod
+    def read(cls, raw: Record) -> RowWriters:
+        try:
+            return cls(**raw)
+        except TypeError as error:
+            raise ValueError("expected row writer queue geometry") from error
+
+    def bank_rows(self, memories: Record, commands: set[str]) -> int:
+        storage = memories.get(self.memory, {})
+        if self.command not in commands or storage.get("bank_mapping") != "contiguous_rows":
+            raise ValueError("row writers require a known command and contiguous banks")
+        width = storage["address_unit"]["bytes"]
+        rows, remainder = divmod(storage["bytes"], storage["banks"] * width)
+        if remainder or not rows:
+            raise ValueError("row writer banks must contain whole rows")
+        return rows
+
+    def contend(self, bank_rows: int, first: tuple[range, range], second: tuple[range, range]) -> bool:
+        """Could a blocked writer fill its queue before all its pipeline stages stop?"""
+        if self.units == 1 or self.stall_at + self.in_flight <= self.depth:
+            return False
+        a, b = first
+        c, d = second
+        if max(len(b), len(d)) <= self.depth:
+            return False
+
+        def overlaps(x: range, y: range) -> bool:
+            return x.start < y.stop and y.start < x.stop
+
+        def banks(rows: range) -> range:
+            return range(rows.start // bank_rows, (rows.stop - 1) // bank_rows + 1)
+
+        if overlaps(b, c) or overlaps(b, d) or overlaps(a, d):
+            return False
+        if self.interlock_read_banks and overlaps(banks(a), banks(c)):
+            return False
+        return overlaps(banks(b), banks(d))
 
 
 @dataclass(frozen=True)
@@ -30,9 +92,10 @@ class BankPort:
     row_bytes: int
     uses: dict[str, Occupancy]
     wrap_scalar: bool = False
+    align_scalar_down: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.wrap_scalar) is not bool:
+        if type(self.wrap_scalar) is not bool or type(self.align_scalar_down) is not bool:
             raise ValueError("expected a scalar address policy")
         if not isinstance(self.memory, str) or not self.memory.isidentifier():
             raise ValueError("expected a banked memory name")
@@ -43,16 +106,24 @@ class BankPort:
 
     @classmethod
     def contiguous(cls, memory: str, geometry: BankedMemory, *, wrap_scalar: bool = False,
-                   **uses: Occupancy) -> BankPort:
-        return cls(memory, geometry.banks, geometry.bank_rows, geometry.row_bytes, uses, wrap_scalar)
+                   align_scalar_down: bool = False, **uses: Occupancy) -> BankPort:
+        return cls(memory, geometry.banks, geometry.bank_rows, geometry.row_bytes, uses,
+                   wrap_scalar, align_scalar_down)
+
+    def scalar_address(self, address: int, size: int) -> int:
+        """Select a scalar lane in the installed storage, including any wired aliases."""
+        if type(size) is not int or size <= 0:
+            raise ValueError("expected a positive scalar access size")
+        capacity = self.banks * self.bank_rows * self.row_bytes
+        if self.wrap_scalar:
+            address &= (1 << (capacity - 1).bit_length()) - 1
+        if self.align_scalar_down:
+            address -= address % size
+        self.bank(address // self.row_bytes, (address + size - 1) // self.row_bytes + 1)
+        return address
 
     def scalar_bank(self, address: int) -> int:
-        """Select by byte address. An encoded address can still be outside installed storage."""
-        if self.wrap_scalar:
-            capacity = self.banks * self.bank_rows * self.row_bytes
-            address &= (1 << (capacity - 1).bit_length()) - 1
-        row = address // self.row_bytes
-        return self.bank(row, row + 1)
+        return self.scalar_address(address, 1) // self.row_bytes // self.bank_rows
 
     @classmethod
     def read(cls, raw: Record) -> BankPort:

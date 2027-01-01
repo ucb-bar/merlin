@@ -6,7 +6,6 @@ import hashlib
 import itertools
 import json
 import math
-import shutil
 import tempfile
 from collections import Counter
 from dataclasses import replace
@@ -1282,9 +1281,7 @@ def generate_support(design, out, bundles=(), *, repository=None, overloads=None
                 item["status"] = "refused"  # No compiler gets the program.
         _write(root / "support.json", report)
         (root / "README.md").write_text(_index(report))
-        shutil.copyfile(
-            Path(__file__).with_name("support_replay.py"),
-            root / "tests/test_support.py",
-        )
+        replay = Path(__file__).with_name("support_replay.py").read_text()
+        (root / "tests/test_support.py").write_text(replay + "\nCASES, DIRECT = collect()\n")
         root.rename(out)
     return report

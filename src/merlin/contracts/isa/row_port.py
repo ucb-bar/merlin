@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..numerics.declarations import ScalarArithmetic
-from ..programming import ImmediateRows
+from ..numerics.declarations import IMMEDIATE, ScalarArithmetic
 from ..views import Record
-from .controller import immediate_rows
-from .effects import action
+from .controller import ImmediateScan, immediate_rows
 from .equations import Bytes, Rows
-from .projections import cases
-from .rocc import InstructionCatalog
+from .operands import TileWrite
+from .rocc import Instruction
 
 
 @dataclass(frozen=True)
@@ -46,101 +44,64 @@ class RowBuffer:
 
 @dataclass(frozen=True)
 class ScalarPort:
-    binding: ImmediateRows
-    effect: Record
-    operation: Record
+    instruction: Instruction
+    scan: ImmediateScan
+    opcodes: dict[str, int]
+    live_buffers: int
     buffer: RowBuffer
     format: str
     arithmetic: ScalarArithmetic
+
+    def __post_init__(self) -> None:
+        layout, scan = self.instruction.active_form.registers, self.scan
+        if not scan.addresses or type(self.live_buffers) is not int or self.live_buffers < 1:
+            raise ValueError("a row mapping needs address fields and live storage")
+        if (layout.register(scan.immediate) != layout.register(scan.selector)
+                or any(layout.register(a) != layout.register(scan.count) for a in scan.addresses)):
+            raise ValueError("expected one register for row addressing and one for the scalar operation")
+        if layout[scan.immediate].width != self.arithmetic.format.bits:
+            raise ValueError("immediate and element widths disagree")
+        if (self.opcodes.keys() != set(self.arithmetic.operations) or len(set(self.opcodes.values())) != len(self.opcodes)
+                or not all(layout[scan.selector].accepts(code, xlen=self.instruction.form.xlen) for code in self.opcodes.values())):
+            raise ValueError("operation codes disagree with the selected arithmetic or selector")
 
     def mapping(self, name: str, *, semantics: str, tile_rows: int) -> ScalarMapping:
         return ScalarMapping(self, name, semantics, tile_rows)
 
     @classmethod
-    def from_catalog(
+    def select(
         cls,
-        isa: InstructionCatalog,
-        command: str,
+        instruction: Instruction,
+        equations: tuple[TileWrite, ...],
         *,
-        selector: str,
         disabled: str,
         buffer: RowBuffer,
         format: str,
         arithmetic: ScalarArithmetic,
         live_buffers: int,
     ) -> ScalarPort:
-        instructions = isa.build()
-        variants = cases(instructions, command)
-        (form,) = (
-            p
-            for item in instructions
-            if item["id"] == command
-            for p in item["payloads"]
-        )
-        meanings = []
-        for variant in variants:
-            numerical = variant.get("numerical", {})
-            if (
-                len(numerical.get("operations", ())) != 1
-                or numerical.get("rounding") != arithmetic.rounding
-            ):
-                raise ValueError(
-                    f"{command} needs one numerical operation with the declared rounding"
-                )
-            meanings.append(numerical["operations"][0])
-        if len(set(meanings)) != len(meanings) or set(meanings) != set(
-            arithmetic.operations
-        ):
+        command = instruction.name
+        selector = instruction.selector
+        selected = set(equations)
+        rules = arithmetic.lanes
+        variants = []
+        opcodes: dict[str, int] = {}
+        for code, case in instruction.selected_cases(selector).items():
+            if case.selected is None or case.selected not in selected:
+                continue
+            op = case.selected.operation
+            if op not in rules or case.numerical != rules[op]:
+                raise ValueError(f"{command} selector {code} disagrees with its immediate arithmetic")
+            opcodes[IMMEDIATE[op]] = code
+            variants.append(case)
+        if len(opcodes) != len(variants) or len(variants) != len(equations):
             raise ValueError(f"{command} does not match the declared row arithmetic")
-        effects, guards, immediate = immediate_rows(
-            variants,
-            selector=selector,
-            disabled=disabled,
-            memories={buffer.backing: buffer.name},
-            row_width=str(buffer.width.value),
-            formats={format},
-            operations={v["op"] for v in variants},
-        )
 
-        def register(name: str) -> str:
-            owners = [
-                reg["register"]
-                for reg in form["registers"]
-                for f in reg["fields"]
-                if f["name"] == name
-            ]
-            if len(owners) != 1:
-                raise ValueError(f"{command} needs one register for {name}")
-            return str(owners[0])
-
-        source, dest = effects["reads"][0], effects["writes"][0]
-        rows = source["rows"]
-        addresses = (source["row"], dest["row"])
-        if register(selector) != register(immediate) or any(
-            register(a) != register(rows) for a in addresses
-        ):
-            raise ValueError(
-                "expected one register for row addressing and one for the scalar operation"
-            )
-        binding = ImmediateRows(
-            command=command,
-            payload=form["name"],
-            register=register(selector),
-            selector=selector,
-            immediate=immediate,
-            row_count=(register(rows), rows),
-            addresses=addresses,
-            opcodes=dict(zip(meanings, guards[selector], strict=True)),
-            live_buffers=live_buffers,
+        scan = immediate_rows(
+            variants, selector=selector, disabled=disabled, memories={buffer.backing: buffer.name},
+            row_width=str(buffer.width.value), formats={format}, operations=set(rules),
         )
-        return cls(
-            binding,
-            effects,
-            action("pointwise", when=guards, op=selector, immediate=immediate),
-            buffer,
-            format,
-            arithmetic,
-        )
+        return cls(instruction, scan, opcodes, live_buffers, buffer, format, arithmetic)
 
 
 @dataclass(frozen=True)
@@ -153,20 +114,37 @@ class ScalarMapping:
     tile_rows: int
 
     def bind(self, record: Record) -> None:
-        port = self.port
-        row_bytes = record["sw"]["memories"][port.buffer.backing]["address_unit"][
-            "bytes"
-        ]
+        port, tile = self.port, self.tile_rows
+        command, scan = port.instruction, port.scan
+        form = command.active_form
+        layout = form.registers
+        xlen = command.form.xlen
+        # A profile can only add mappings to its own encoded instruction.
+        payload, = (f for op in record["isa"]["instructions"] if op["id"] == command.name
+                    for f in op["payloads"] if f["name"] == form.name)
+        if [{k: v for k, v in reg.items() if k != "padding"} for reg in payload["registers"]] != layout.records(xlen):
+            raise ValueError("scalar mapping and exported register layout disagree")
+        store = record["sw"]["memories"][port.buffer.backing]
+        row_bytes = store["address_unit"]["bytes"]
+        if type(row_bytes) is not int or row_bytes <= 0:
+            raise ValueError("expected a positive row width")
         columns, remainder = divmod(row_bytes * 8, port.arithmetic.format.bits)
-        if remainder or columns < 1:
-            raise ValueError("scalar format must pack a whole number of lanes per row")
-        port.binding.bind(
-            record,
-            mapping=self.name,
-            semantics=self.semantics,
-            arithmetic=port.arithmetic,
-            format_name=port.format,
-            memory=port.buffer.backing,
-            columns=columns,
-            tile_rows=self.tile_rows,
-        )
+        if remainder or columns < 1 or store["bytes"] % row_bytes or type(tile) is not int or tile <= 0:
+            raise ValueError("vector lanes must occupy one addressable row")
+        capacity = min(store["bytes"] // row_bytes, *(1 + layout[a].domain(xlen=xlen)[-1] for a in scan.addresses))
+        if not store["banks"] or capacity % (store["banks"] * tile):
+            raise ValueError("banks must contain whole addressable tiles")
+        count = min(layout[scan.count].domain(xlen=xlen)[-1], capacity // (tile * port.live_buffers) * tile)
+        if count < 1:
+            raise ValueError("live buffers do not fit in local storage")
+        ops = record["nums"].get("elementwise", {})
+        mappings = record["sw"].get("elementwise_mappings", {})
+        if self.name in mappings or self.semantics in ops:
+            raise ValueError("duplicate elementwise binding")
+        rule = {"format": port.format, "rounding": port.arithmetic.rounding, "operations": list(port.arithmetic.operations)}
+        instruction = {"id": command.name, "payload": form.name, "register": layout.register(scan.selector),
+                       "selector": scan.selector, "immediate": scan.immediate,
+                       "rows": [layout.register(scan.count), scan.count], "opcodes": port.opcodes}
+        bound = {"semantics": self.semantics, "columns": columns, "max_rows": count, "instruction": instruction}
+        record["nums"]["elementwise"] = {**ops, self.semantics: rule}
+        record["sw"]["elementwise_mappings"] = {**mappings, self.name: bound}

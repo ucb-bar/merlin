@@ -35,6 +35,7 @@ class BlockLimits:
     max_participants: int
     shared: SharedPool | None = None
     barrier_scope: Literal["core", "cluster"] = "core"
+    rename_slots: int | None = None  # Distinct writable (warp, file, register) names per core until reset.
 
     def __post_init__(self) -> None:
         if any(type(x) is not int or x <= 0 for x in (self.max_warps, self.barrier_ids, self.max_participants)):
@@ -44,18 +45,8 @@ class BlockLimits:
             raise ValueError("invalid shared pool")
         if self.barrier_scope not in ("core", "cluster"):
             raise ValueError("unknown barrier sharing scope")
-
-    def resident_limit(self, warps: int, shared_bytes: int) -> int:
-        """Upper bound under just the warp and shared memory constraints."""
-        self.check(warps)
-        if type(shared_bytes) is not int or shared_bytes < 0:
-            raise ValueError("expected nonnegative shared bytes")
-        limit = self.max_warps // warps
-        if not shared_bytes:
-            return limit
-        if self.shared is None:
-            raise ValueError("unspecified shared capacity")
-        return min(limit, self.shared.capacity // self.shared.stride(shared_bytes))
+        if self.rename_slots is not None and (type(self.rename_slots) is not int or self.rename_slots <= 0):
+            raise ValueError("expected a positive number of rename slots")
 
     def check(self, warps: int) -> None:
         if type(warps) is not int or not 1 <= warps <= self.max_warps:
@@ -97,6 +88,7 @@ class Warp:
     selection: LanePredicate | None = None
     uniform_frame: bool = False
     leader: Literal["first", "last"] | None = None
+    branch: Literal["leader", "any"] | None = None
 
     def threads(self, warps: int) -> int:
         if self.block is None:
@@ -109,6 +101,8 @@ class Warp:
             raise ValueError("invalid lane width or divergence stack depth")
         if self.leader not in (None, "first", "last"):
             raise ValueError("expected the first or last active lane as warp leader")
+        if self.branch not in (None, "leader", "any") or self.branch == "leader" and self.leader is None:
+            raise ValueError("conditional branches require an explicit leader or any active lane")
         if self.block is not None and not isinstance(self.block, BlockLimits):
             raise TypeError("expected block limits")
         if self.simd is not None and not isinstance(self.simd, SIMD):
@@ -126,6 +120,14 @@ class Warp:
         if not Activity(self.width, active).active or self.leader is None:
             raise ValueError("no active lane or unspecified warp leader")
         return (active & -active).bit_length() - 1 if self.leader == "first" else active.bit_length() - 1
+
+    def branch_lanes(self, active: int) -> tuple[int, ...]:
+        """A conditional transfer redirects if any participating comparison succeeds."""
+        if self.branch == "leader":
+            return (self.leader_index(active),)
+        if self.branch != "any" or not Activity(self.width, active).active:
+            raise ValueError("missing branch policy or empty warp")
+        return tuple(i for i in range(self.width) if active >> i & 1)
 
     def predicate(self, active: int, values: tuple[int, ...], *,
                   invert: bool = False, fallback: int | None = None) -> int:

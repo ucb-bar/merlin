@@ -6,13 +6,14 @@ import pytest
 
 from merlin.contracts import load_design
 from merlin.contracts.isa.encoding import encode
-from merlin.contracts.isa.lane_ops import LaneEquation
+from merlin.contracts.isa.exchange import Shuffle
 from merlin.contracts.isa.rv32 import (
     Commands,
     InstructionCatalog,
     InstructionForm,
     RegisterBankEncoding,
 )
+from merlin.contracts.isa.vector_ops import Lane
 from merlin.contracts.numerics.words import WordOp
 from merlin.testgen.qualification import guards, obligations, protocols, suite
 from merlin.testgen.qualification.operations import catalog
@@ -24,7 +25,7 @@ from merlin.verification.lane_registers import LaneRegisters
 def test_lane_obligations(name):
     design = load_design(f"examples/designs/{name}/spec")
     rows = qualify_registers(design)
-    assert len(rows) == (25 if name == "muon" else 20)
+    assert len(rows) == (25 if name == "muon" else 28)
     assert all(row["cases"] == 5 and row["status"] == "checked_cpu" for row in rows.values())
     words = dict(suite.encodings(design.isa))
     protocols.padding(design.isa, words)
@@ -77,12 +78,21 @@ def test_contract_rejects_mismatched_equations_and_ports():
 
 def test_nonstandard_opcode_register_names_and_width():
     bank = RegisterBankEncoding("pixels", count=5)
-    form = InstructionForm(0x55, (
-        bank.write(9, 7, name="z"), bank.read(12, 10, name="x"), bank.read(15, 13, name="y"),
-    ), width=16)
-    isa = InstructionCatalog()
-    isa.family(Commands.by(form, "opcode", DIFFERENCE=0x55))("DIFFERENCE", "Unsigned byte difference modulo 256.")
-    isa.issue.lanes("DIFFERENCE", LaneEquation(WordOp.SUB, "z", "x", "y", bits=8))
+    z, x, y = bank.write(9, 7, name="z"), bank.read(12, 10, name="x"), bank.read(15, 13, name="y")
+    form = InstructionForm(0x55, (z, x, y), width=16)
+
+    class Encoding:
+        arithmetic = Commands.by(form, "opcode", DIFFERENCE=0x55)
+
+    class Pixels(InstructionCatalog, encoding=Encoding):
+        lane_bits = 8
+
+        class Arithmetic:
+            DIFFERENCE = Lane(z).write(Lane(x) - Lane(y))
+
+    isa = Pixels()
+    with pytest.raises(ValueError, match="source order"):
+        isa.equations(Pixels.Arithmetic, Commands.by(replace(form, operands=(z, y, x)), "opcode", DIFFERENCE=0x55))
     base = load_design("examples/designs/vortex/spec")
     added, = isa.build()
     words = base.isa["instructions"]
@@ -92,6 +102,29 @@ def test_nonstandard_opcode_register_names_and_width():
     with pytest.raises(ValueError, match="bounds"):
         cpu.step(0xA055, 1)
     assert qualify_registers(design)["DIFFERENCE"]["status"] == "checked_cpu"
+
+
+def test_exchange_can_alias_its_source_and_select_by_other_register_bits():
+    bank = RegisterBankEncoding("pixels", count=5)
+    z, x, y = bank.write(9, 7, name="z"), bank.read(12, 10, name="x"), bank.read(15, 13, name="y")
+    form = InstructionForm(0x55, (z, x, y), width=16)
+
+    class Pixels:
+        NEIGHBOR = z.write(Shuffle(delta=8, clamp=4, segment=0).xor(x, y))
+
+    isa = InstructionCatalog()
+    isa.equations(Pixels, Commands.by(form, "opcode", NEIGHBOR=0x55))
+    mode, = isa.build()
+    base = load_design("examples/designs/vortex/spec")
+    words = base.isa["instructions"]
+    mode["priority"] = len(words)
+    design = replace(base, isa={**base.isa, "instructions": [*words, mode]})
+    cpu = LaneRegisters(design, {("pixels", 1): (5, 6, None, 8), ("pixels", 2): (0x130,) * 4})
+    word = encode(cpu.modes, "NEIGHBOR", {"z": 1, "x": 1, "y": 2})
+    assert cpu.step(word, 0b1011).values == (6, 5, None, 8)
+    mode["lane_exchange"]["layout"]["clamp"] = 9
+    with pytest.raises(ValueError, match="overlap"):
+        design.validate()
 
 
 def test_shared_floating_registers_preserve_inactive_payload_and_require_live_rounding():

@@ -8,14 +8,17 @@ from merlin.contracts.applications import (
     pending_accuracy,
     workloads,
 )
-from merlin.contracts.decoders import Context, DecoderLayer, RoutedExperts
-from merlin.contracts.numerics.blocks import PackedFormat
-from merlin.contracts.numerics.scaled import DecoderStudy
+from merlin.contracts.decoders import Context, DecoderLayer, DecoderStudy, RoutedExperts
 from merlin.contracts.views import Application
 
-from .config import MODEL
+from .config import IMAGE
+from .nums import FP4_QUAD, FP8_SINGLE, dot
 
 WINDOW = Context(tokens=64, past=2048, head_size=128)
+TINY = DecoderLayer(
+    "tiny", hidden=512, intermediate=1536, heads=4, kv_heads=2,
+    norm_epsilon=1e-6, rope_theta=10000, context=replace(WINDOW, past=256), qkv_bias=True,
+)
 DECODERS = (
     # Frequency bands follow transformers v5.3.0, modeling_rope_utils.py.
     DecoderLayer(
@@ -33,8 +36,7 @@ DECODERS = (
                  norm_epsilon=1e-6, rope_theta=1000000, context=WINDOW, qkv_bias=True),
     DecoderLayer("mistral_7b", hidden=4096, intermediate=14336, heads=32, kv_heads=8,
                  norm_epsilon=1e-5, rope_theta=10000, context=WINDOW),
-    DecoderLayer("tiny", hidden=512, intermediate=1536, heads=4, kv_heads=2,
-                 norm_epsilon=1e-6, rope_theta=10000, context=replace(WINDOW, past=256), qkv_bias=True),
+    TINY,
 )
 
 EXPERTS = RoutedExperts(
@@ -42,23 +44,22 @@ EXPERTS = RoutedExperts(
     norm_epsilon=1e-5, swiglu_alpha=1.702, swiglu_clip=7.0,
 )
 
-QUALITY_METRIC = "token-weighted perplexity ratio against the same reference evaluation"
-MISSING_BOUND = "Supply checkpoint, corpus, token policy and perplexity-ratio acceptance bound."
-
-
-def decoder_study(dense: PackedFormat, compact: PackedFormat) -> DecoderStudy:
-    return DecoderStudy(
-        attention=dense, cache=dense, router=dense, experts=(dense, compact),
-        weight_shift=(compact, 2), quality_metric=QUALITY_METRIC, missing_bound=MISSING_BOUND,
-    )
+STUDY = DecoderStudy(
+    attention=FP8_SINGLE, cache=FP8_SINGLE, router=FP8_SINGLE,
+    experts=(FP8_SINGLE, FP4_QUAD), weight_shift=(FP4_QUAD, 2),
+    quality_metric="token-weighted perplexity ratio against the same reference evaluation",
+    missing_bound="Supply checkpoint, corpus, token policy and perplexity-ratio acceptance bound.",
+)
 
 
 def application() -> Application:
-    selected = {layer.name: layer for layer in DECODERS}[MODEL]
-    query = selected.projection("query", mapping="projection", seed=1)
-    layers = tuple(layer.probe(metric=QUALITY_METRIC, missing_bound=MISSING_BOUND) for layer in DECODERS)
+    query = TINY.projection("query", mapping="projection", seed=1)
+    layers = tuple(
+        layer.probe(metric=STUDY.quality_metric, missing_bound=STUDY.missing_bound) for layer in DECODERS
+    )
     return workloads(
-        "mx_gemmini",
+        IMAGE.namespace,
+        evaluation=STUDY.record(dot),
         matmuls=(query,),
         probes=(*layers, EXPERTS.probe(), *Capture.standard()),
         acceptance=pending_accuracy(

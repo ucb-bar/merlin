@@ -9,13 +9,13 @@ from ..views import Record
 @dataclass(frozen=True, kw_only=True)
 class CounterAccess:
     bank: str
-    index: str
+    index: str = "index"
     reset: str
     release: str
     capture: str
-    configure: str
-    event: str
-    external: str
+    configure: str = "configure"
+    event: str = "event"
+    external: str = "external"
     read: Literal["before", "after"]
     after_update_drivers: tuple[str, ...] = ()
 
@@ -27,7 +27,7 @@ class QueueVacancy:
 
 @dataclass(frozen=True)
 class TranslationFlush:
-    skip: str
+    skip: str = "skip"
 
 
 def validate_control(rule: Record, fields: set[str]) -> None:
@@ -47,13 +47,6 @@ def validate_control(rule: Record, fields: set[str]) -> None:
         raise ValueError("unsupported control effect")
     if len(set(refs)) != len(refs) or not set(refs) <= fields:
         raise ValueError("unknown or repeated control field")
-
-
-def vacancy(capacity: int, occupied: int) -> int:
-    """The query bypasses the queue and does not consume a slot."""
-    if type(capacity) is not int or type(occupied) is not int or not 0 <= occupied <= capacity or not capacity:
-        raise ValueError("invalid queue occupancy")
-    return capacity - occupied
 
 
 def counter_access(rule: Record, args: dict[str, int], *, driver: str = "") -> Record:

@@ -57,11 +57,16 @@ def test_absent_register_evidence_is_local_to_the_affected_commands(tmp_path):
     assert not set(forms["VMATMUL_ACC_MXU1"].get("missing_storage_facts", [])) & set(slots)
 
 
-def test_numerical_candidates_are_not_unique_by_mnemonic():
-    table = describe(load_design(DESIGNS / "atlas/spec"))
+def test_composites_do_not_claim_single_instruction_arithmetic():
+    design = load_design(DESIGNS / "atlas/spec")
+    table = describe(design)
     pack = table["VFP8PACK"]
     assert pack["equations"][0]["outputs"][0]["identity"] == "fp8_pack"
-    assert {c["mapping"] for c in pack["numerical_candidates"]} == {"pack_fp8", "pack_scaled"}
+    assert [c["mapping"] for c in pack["numerical_candidates"]] == ["pack_fp8"]
+    assert not table["VREDMAX_BF16"]["numerical_candidates"]
+    for name in ("peak_exponent", "pack_scaled", "power_of_two"):
+        assert design.software["elementwise_mappings"][name]["implementation"] == "composite"
+        assert name not in design.software["dataflow"]["engines"]["vpu"]
     reduction, = table["VREDSUM_ROW_BF16"]["numerical_candidates"]
     assert reduction["operations"] == ["row_sum_f32_tree_broadcast"]
 
@@ -449,6 +454,9 @@ def test_codebook_mode_and_bound_table_count():
     key = "SPAD_REQUANT.spad_requant"
     loader = "MX_LOAD_LUT.mx_load_lut"
     book = dict(dram=1024, books=1, entry_bits=6, half_mode=0, half=0, bank=2, gated=0)
+    for invalid in ({"books": 0}, {"dram": 4}, {"dram": (1 << 32) - 8}):
+        with pytest.raises(Abstained):
+            machine.issue(0, loader, book | invalid)
     machine.issue(0, loader, book)
     values = dict(src=0, dst=512, m=32, n=64, tiled=1, resident=0, fp4=0, fp6=1, lut=1,
                   alt=0, lut_log2_rows=4, scale_dram=8192)
@@ -456,6 +464,10 @@ def test_codebook_mode_and_bound_table_count():
         machine.effects(key, values)
     machine.issue(1, loader, book | dict(books=2))
     machine.effects(key, values)
+    machine.effects(key, values | {"scale_dram": (1 << 32) - 64})
+    for addr in ((1 << 32) - 32, 8):
+        with pytest.raises(Refuted, match="output address"):
+            machine.effects(key, values | {"scale_dram": addr})
     plain = values | dict(lut=0, fp6=0)
     with pytest.raises(Abstained, match="disable codebook"):
         machine.effects(key, plain)
@@ -655,15 +667,12 @@ def test_control_observations_distinguish_read_phase(target, index):
 
 
 def test_query_bypasses_full_queue_and_does_not_drain_work():
-    from merlin.contracts.isa.control import validate_control, vacancy
+    from merlin.contracts.isa.control import validate_control
     from merlin.verification.command_stream import Machine
 
     machine = Machine(load_design(DESIGNS / "mx_gemmini/spec"))
     machine.issue(0, "QUEUE_FREE.queue_free", {})
     assert machine.control_events[0][2] == {"free_slots_of": "raw_cmd_q"}
-    assert vacancy(17, 17) == 0 and vacancy(17, 5) == 12
-    with pytest.raises(ValueError, match="occupancy"):
-        vacancy(3, 4)
     with pytest.raises(ValueError, match="control field"):
         validate_control({"kind": "translation_flush", "skip": "absent"}, {"retry"})
 
@@ -683,6 +692,10 @@ def test_format_resolution_requires_a_product_and_all_live_settings():
         resolve_product(loop, target, env, set())
         assert loop["reduction"]["status"] == "unknown_selector"
         env.update(A_lut=0, B_lut=0, uselut=codes[2], fmt_a=codes[0], fmt_w=codes[1])
+        env.update(loads_D=0, stores_C=0, stores_spad=0)
+        for conflict in ({"loads_D": 1, "bias_width_matches": 0}, {"stores_C": 1, "pad_J": 8, "pair_pad": 8, "DIM": 16}):
+            resolve_product(loop, target, env | conflict, set())
+            assert loop["reduction"]["status"] == "unsupported_mode"
         resolve_product(loop, target, env | {"A_lut": 16}, set())
         assert loop["reduction"]["status"] == ("selected" if codes[2] else "unsupported_mode")
         resolve_product(loop, target, env, set())
@@ -695,6 +708,26 @@ def test_format_resolution_requires_a_product_and_all_live_settings():
         assert loop["reduction"]["readout"] == "raw"
         resolve_product(loop, target, env | {fields[-2]: 1}, set())
         assert loop["reduction"]["status"] == "unsupported_mode"
+
+
+def test_independent_readout_only_combines_declared_modes():
+    from merlin.contracts.isa.issue_rules import IssueRules, ProductMode
+    from merlin.contracts.isa.operands import own
+
+    rules = IssueRules()
+    cases = {(2,): ProductMode("total"), (5,): ProductMode("largest")}
+    outputs = own.width, {1: "short", 6: None}
+    rules.reductions("FOLD", select=(own.kind,), cases=cases, readout=outputs)
+    row = {"id": "FOLD"}
+    rules.apply([row])
+    table = row["reductions"]
+    assert table["select"] == [["this", "kind"], ["this", "width"]]
+    assert [(c["values"], c["reduction"], c["readout"]) for c in table["cases"]] == [
+        ([2, 1], "total", "short"), ([2, 6], "total", None),
+        ([5, 1], "largest", "short"), ([5, 6], "largest", None),
+    ]
+    with pytest.raises(ValueError, match="independent readouts"):
+        rules.reductions("FIXED", cases={(): ProductMode("total", "wide")}, readout=outputs)
 
 
 def test_reduction_selection_checks_numerical_and_field_references():

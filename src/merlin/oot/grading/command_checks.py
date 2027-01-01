@@ -147,7 +147,15 @@ def stream(design, events):
 def footprints(design, events):
     """:func:`decoded`, with what each command reads and writes."""
     machine = Machine(design)
-    return [replace(c, touch=machine.touch(f"{c.name}.{c.form}", c.fields)) if c.name else c for c in decoded(design, events)]
+    commands = decoded(design, events)
+    previous = 0
+    for i, c in enumerate(commands):
+        if machine.writers and any(e["op"] == "fence" for e in events[previous:c.event]):
+            machine.issue(c.event, None, {})
+        if c.name:
+            commands[i] = replace(c, touch=machine.touch(f"{c.name}.{c.form}", c.fields, at=c.event))
+        previous = c.event + 1
+    return commands
 
 
 def where(commands):
@@ -177,21 +185,31 @@ def command_available(design, trace, commands):
         return Check("command_available", "error", "fail",
                      f"{len(bad)} command(s) this design does not have, first {bad[0]}: {missing[bad[0].name, bad[0].form]}",
                      expected="commands the design has", got=where(bad), fix_hint="use only available commands")
-    if any(rule["kind"] == "launch" for rule in design.isa.get("controllers", {}).values()):
+    interlocked = any("isolate_when" in form for row in design.isa["instructions"] for form in row.get("payloads", ()))
+    rules = design.isa.get("controllers", {}).values()
+    if interlocked or any(rule["kind"] == "launch" or "ring_slots" in rule for rule in rules):
         controller = Controllers(design.isa)
+        previous = 0
         for cmd in commands:
             if cmd.error:
                 continue
+            if (interlocked or controller.live.active) and trace is not None and any(
+                e["op"] == "fence" for e in trace.events[previous:cmd.event]
+            ):
+                controller.live.fence()
+            previous = cmd.event + 1
             owner = controller.owner.get(cmd.name, cmd.name)
             rule = controller.rules.get(owner)
-            if not rule or rule["kind"] != "launch":
+            if not interlocked and cmd.name not in controller.live.writers and (
+                not rule or (rule["kind"] != "launch" and "ring_slots" not in rule)
+            ):
                 continue
             try:
-                controller.issue(cmd.index, cmd.name, cmd.fields)
+                controller.issue(cmd.index, cmd.name, cmd.fields, form=cmd.form)
             except ValueError as error:
                 return Check("command_available", "error", "fail", f"{cmd} {error}",
-                             expected="legal settings and a runnable launch", got=where([cmd]),
-                             fix_hint="check the current slot's setup and the launch operands")
+                             expected="legal settings and a free issue slot", got=where([cmd]),
+                             fix_hint="check the current slot's setup, operands and outstanding transfers")
     return Check("command_available", "error", "pass", "every command is one the design has")
 
 

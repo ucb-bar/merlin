@@ -16,6 +16,8 @@ merlin cca analyze "$work/lift" --expert-catalog "$bank" --expert-id "$expert" \
 
 Each **`--buffer`** names the tensor behind an argument register and its size in bytes. CCA matches two programs by ranges of named buffers, not by addresses.
 
+A streaming writer can retain its position between calls. CCA leaves its range unknown until it sees a cursor reset. Use `--write-cursors-at-origin` only if every writer starts at its origin, for example after a verified device reset. The lift records that input. A possible advance consumes it, even when the write count is unknown.
+
 ## Read the result
 
 Start with `analysis.json`. Each finding has a witness, a list of event ids that you follow into `lifted.json`. `opportunities.json` links each finding to the library passes that could close it ([next page](close-a-gap-to-expert-code.md)).

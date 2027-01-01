@@ -85,11 +85,11 @@ class ScalableVector:
             raise TypeError("expected a SIMD datapath")
 
     def mode(self, *, register_bits: int, element_bits: int, group: int | Fraction = 1,
-             active: int | None = None, dlen: int | None = None) -> VectorMode:
+             active: int | None = None, dlen: int | None = None, interleaved_banks: int | None = None) -> VectorMode:
         """Bind a selected mode. Availability of the mode is an ISA obligation."""
         if type(group) not in (int, Fraction):
             raise TypeError("expected an exact register group ratio")
-        return VectorMode(self, register_bits, element_bits, Fraction(group), active, dlen)
+        return VectorMode(self, register_bits, element_bits, Fraction(group), active, dlen, interleaved_banks)
 
 
 @dataclass(frozen=True)
@@ -102,6 +102,7 @@ class VectorMode:
     group: Fraction
     active: int | None = None
     dlen: int | None = None
+    interleaved_banks: int | None = None
 
     def __post_init__(self) -> None:
         _positive(self.register_bits, "register width")
@@ -122,6 +123,10 @@ class VectorMode:
                 raise ValueError("datapath must fit whole elements and evenly divide the register")
             if self.engine.simd and self.engine.simd.lanes * self.element_bits != self.dlen:
                 raise ValueError("datapath width disagrees with the selected SIMD lanes")
+        if self.interleaved_banks is not None:
+            _positive(self.interleaved_banks, "bank count")
+            if not self.dlen or (self.engine.registers * self.register_bits // self.dlen) % self.interleaved_banks:
+                raise ValueError("interleaved banks must divide the register file into whole datapath rows")
         if self.active is not None and (type(self.active) is not int or not 0 <= self.active <= self.capacity):
             raise ValueError("active slice exceeds vector capacity")
 
@@ -138,6 +143,17 @@ class VectorMode:
         if type(base) is not int or base < 0 or base % size or base + size > self.engine.registers:
             raise ValueError("misaligned or out-of-range register group")
         return range(base, base + size)
+
+    def bank_row(self, register: int, beat: int) -> tuple[int, int]:
+        """Bank and row of one datapath word in a physically interleaved register file."""
+        if self.dlen is None or self.interleaved_banks is None:
+            raise ValueError("vector register banking is unspecified")
+        words = self.register_bits // self.dlen
+        if (type(register) is not int or not 0 <= register < self.engine.registers
+                or type(beat) is not int or not 0 <= beat < words):
+            raise ValueError("datapath word outside the register file")
+        row, bank = divmod(register * words + beat, self.interleaved_banks)
+        return bank, row
 
     def balanced_lengths(self, remaining: int) -> range:
         """Allowed lengths when the final two strips may be balanced."""

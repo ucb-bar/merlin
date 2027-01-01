@@ -16,10 +16,8 @@ class VortexEncoding(RV32Arithmetic):
     multiply = RV32I.alu.table(MUL=(0, 1))
 
     # Loads and stores use the I and S displacements respectively.
-    I_TYPE = RV32I.load_word.with_operands(rd, rs1, imm)
-    S_TYPE = RV32I.store_word.with_operands(rs1, rs2, offset)
-    load  = I_TYPE.select(LB=0, LH=1, LW=2, LBU=4, LHU=5)
-    store = S_TYPE.select(SB=0, SH=1, SW=2)
+    load  = RV32I.loads(imm)
+    store = RV32I.stores(offset)
 
     predecessor = bits("predecessor", 27, 24)
     successor = bits("successor", 23, 20)
@@ -34,10 +32,17 @@ class VortexEncoding(RV32Arithmetic):
         WSPAWN    = 1,
         WARP_JOIN = 3,
         BAR       = 4,
+        WSYNC     = 7,
     )
 
     # Inversion occupies the unused rs2 slot for split and the rd slot for predication.
-    SPLIT     = InstructionForm(CUSTOM_0, (rd, rs1),  (f3, f7, bits("invert", 24, 20)))
-    PREDICATE = InstructionForm(CUSTOM_0, (rs1, rs2), (f3, f7, bits("invert", 11, 7)))
+    SPLIT     = InstructionForm(CUSTOM_0, (rd, rs1),  (f3, f7, rs2.slot("invert")))
+    PREDICATE = InstructionForm(CUSTOM_0, (rs1, rs2), (f3, f7, rd.slot("invert")))
     split = SPLIT.select(funct3=2, funct7=0, WARP_SPLIT=0, WARP_SPLIT_NOT=1)
     pred = PREDICATE.select(funct3=5, funct7=0, PRED=0, PRED_NOT=1)
+
+    # A vote reads only rs1. Its canonical word leaves the unused rs2 field zero.
+    vote = WARP.with_operands(rd, rs1).select(funct7=1, VOTE_ALL=0, VOTE_ANY=1, VOTE_UNI=2, VOTE_BAL=3)
+    shuffle = WARP.with_operands(rd, rs1, rs2).select(
+        funct7=1, SHFL_UP=4, SHFL_DOWN=5, SHFL_BFLY=6, SHFL_IDX=7,
+    )

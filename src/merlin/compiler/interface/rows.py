@@ -18,7 +18,7 @@ def emit_rows(design, program, *inputs):
     values = dict(zip(names, inputs, strict=True))
     mappings = {}
     for mapping in design.software["elementwise_mappings"].values():
-        if set(mapping["instruction"]) == {"id"}:
+        if set(mapping.get("instruction", {})) == {"id"}:
             mappings.setdefault(mapping["instruction"]["id"], []).append(mapping)
     ops = []
     for name, instruction, *arguments in stages:

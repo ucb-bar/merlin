@@ -103,7 +103,8 @@ def resolve(spec, first, second):
     instruction, rule = spec
     _, ports = decode_payload(instruction, {"rs1": first, "rs2": second})
     fields = {k: v for reg in ports.values() for k, v in reg.items()}
-    return PlaneTransfer.resolve(rule, fields)
+    # PlaneProbe.scala.in exposes the 40-bit Get before the system TileLink connection.
+    return PlaneTransfer.resolve(rule, fields, address_bits=40)
 
 
 def check_output(loader, spec, requests):

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
+from math import lcm
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from ..views import Record
 from .divergence import BlockLimits, LanePredicate, SharedPool, Warp
 from .lanes import SIMD, ScalableVector, Vector
 from .strips import StripControl
+from .windows import ResultPanels
 
 if TYPE_CHECKING:
     from ..dataflow import Engine
@@ -66,6 +68,7 @@ class BlockScaledArray:
     tile: int
     block: int
     packing: tuple[int, int]
+    panels: ResultPanels | None = None
 
     def __post_init__(self) -> None:
         if len(self.packing) != 2 or any(type(n) is not int or n < 1 for n in (self.tile, self.block, *self.packing)):
@@ -74,9 +77,15 @@ class BlockScaledArray:
     def native(self, arithmetic: str) -> MatrixProduct:
         return MatrixProduct((self.tile, self.tile, self.tile), arithmetic)
 
-    def packed(self, arithmetic: str) -> MatrixProduct:
+    def packed(self, arithmetic: str, *, group: int = 1) -> MatrixProduct:
+        """Cover whole operand groups and any required output panel in one logical tile."""
+        if type(group) is not int or group <= 0:
+            raise ValueError("expected a positive operand group size")
         rows, columns = self.packing
-        return MatrixProduct((rows * self.tile, columns * self.tile, self.block), arithmetic)
+        width = self.panels.columns if self.panels and self.panels.full_column_groups else 1
+        m = lcm(rows * self.tile, group)
+        n = lcm(columns * self.tile, group, width)
+        return MatrixProduct((m, n, self.block), arithmetic)
 
 
 LaneFamily: TypeAlias = Vector | ScalableVector | Warp
@@ -95,6 +104,8 @@ def describe(family: Family) -> Record:
         row = {"family": "simt", "threads": family.width}
         if family.leader is not None:
             row["leader"] = family.leader
+        if family.branch is not None:
+            row["branch"] = family.branch
         if family.selection is not None:
             row["selection"] = asdict(family.selection)
         if family.block is not None:
@@ -135,8 +146,8 @@ def read_family(row: Record) -> Family:
             result = Warp(width, simd=simd)
         case _:
             raise ValueError("unknown or incomplete execution family")
-    if isinstance(result, Warp) and "leader" in row:
-        result = replace(result, leader=row["leader"])
+    if isinstance(result, Warp):
+        result = replace(result, leader=row.get("leader"), branch=row.get("branch"))
     if isinstance(result, Warp) and "selection" in row:
         selection = row["selection"]
         if not isinstance(selection, dict) or selection.keys() != {"bit", "fallback"}:

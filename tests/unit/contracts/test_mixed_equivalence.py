@@ -6,6 +6,7 @@ from copy import deepcopy
 import pytest
 
 from merlin.contracts import Design, load_design
+from merlin.contracts.architecture import Compute, Execution, Storage, Transfers
 from merlin.contracts.numerics.declarations import BinaryFloat, external_reduction
 from merlin.contracts.numerics.dot import NarrowDot
 from merlin.contracts.programming import Memory, SoftwareTarget
@@ -44,7 +45,7 @@ def _machine(target, operation, nickname="fp8.e4m3.raw", *, max_code=119):
                     max_code=max_code, scale_bits=8, pack_exponents=(-6, 7))
     memory = (Memory("bus", 4096, 4, 4, "operand", banks=1), Memory("sum", 4096, 4, 2, "result", banks=1))
     stages = ["load_weights", "first_product", "next_product", "readout"]
-    sw = SoftwareTarget(target, None, memory, (), (), {}, ()).software({"width": 4})
+    sw = SoftwareTarget(target, None, Storage(memory), Compute(), Transfers(), Execution()).software({"width": 4})
     sw["mappings"][operation] = {
         "operation": "matmul", "tile": [3, 7, 11], "operand_storage": "bus", "result_storage": "sum",
         "reduction": "ordered", "transpose_weights": False, "weight_slots": 1,

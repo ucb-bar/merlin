@@ -60,8 +60,16 @@ def setup(tmp_path):
     return tmp_path, facts, words, target
 
 
-def test_lift_recovers_operands_fields_loops_and_rtl_links(setup):
+@pytest.mark.parametrize("unit,step", [("word", 1), ("byte", 4)])
+def test_lift_recovers_operands_fields_loops_and_rtl_links(setup, unit, step):
     tmp, facts, words, target = setup
+    if unit == "byte":
+        doc = json.loads(target.read_text())
+        doc["machine"]["pc_unit"] = unit
+        target.write_text(json.dumps(doc))
+        body = [*PROGRAM]
+        body[6] = b_type(-16, 0, 6, 1)
+        words.write_text("".join(f"{w:08x}\n" for w in body))
     lifted = api.lift(target=target, facts=facts, out=tmp / "out", words=words)
     assert lifted["status"]["reason"] == "ecall" and lifted["status"]["commands"] == 4
     load = next(s for s in lifted["sites"] if s["name"] == "LOAD_CMD")
@@ -69,14 +77,15 @@ def test_lift_recovers_operands_fields_loops_and_rtl_links(setup):
     assert load["operands"]["rs2"]["values"] == [0x40, 0x50, 0x60] and load["operands"]["rs2"]["step"] == 16
     assert load["fields"][0]["values"] == [3]
     (loop,) = lifted["loops"]
-    assert (loop["header"], loop["entries"], loop["iterations"], loop["commands"]) == (2, 1, 3, 3)
+    assert (loop["header"], loop["entries"], loop["iterations"], loop["commands"]) == (2 * step, 1, 3, 3)
+    assert [e["pc"] for e in lifted["events"]] == [3 * step] * 3 + [7 * step]
     info = lifted["commands"]["LOAD_CMD"]
     assert info["defined_at"] == "src/acc/ISA.scala:4:7"
     assert [s["id"] for s in info["fields"][0]["rtl"]] == ["operand.io_cmd_rs1.7_4"]
     second = lifted["events"][1]
     assert second["operands"]["rs2"]["value"] == 0x50
     chain = api.report.chain(lifted, second["operands"]["rs2"]["write"])
-    assert [w["pc"] for w in chain] == [4, 0]
+    assert [w["pc"] for w in chain] == [4 * step, 0]
     assert "LOAD_CMD" in (tmp / "out" / "report.html").read_text()
 
 

@@ -36,6 +36,8 @@ def test_compute_split_conditional_writeback_and_resume(target, first, leader, d
     assert cpu.registers[bank, 4][:4] == (1, 1, 1, 0)
     split = encode(cpu.modes, "WARP_SPLIT", {"rs1": 4, "rd": 3})
     join = encode(cpu.modes, "WARP_JOIN", {"rs1": 3})
+    with pytest.raises(ValueError, match="unaligned"):
+        state.issue(split, 0x1043)
     step = state.issue(split, 0x1040)
     assert step.after == first
     if target == "muon":
@@ -88,10 +90,8 @@ def test_barrier_occupancy_and_drain():
     sample = qualify_masks(design)["BAR"]["barrier"]
     block = WarpBlock(design, (15, 15))
     assert block.limits.shared.stride(4097) == 4160
-    assert block.limits.resident_limit(1, 4097) == 3
-    assert block.limits.resident_limit(2, 4097) == 2
     with pytest.raises(ValueError, match="exceeds"):
-        block.limits.resident_limit(1, 16385)
+        block.limits.shared.stride(16385)
 
     block.bind(0, 1, (0, 1))
     for warp in block.warps:
@@ -133,7 +133,7 @@ def test_barrier_occupancy_and_drain():
     block.finish()
 
 
-def test_leader_branch_indirect_link_and_mask():
+def test_any_active_branch_but_leader_indirect_link_and_mask():
     cpu = LaneRegisters(load_design("examples/designs/muon/spec"))
     warp = WarpTrace(cpu, 0b1010)
     bank = "scalar_register"
@@ -142,7 +142,10 @@ def test_leader_branch_indirect_link_and_mask():
     displacement = {"imm_low": 0xFFFFF8, "imm_high": 255}
     operands = dict(rs1=1, rs2=2, **displacement)
     assert warp.issue(encode(cpu.modes, "BLT", operands), 0).redirect == 0xFFFFFFF8
-    assert warp.issue(encode(cpu.modes, "BLTU", operands), 0).redirect is None
+    # Only lane 3 satisfies the unsigned comparison.
+    unsigned = encode(cpu.modes, "BLTU", operands)
+    assert warp.issue(unsigned, 0).redirect == 0xFFFFFFF8
+    assert WarpTrace(cpu, 2).issue(unsigned, 0).redirect is None
     # A link may replace the base register. The target uses the previous base.
     target = warp.issue(encode(cpu.modes, "JALR", dict(rs1=1, rd=1, **displacement)), 32)
     assert target.redirect == 0x7FFFFFF8
@@ -154,6 +157,22 @@ def test_leader_branch_indirect_link_and_mask():
     with pytest.raises(ValueError, match="unaligned"):
         warp.issue(encode(cpu.modes, "JALR", dict(rs1=1, rd=1, **displacement)), 32)
     assert cpu.registers[bank, 1][:4] == (None, 10, None, 10)
+
+
+def test_branch_lanes_come_from_the_warp_policy():
+    design = load_design("examples/designs/muon/spec")
+    rule = design.software["dataflow"]["families"]["threads"]
+    mode = next(m for m in design.isa["instructions"] if m["id"] == "BEQ")
+    mode["id"] = "IF_EQUAL"
+    word = encode([mode], mode["id"], {"rs1": 1, "rs2": 0, "imm_low": 16, "imm_high": 0})
+    for policy, expected in (("any", 16), ("leader", None)):
+        rule["branch"] = policy
+        cpu = LaneRegisters(design)
+        cpu.registers["scalar_register", 1] = (1, 0) + (None,) * 14
+        assert WarpTrace(cpu, 3).issue(word, 0).redirect == expected
+    del rule["branch"]
+    with pytest.raises(ValueError, match="branch policy"):
+        design.validate()
 
 
 def test_byte_relative_address_wraps_only_in_active_lanes():
@@ -200,3 +219,29 @@ def test_fresh_warp_launch_uses_declared_ports_and_limit():
     assert not single.spawn(word).children
     with pytest.raises(ValueError, match="initial warp"):
         single.spawn(word)
+
+
+def test_first_lane_startup_requires_each_warp_to_enable_full_participation():
+    from merlin.verification.warp_block import WarpBlock
+
+    design = load_design("examples/designs/vortex/spec")
+    next(m for m in design.isa["instructions"] if m["id"] == "TMC")["id"] = "ACTIVATE"
+    block = WarpBlock(design, (1,))
+    cpu = block.warps[0].cpu
+    cpu.registers["scalar_register", 1] = (2,) * 4
+    cpu.registers["scalar_register", 2] = (0x1000,) * 4
+    block.spawn(encode(cpu.modes, "WSPAWN", {"rs1": 1, "rs2": 2}))
+    block.bind(0, 0, (0, 1))
+    activate = encode(cpu.modes, "ACTIVATE", {"rs1": 3})
+    cpu.registers["scalar_register", 3] = (15,) * 4
+    block.issue(0, activate, 0x1000)
+    assert block.arrive(0, 0, 0, 0).waiting == {0}
+    child = block.warps[1].cpu
+    child.registers["scalar_register", 3] = (7,) * 4
+    block.issue(1, activate, 0x1000)
+    with pytest.raises(ValueError, match="activation"):
+        block.arrive(1, 0, 0, 0)
+    child.registers["scalar_register", 3] = (15,) * 4
+    block.issue(1, activate, 0x1004)
+    assert block.arrive(1, 0, 0, 0).released == {0, 1}
+    block.finish()

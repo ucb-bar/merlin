@@ -36,4 +36,44 @@ dialect  tests  tools
 
 `machine` generates the machine dialect and its tests from the snapshot alone.
 
+## From a mnemonic to an operation
+
+In [RVV](../../examples/designs/rvv/spec/isa.py) the left side names the
+instruction. The right side gives the effect, including the order of subtraction.
+
+```python
+VSUB_VV   = vd.write(vs2 - vs1)
+```
+
+The matching entry in `isa_encoding.py` supplies the selector and the fields
+`vd, vs2, vs1, vm`. The mask bit selects which lanes participate. The generated
+TableGen and xDSL operations both have the name `rvv_isa.vsub_vv`.
+Their documentation shows encoded fields in declaration order. The executable
+rule stays in the instruction record in `dialect/isa/machine.json`.
+
+| Declaration | Generated machine operation |
+| --- | --- |
+| Vortex `WARP_SPLIT` | `vortex_isa.warp_split` |
+| Gemmini `CONFIG` with the load payload | `gemmini_isa.config_load` |
+| Atlas `VMATMUL_ACC` on the first engine | `atlas_isa.vmatmul_acc_mxu0` |
+| MX-Gemmini `VPU_EXEC` with selector 3 for `ADDS` | `mx_gemmini_isa.vpu_exec` |
+
+Separate payload layouts and engine variants have distinct names.
+An operand that selects arithmetic within one layout stays an operand.
+A compiler may only emit instructions allowed by the design.
+
+## Check an export against RTL
+
+The snapshot carries the equations. To compare them with CIRCT facts, choose the source package that declares the hardware.
+
+```python
+from pathlib import Path
+from merlin.contracts.isa.command_binding import load_command_binding
+
+source = Path("examples/designs/gemmini/spec")
+target = load_command_binding(Path("out/spec"), Path("out/facts"), reference=source)
+```
+
+Merlin checks all five views and the ordered command binding against the same source revision. The design name and top module in the facts must match the source declaration. Editing the exported files or their receipt cannot give a snapshot its own RTL identity.
+
 Next: [Lint and inspect a design](lint-and-inspect-a-design.md)

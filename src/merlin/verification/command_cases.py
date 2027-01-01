@@ -419,7 +419,8 @@ class Generator:
         self.float_probe = key.partition(".")[0] in self.float_probes
         if not self._mapped_probe(key, case, extra):
             self._random_probe(key, case, extra)
-        op = f" ({case['op'] or 'undescribed'})" if len({c["op"] for c in self.isa.forms[key]["cases"]}) > 1 else ""
+        operations = {c.get("identity") or c["op"] for c in self.isa.forms[key]["cases"]}
+        op = f" ({case.get('identity') or case['op'] or 'undescribed'})" if len(operations) > 1 else ""
         name = f"{key}{op}" + (f" with {extra[0]} {', '.join(f'{k}={v}' for k, v in extra[1].items())}" if extra else "")
         return Case(name, self.steps, self.predict(self.steps), self.waits, self.target_step, self.readbacks)
 
@@ -940,4 +941,6 @@ def _text(node):
         return ".".join(map(str, node[node[0] == "this":]))
     if node[0] == "all":
         return " and ".join(f"{_text(field)}={value}" for field, value in node[1:])
+    if node[0] == "forward_rows":
+        return f"forward_rows({', '.join(map(_text, node[1:]))})"
     return f"{_text(node[1])} {node[0]} {_text(node[2])}"

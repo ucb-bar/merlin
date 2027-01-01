@@ -120,3 +120,20 @@ def test_two_way_segmented_copy_preserves_all_guard_bytes(cpu):
     output = MemoryWindow(0, bytearray([0xBB] * 20))
     cpu.step(word(cpu, True, bits=16, fields=2, reg=30, masked=True), memory=output)
     assert output.data.hex() == "bbbb02030405bbbbbbbb0a0b0c0dbbbbbbbbbbbb"
+
+
+def test_strided_records_resume_backwards_and_refuse_ambiguous_stores(cpu):
+    window = MemoryWindow(0, bytearray(range(48)))
+    fields = {"rs1": 6, "rs2": 7, "nf": 1, "vm": 1}
+    cpu.scalars.update({6: 36, 7: (1 << cpu.xlen) - 12})
+    cpu.start = 1
+    load = encode(cpu.modes, "VLSE32", {"vd": 8, **fields})
+    row = cpu.step(load, memory=window)
+    assert [a.address for a in row.accesses] == [24, 28, 12, 16, 0, 4]
+    assert cpu.vectors.read(9, cpu.mode(32))[:4] == (None, 0x1F1E1D1C, 0x13121110, 0x07060504)
+    cpu.scalars[7] = 0
+    cpu.step(load, memory=window)
+    assert cpu.vectors.read(8, cpu.mode(32))[:4] == (0x27262524,) * 4
+    with pytest.raises(ValueError, match="overlapping strided stores"):
+        cpu.step(encode(cpu.modes, "VSSE32", {"vs3": 8, **fields}), memory=window)
+    assert window.data == bytearray(range(48))

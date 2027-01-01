@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 
 from merlin.contracts.hardware.lanes import Activity, ScalableVector, VectorMode
@@ -70,6 +70,14 @@ class VectorState:
     setting: LengthUpdate | None = None
     start: int = 0
     enabled: bool = True
+    scalars: dict[int, int] = field(default_factory=dict)
+    xlen: int | None = None
+
+    def configure(self, update: LengthUpdate) -> None:
+        self.setting = update
+        if update.destination:
+            self.scalars[update.destination] = update.length
+        self.start = 0
 
 
 class VectorFile:
@@ -142,8 +150,8 @@ class VectorRegisters:
                          if "vector_operation" in m and m.get("availability", "available") == "available"}
         self.transfers = {m["id"]: TransferBinding.read(m) for m in self.modes
                           if "vector_transfer" in m and m.get("availability", "available") == "available"}
-        self.scalars = dict(scalars or {})
-        self.state = VectorState()
+        self.state = VectorState(scalars=dict(scalars or {}), xlen=self.xlen)
+        self.scalars = self.state.scalars
         self.vectors = VectorFile(self.engine, register_bits, self.state)
         self._choices: dict[tuple[int, int], int] = {}
         self.start = 0
@@ -207,10 +215,7 @@ class VectorRegisters:
             if observed is not None:
                 raise ValueError("configuration does not write a vector")
             update = self._configure(name, binding, fields, length)
-            self.state.setting = update
-            if update.destination is not None:
-                self.scalars[update.destination] = update.length
-            self.start = 0
+            self.state.configure(update)
             return update
         if length is not None:
             raise ValueError("vector length can be selected only during configuration")
@@ -226,6 +231,12 @@ class VectorRegisters:
         self.start = 0
         return result
 
+    def scalar(self, name: str, index: int) -> int:
+        value = self.scalars.get(index) if index else 0
+        if type(value) is not int or not 0 <= value < 1 << self.xlen:
+            raise ValueError(f"{name}: missing or invalid scalar register {index}")
+        return value
+
     def _configure(self, name: str, binding: VectorBinding, fields: dict[str, int],
                    selected: int | None) -> LengthUpdate:
         rule, ports = binding.rule, binding.ports
@@ -233,18 +244,15 @@ class VectorRegisters:
 
         def read(key: str) -> int:
             index = fields[key]
-            if key not in ports.sources:
-                return index
-            value = self.scalars.get(index) if index else 0
-            if type(value) is not int or not 0 <= value < 1 << self.xlen:
-                raise ValueError(f"{name}: missing or invalid scalar register {index}")
-            return value
+            return self.scalar(name, index) if key in ports.sources else index
 
         raw, count = read(rule.mode), read(rule.request)
         dest = fields[ports.destination] or None
         use_zero = rule.request in ports.sources and fields[rule.request] == 0
         try:
-            bits, group, tails, masked = self.control.decode(raw)
+            bits, group, tails, masked = self.control.decode(raw & ~self.control.alternate_mask)
+            if raw & self.control.alternate_mask:
+                raise ValueError(f"{name}: alternate format requires an explicit extension")
             mode = self.mode(bits, group)
         except IllegalMode:
             if use_zero and dest is None:

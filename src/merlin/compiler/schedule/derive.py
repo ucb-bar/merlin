@@ -309,8 +309,14 @@ def from_design(design, facts=None, commands=None) -> Machine:
                     unknowns.append(Unknown("sync.completion", "no qualified completion scope", instr))
                     continue
                 domain = scope_domain(instr, channel)
+                controller = design.isa.get("controllers", {}).get(instr, {})
                 sources = {name: source for name, effect in issued.items()
                            if effect.issues.text == channel and (source := scope_domain(name, channel)) is not None}
+                if controller.get("kind") == "wait":
+                    members = set(controller["issues"])
+                    if controller["channel"] != channel or not members <= sources.keys():
+                        raise DecodeDisagreement(f"{instr}: channel effects disagree with the wait controller")
+                    sources = {name: sources[name] for name in members}
                 if domain is None or not sources:
                     unknowns.append(Unknown("sync.completion", "no ISA domain for a matched constant completion scope", instr))
                     continue
@@ -322,6 +328,7 @@ def from_design(design, facts=None, commands=None) -> Machine:
                 operands = {operand for _, _, names in requirements for operand in names}
                 constants = tuple(sorted((name, value) for name, value in target.constants.items() if name in operands))
                 syncs.append(Sync(instr, "completion", scope=channel, source="command effects", producers=producers,
+                                  ring_slots=controller.get("ring_slots"),
                                   producer_requirements=requirements, constants=constants,
                                   scope_domains=(domain, *(sources[name] for name in producers))))
     if commands is None:

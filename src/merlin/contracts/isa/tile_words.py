@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import Enum
 
 from .fields import OperandField
+
+
+def overlapping(words: Iterable[TileWord], known: Iterable[tuple[int, int]] = ()) -> bool:
+    """Whether one 32-bit pattern belongs to two words. The known words give their mask and match."""
+    seen = list(known)
+    for word in words:
+        if any((match ^ word.base) & mask & word.mask == 0 for mask, match in seen):
+            return True
+        seen.append((word.mask, word.base))
+    return False
 
 
 @dataclass(frozen=True)
@@ -59,6 +71,24 @@ class TileWord:
         return args
 
 
+class TileOp(Enum):
+    """The instruction identifier gives the spelling. This operation gives the signed panel effect."""
+
+    set_precision = "precision"
+    set_columns = "columns"
+    set_rows = "rows"
+    set_depth = "depth"
+    accumulate_outer = "update"
+    zero = "zero"
+    write_row = "write_row"
+    read_row = "read_row"
+    broadcast = "broadcast"
+    discard = "discard"
+
+    def __call__(self, base: int, *fields: OperandField, ignored: tuple[OperandField, ...] = ()) -> tuple[TileOp, TileWord]:
+        return self, TileWord(base, fields, ignored)
+
+
 @dataclass(frozen=True)
 class TileSetters:
     """An explicit mode pair and three extent commands for clamped tiles."""
@@ -99,7 +129,6 @@ class TileEncoding:
                                  or slot.bit_width < 1 or slot.offset + slot.bit_width > 32):
             raise ValueError("invalid scalar tile selector")
         row = {"vector", "index"} if slot else {"vector", "index", "slot"}
-        checked: list[TileWord] = []
         forms = [(self.update, {"lhs", "rhs", "slot"}), (self.read_row, row),
                             (self.zero, {"slot"}), (self.write_row, row),
                             (self.broadcast, {"slot", "vector"}), (self.discard, set())]
@@ -112,9 +141,15 @@ class TileEncoding:
                 continue
             if not isinstance(word, TileWord) or {f.name for f in word.fields} != names:
                 raise ValueError(f"expected tile operands {sorted(names)}")
-            if any((other.base ^ word.base) & other.mask & word.mask == 0 for other in checked):
-                raise ValueError("ambiguous tile instruction patterns")
-            checked.append(word)
+        if overlapping(self.words):
+            raise ValueError("ambiguous tile instruction patterns")
+
+    @property
+    def words(self) -> list[TileWord]:
+        words = [self.update, self.read_row, self.zero, self.write_row, self.broadcast, self.discard]
+        if self.setup:
+            words += self.setup.precision, self.setup.rows, self.setup.columns, self.setup.depth
+        return [word for word in words if isinstance(word, TileWord)]
 
     def selector(self, slot: int, row: int) -> int:
         field = self.selector_slot

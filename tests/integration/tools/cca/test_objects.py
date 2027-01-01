@@ -50,7 +50,7 @@ void forward(int8_t *in, int8_t *out, int n) {
     extra[i % 3] += pick(i);
     ROCC(3, out + i * 64, (r << 48) | (16ull << 32) | (local_row(i) + extra[i % 3]));
   }
-  if (n > 5) ROCC(8, n, 0);        /* LOOP_WS, which the Gemmini design forbids a compiler to emit */
+  if (n > 5) ROCC(8, n, 0);        /* LOOP_WS without its setup commands */
   ROCC(7, 0, 0);
 }
 """
@@ -113,9 +113,11 @@ def _commands(lifted):
 
 @pytest.mark.parametrize("model, base, pair", [("medany", 0x8000_0000, "R_RISCV_PCREL_LO12_I"),
                                                ("medlow", 0x10000, "R_RISCV_LO12_I")])
-def test_an_object_placed_where_the_linker_put_it_lifts_as_the_executable_does(toolchain, tmp_path, model, base,
-                                                                               pair):
+def test_an_object_placed_where_the_linker_put_it_lifts_as_the_executable_does(
+    toolchain, tmp_path, model, base, pair, monkeypatch,
+):
     gcc, facts = toolchain
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "1")
     obj = _compile(gcc, tmp_path, KERNEL, f"-mcmodel={model}")
     (tmp_path / "at.ld").write_text(f"SECTIONS {{ . = 0x{base:x}; }}\n")
     elf = tmp_path / "k.elf"
@@ -136,11 +138,13 @@ def test_an_object_placed_where_the_linker_put_it_lifts_as_the_executable_does(t
     names = [e["name"] for e in from_object["events"]]
     assert names == ["CONFIG_CMD"] * 2 + ["LOAD_CMD", "STORE_CMD"] * 6 + ["LOOP_WS", "FLUSH_CMD"]
     assert all(o["value"] is not None for e in from_object["events"] for o in e["operands"].values())
-    unsupported = from_object["events"][-2]
-    assert target.roles[unsupported["name"]] == "unsupported"
-    assert "unknown" in unsupported["effects"]
-    assert "unbounded" in unsupported["memory"]
-    assert not from_object["hardware_loops"]
+    launch = from_object["events"][-2]
+    assert target.roles[launch["name"]] == "compute"
+    assert "unknown" in launch["effects"]
+    assert "unbounded" in launch["memory"]
+    loop, = from_object["hardware_loops"]
+    assert loop["pc"] == launch["pc"] and "LOOP_WS_CONFIG_BOUNDS" in loop["missing"]
+    assert loop["shape"] == {"i": None, "j": None, "k": None}
     mvin = from_object["events"][2]
     assert mvin["operands"]["rs1"]["value"] == 0x9000_0000 and mvin["fields"]["destination_rows"] == 16
     assert from_object["program"]["buffers"]["in"] == {"register": "a0", "address": 0x9000_0000, "bytes": 4096}
@@ -197,7 +201,7 @@ def test_a_common_symbol_gets_zeroed_storage_of_its_own(toolchain, tmp_path):
 
 
 @pytest.mark.parametrize("origin", [None, 0x20000, 0x80000000])
-def test_platform_origin_controls_lift_and_policy_pcs(toolchain, tmp_path, origin):
+def test_platform_origin_controls_lift_and_policy_pcs(toolchain, tmp_path, origin, monkeypatch):
     gcc, facts = toolchain
     obj = _compile(gcc, tmp_path, ROCC + "void forward(void) { ROCC(8, 0, 0); }\n")
     from merlin.contracts.isa.command_binding import binding_document
@@ -215,7 +219,11 @@ def test_platform_origin_controls_lift_and_policy_pcs(toolchain, tmp_path, origi
     base = origin or 0
     assert lifted["program"]["placement"][".text.forward"] == base
     (event,) = lifted["events"]
+    monkeypatch.delenv("MERLIN_EXCLUDE_HW_CTRL", raising=False)
+    assert api.check(**options)["findings"] == []
+    monkeypatch.setenv("MERLIN_EXCLUDE_HW_CTRL", "1")
     (finding,) = api.check(**options)["findings"]
+    assert finding["rule"] == "isa.LOOP_WS.hw_ctrl"
     neutral = lift(load_elf(obj), load_target(description, facts), entry="forward")
     assert event["pc"] == finding["pc"] == base + neutral["events"][0]["pc"]
     override = api.lift(**options, place={".text.forward": 0x40000}, out=tmp_path / "placed")

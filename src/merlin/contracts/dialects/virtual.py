@@ -10,6 +10,7 @@ from ..numerics.arithmetic import bounded_signed_dot
 from ..numerics.declarations import BF16, E2M1, E3M2, E4M3, Codebook
 from ..numerics.packed_storage import launch_storage, packed_reductions
 from ..numerics.recipes import PROVED_EXPONENT_RANGES
+from ..numerics.scaled import BYTE_REFERENCE, PAIR_REFERENCE
 
 if TYPE_CHECKING:
     from ..model import Design
@@ -173,7 +174,7 @@ def mx_fp8_tile_signature(design, mapping):
     """Admit the selected finite MXFP8 ABI with explicit code and scale bytes."""
     row = design.software["mappings"].get(mapping)
     if row is None or design.reduction_policy(mapping) != {
-        "model": {"engine": "mx_fp8_block_reference", "version": 1},
+        "model": {"engine": BYTE_REFERENCE, "version": 1},
         "activation": "e4m3_codes_with_final_e8m0_column",
         "weight": "e4m3_codes_with_final_e8m0_row",
         "result": "bf16",
@@ -210,7 +211,7 @@ def mx_fp8_tile_signature(design, mapping):
 
 def _mx_packed_signature(design, name, mapping):
     policy = design.reduction_policy(name)
-    if policy.get("model") != {"engine": "mx_packed_block_reference", "version": 1}:
+    if policy.get("model") != {"engine": PAIR_REFERENCE, "version": 1}:
         return None
     fmt = policy.get("format")
     encoding = {"fp4": E2M1, "fp6_lut": E3M2}.get(fmt)
@@ -236,7 +237,7 @@ def _mx_packed_signature(design, name, mapping):
     product = "truncate_to_3_fraction_bits"
     if codebook:
         product += "_saturate_at_448"
-    if policy != {"model": {"engine": "mx_packed_block_reference", "version": 1}, "format": fmt,
+    if policy != {"model": {"engine": PAIR_REFERENCE, "version": 1}, "format": fmt,
                   "execute_format": mode, "codebook_bytes_per_pair": codebook,
                   **({"tile_codebook": tile.record()} if tile else {}),
                   "product": product,

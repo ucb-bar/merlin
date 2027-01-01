@@ -60,6 +60,7 @@ def test_a_wrong_epilogue_fails(tmp_path):
                            out=tmp_path / "out", timeout_s=300)  # fmt: skip
     (result,) = report.results
     assert not result.passed and "failed output checks" in result.detail, result.detail
+    assert "float tensor out0" in result.detail and "rel_l2_ok=0" in result.detail
 
 
 def test_the_gemmini_fixture_refuses_the_model_families(tmp_path):

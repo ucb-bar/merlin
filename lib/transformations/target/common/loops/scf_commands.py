@@ -955,7 +955,14 @@ def verify_scf_completion(module, machine, *, max_operations=65536, allow_persis
     report = verify_scf_commands(
         module, max_operations=max_operations, allow_persistent_state=allow_persistent_state
     )
-    entry = _entry(module)
+    report["completion_binding"] = _completion_binding(
+        _entry(module), machine, max_operations=max_operations, allow_persistent_state=allow_persistent_state,
+    )
+    return report
+
+
+def _completion_binding(entry, machine, *, max_operations, allow_persistent_state=False):
+    """Prove launch/wait pairs after checking the SCF structure and command lifetimes."""
     syncs = {sync.instr: sync for sync in machine.syncs}
     launches, sources, waits = {}, {}, []
     for op in entry.walk():
@@ -1008,12 +1015,11 @@ def verify_scf_completion(module, machine, *, max_operations=65536, allow_persis
                 "producer": producer, "wait": instruction,
                 "scope": scope, "scope_value": fields.get(scope),
             })
-    report["completion_binding"] = {
+    return {
         "machine_sha256": machine.digest(),
         "checked_launch_wait_pairs": checked,
         "visibility": "NOT_ESTABLISHED",
     }
-    return report
 
 
 def unroll_small_command_loops(
