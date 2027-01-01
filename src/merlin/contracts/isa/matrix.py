@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from ..formulas import Formula, Symbols, all_of, maximum
@@ -13,9 +13,10 @@ from .contraction import MatrixOperand, Panel, PanelLoads, PanelProduct
 from .equations import Bytes, ConditionalTransfer, Equations, LoopInputs, Rows, Scalar
 from .fields import OperandField
 from .launch_rows import RowUse
-from .packing import PairAxis, PitchedPlane
+from .packing import PairAxis, PitchedPlane, TableRead
 from .paired import PairedTiles, PanelFormat
 from .projections import LoadPort
+from .rocc import Sequencer
 from .rocc_binding import Fields, register_pair, register_words
 from .sequence import Stage
 from .traversal import ProductStages, TileGrid
@@ -48,6 +49,8 @@ class PanelRead(MatrixOperand):
     transpose: Formula | None = None
     trim: bool = True
     requires: Formula | None = None
+    scales: ScalePlane | None = None
+    table: TableRead | None = None
 
     def __post_init__(self) -> None:
         _symbols(self.base)
@@ -65,12 +68,14 @@ class PackedLoad:
     def __call__(
         self, base: Formula, *, transpose: Formula | None = None, trim: bool = True,
         narrow: Formula | None = None, requires: Formula | None = None,
+        scales: ScalePlane | None = None, table: TableRead | None = None,
     ) -> PanelRead:
         v = Symbols()
         data = PanelFormat(self.element, v.block_len)
         if narrow is not None:
             data = data.select(narrow, PanelFormat(v.acc_bytes, v.block_len_acc))
-        return PanelRead(base, self.port, data, transpose=transpose, trim=trim, requires=requires)
+        return PanelRead(base, self.port, data, transpose=transpose, trim=trim, requires=requires,
+                         scales=scales, table=table)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -78,10 +83,10 @@ class TileDMA:
     """One row per tile lane. Transfers group as many complete tile rows as fit in a burst."""
 
     bus: DMA
-    lanes: Formula
-    element: Formula
     accumulator: TileEntry
     offset_bits: int
+    lanes: Formula = field(default_factory=lambda: Symbols().sw.mesh_dim)
+    element: Formula = field(default_factory=lambda: Symbols().bytes.operand)
 
     def __post_init__(self) -> None:
         if not isinstance(self.accumulator, TileEntry) or type(self.offset_bits) is not int or self.offset_bits < 1:
@@ -269,15 +274,54 @@ class MatrixOutput:
     tiles: PairedTiles
 
     def write(self, product: PanelProduct[PanelRead]) -> MatrixTransfer:
-        return MatrixTransfer(self, self.domain.loads(product))
+        return MatrixTransfer(self, product, self.domain.loads(product))
 
 
 @dataclass(frozen=True)
 class MatrixTransfer:
+    """One product with its panel loads. Each input can bring its own scales and lookup table."""
+
     output: MatrixOutput
+    equation: PanelProduct[PanelRead]
     loads: PanelLoads
 
-    def fetch(self, *layout: Equations, requires: tuple[Formula, ...], **once: tuple[ConditionalTransfer, ...]) -> Stage:
+    @property
+    def inputs(self) -> tuple[PanelRead, PanelRead]:
+        return self.equation.lhs, self.equation.rhs
+
+    @property
+    def seed(self) -> PanelRead:
+        if self.equation.seed is None:
+            raise ValueError("this product starts from zero")
+        return self.equation.seed
+
+    @property
+    def tables(self) -> tuple[ConditionalTransfer, ...]:
+        names = "activation codebooks", "weight codebooks"
+        return tuple(x.table.request(name) for name, x in zip(names, self.inputs, strict=True) if x.table is not None)
+
+    @property
+    def side_addresses(self) -> tuple[Formula, ...]:
+        """Table and scale addresses. A product on resident operands leaves them all at zero."""
+        tables = (x.table.base for x in self.inputs if x.table is not None)
+        return *tables, *(x.scales.base for x in self.inputs if x.scales is not None)
+
+    @property
+    def scales(self) -> PlaneReads:
+        lhs, rhs = self.inputs
+        if lhs.scales is None or rhs.scales is None or lhs.scales.port is not rhs.scales.port:
+            raise ValueError("expected scales on both inputs through one port")
+        if lhs.scales.port.groups.domain is not self.output.domain:
+            raise ValueError("scale groups follow another product")
+        return lhs.scales.port.read({f"{lhs.base} scales": lhs.scales, f"{rhs.base} scales": rhs.scales})
+
+    def fetch(self, *layout: Equations, requires: tuple[Formula, ...]) -> Stage:
+        """Load the panels, then one scale and one table request for each input that has them."""
+        once: dict[str, tuple[ConditionalTransfer, ...]] = {}
+        if any(x.scales is not None for x in self.inputs):
+            once[self.scales.command] = self.scales.requests
+        for table in (x.table.table for x in self.inputs if x.table is not None):
+            once[str(table.command)] = self.tables
         return self.loads.fetch(*layout, limit=self.output.tiles.address_limit, requires=requires, **once)
 
 
@@ -293,23 +337,20 @@ class ResidentPanels:
         start, end = self.endpoints
         return {str(start): left, str(end): right}
 
-    def bind_panels(
-        self, bounds: Fields, local: Fields, *, operands: tuple[Fields, Fields], results: tuple[Fields, Fields],
-        scales: tuple[Fields, Fields], tables: Fields,
-    ) -> LoopInputs:
-        """A × B + D → C. The first word carries padding, the second carries tile counts."""
-        tails, counts = register_words(bounds)
+    def inputs(self, r: Sequencer) -> LoopInputs:
+        """A × B + D → C. The setup ports name their role. Padding is in the first bounds word, tile counts in the second."""
+        tails, counts = register_words(r.bounds)
         if len(tails) != 3 or len(counts) != 3:
             raise ValueError("expected three pad fields and three tile counts")
-        a, b = panel_pair(*operands)
-        d, c = panel_pair(*results)
-        lhs_scale, rhs_scale = panel_pair(*scales)
-        lhs_table, rhs_table = register_pair(tables)
+        a, b = panel_pair(r.operands, r.operand_strides)
+        d, c = panel_pair(r.result, r.result_stride)
+        lhs_scale, rhs_scale = panel_pair(r.bind_scales, r.bind_scale_strides)
+        lhs_table, rhs_table = register_pair(r.bind_weight_codebooks)
         x, y, z = tails
         tile = self.domain.tile
         return self.domain.inputs(
             (counts[0], counts[1], counts[2]), tails=(x % tile, y % tile, z % tile),
-            **self.bind(*register_pair(local)), A=a, B=b, C=c, D=d,
+            **self.bind(*register_pair(r.local)), A=a, B=b, C=c, D=d,
             A_scale=lhs_scale, B_scale=rhs_scale, A_lut=lhs_table, B_lut=rhs_table,
         )
 
@@ -339,19 +380,56 @@ class ResidentPanels:
 class ScalePlane:
     """A power-of-two number of scale bytes per lane along the operand's free axis."""
 
-    label: str
+    port: ScalePort
     base: Formula
     shift: Formula
     when: Formula
 
     def __post_init__(self) -> None:
         _symbols(self.base)
-        if not self.label or not isinstance(self.shift, Formula) or not isinstance(self.when, Formula):
-            raise ValueError("expected a named plane, symbolic width shift and issue condition")
+        if not isinstance(self.shift, Formula) or not isinstance(self.when, Formula):
+            raise TypeError("expected a symbolic width shift and issue condition")
+
+
+@dataclass(frozen=True)
+class ScalePort:
+    """One scale transfer reads `rows` complete groups for either input."""
+
+    command: str
+    groups: ReductionGroups
+    transfer: PitchedPlane
+    rows: Formula
+
+    def __call__(self, base: Formula, *, shift: Formula, when: Formula) -> ScalePlane:
+        return ScalePlane(self, base, shift, when)
+
+    def read(self, planes: dict[str, ScalePlane]) -> PlaneReads:
+        """One pitched read per enabled operand. Validate the encoded geometry before claiming a footprint."""
+        port, groups, grid = self.transfer, self.groups, self.groups.domain
+        _symbols(self.rows)
+        beat_bytes = port.beat_bytes
+        if type(beat_bytes) is not int or beat_bytes <= 0:
+            raise ValueError("expected a positive beat width")
+        equations = Equations({str(self.rows): port.rows(groups.complete)})
+        requests, widths = [], []
+        for (label, plane), extent in zip(planes.items(), (grid.m, grid.n), strict=True):
+            stride, width = (Formula.symbol(f"{plane.base}_{part}") for part in ("stride", "row"))
+            size = (extent << plane.shift) * grid.tile
+            equations = Equations(equations, {str(width): size // beat_bytes * beat_bytes})
+            requests.append(port.read(
+                label, plane.base, Bytes(width), stride=stride, rows=self.rows, when=plane.when,
+                requires=all_of(
+                    port.count.fits(groups.complete), port.address.truncate(plane.base) % beat_bytes == 0,
+                    port.pitch.truncate(stride) % beat_bytes == 0, width >= beat_bytes,
+                ),
+            ))
+            widths.append(width)
+        return PlaneReads(self.command, equations, tuple(requests), groups, self.rows, tuple(widths))
 
 
 @dataclass(frozen=True)
 class PlaneReads:
+    command: str
     equations: Equations
     requests: tuple[ConditionalTransfer, ...]
     groups: ReductionGroups
@@ -389,37 +467,3 @@ class ReductionGroups:
     def complete(self) -> Formula:
         """Count whole groups before any minimum transfer size or field truncation."""
         return self.domain.k // self.step
-
-    def planes(
-        self, port: PitchedPlane, *, rows: Formula, lhs: ScalePlane, rhs: ScalePlane
-    ) -> PlaneReads:
-        """One pitched read per enabled operand. Validate the encoded geometry before claiming a footprint."""
-        _symbols(rows, lhs.base, rhs.base)
-        beat_bytes = port.beat_bytes
-        if type(beat_bytes) is not int or beat_bytes <= 0:
-            raise ValueError("expected a positive beat width")
-        equations = Equations({str(rows): port.rows(self.complete)})
-        requests = []
-        widths = []
-        for plane, extent in ((lhs, self.domain.m), (rhs, self.domain.n)):
-            stride = Formula.symbol(f"{plane.base}_stride")
-            width = Formula.symbol(f"{plane.base}_row")
-            size = (extent << plane.shift) * self.domain.tile
-            equations = Equations(equations, {str(width): size // beat_bytes * beat_bytes})
-            request = port.read(
-                plane.label,
-                plane.base,
-                Bytes(width),
-                stride=stride,
-                rows=rows,
-                when=plane.when,
-                requires=all_of(
-                    port.count.fits(self.complete),
-                    port.address.truncate(plane.base) % beat_bytes == 0,
-                    port.pitch.truncate(stride) % beat_bytes == 0,
-                    width >= beat_bytes,
-                ),
-            )
-            requests.append(request)
-            widths.append(width)
-        return PlaneReads(equations, tuple(requests), self, rows, tuple(widths))

@@ -18,36 +18,35 @@ The pitch field gives the byte step.
 SCALES = ctrl.PlaneLoad("MX_LOAD_SCALES", "E8M0 scale DMA", direct=("i", "j", "k", "resident"))
 ```
 
-`MatrixLoop` enables each side independently.
+## Read the product
+
+Each input carries its own scales and lookup table, next to its address.
+The two sides are enabled independently.
 
 ```python
-def scales(self) -> PlaneReads:
-    return self.blocks.planes(
-        SCALES.pitched(self.isa), rows=v.scale_rows,
-        lhs=ctrl.ScalePlane("A scales", v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded),
-        rhs=ctrl.ScalePlane("B scales", v.B_scale, shift=v.narrow_type, when=v.scale_managed),
-    )
+MVIN, MVIN2, MVIN3 = DMA.loads(self.load_ports("MVIN"))
+scales = SCALES.port(self.isa, self.blocks, rows=v.scale_rows)
+A = MVIN(
+    v.A, transpose=v.transpose_a, scales=scales(v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded),
+    table=HALF_TABLES.at(v.A_lut, books=v.act_books, bits=v.lut_bits_a),
+)
+B = MVIN2(
+    v.B, transpose=v.transpose_b, trim=False, scales=scales(v.B_scale, shift=v.narrow_type, when=v.scale_managed),
+    table=HALF_TABLES.at(v.B_lut, books=v.weight_books, bits=v.lut_bits_b),
+)
+D = MVIN3(v.D, narrow=v.low_d, requires=v.bias_width_matches)
+C = self.domain.output(v.C, self.tiles)
+return C.write(A @ B + D)
 ```
-
-## Read the product
 
 The ISA binds the three loads to banks 0, 1 and 2. Their bank order
 selects the ports for A, B and the seed D. The output layout
 determines the traversal, including the paired tiles and their address limit.
 
-```python
-MVIN, MVIN2, MVIN3 = DMA.loads(self.load_ports("MVIN"))
-A = MVIN(v.A, transpose=v.transpose_a)
-B = MVIN2(v.B, transpose=v.transpose_b, trim=False)
-D = MVIN3(v.D, narrow=v.low_d, requires=v.bias_width_matches)
-C = self.domain.output(v.C, self.tiles)
-product = C.write(A @ B + D)
-```
-
 The launch selects D’s element spacing. Its load port selects the transfer
 width. MX requires them to agree whenever the loop loads D. The
-`bias_width_matches` equation reads the flag from `D.via`, so changing
-the assigned port also changes the source of the check.
+`bias_width_matches` equation reads the flag from `product.seed.via`, so
+changing the assigned port also changes the source of the check.
 
 ## Read the packing rule
 
@@ -70,18 +69,14 @@ are single bits, so `~lut` means that lookup is off.
 
 ## Fetch the operands
 
-The array fetches the panels, scales and lookup tables. An unmanaged
-launch can reuse resident scales.
+`product.fetch` loads the panels together with the scales and tables that
+A and B carry. An unmanaged launch can reuse resident scales.
 
 ```python
-fetch = product.fetch(
-    self.flags, self.stores.host, layout, DMA.bursts, requires=self.active,
-    MX_LOAD_SCALES=self.scales.requests,
-    MX_LOAD_LUT=tuple(HALF_TABLES.request(*table) for table in Packing.lookups),
-)
+fetch = product.fetch(self.flags, self.stores.host, layout, DMA.bursts, requires=self.active)
 multiply = self.domain.issue(
-    self.products, self.routing, Packing.tables(self.blocks.complete), self.scales.equations, ScaleWindow.selected,
-    enabled=v.executes, CONFIG_SCALE_MEM=v.executes * v.scale_managed,
+    self.products, self.routing, Packing.tables(self.blocks.complete), product.scales.equations,
+    ScaleWindow.selected, enabled=v.executes, CONFIG_SCALE_MEM=v.executes * v.scale_managed,
 )
 ```
 

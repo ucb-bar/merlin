@@ -1,8 +1,11 @@
 """Exercise the authoring API with a non-matrix device and two host widths."""
 
+from itertools import product
+
 import pytest
 
 from merlin.contracts.hardware.configuration import DMA, BankedMemory
+from merlin.contracts.isa.effect_expression import Expr
 from merlin.contracts.isa.encoding import Padding, decode_payload, encode_payload
 from merlin.contracts.isa.fields import BitLayout
 from merlin.contracts.isa.operands import Operand, Payload, assume, form, last
@@ -40,11 +43,6 @@ def test_only_one_selector_reads_a_second_row():
         def COMBINE(cmd: Payload):
             "Reject an absent source even before its result is used."
             _ = cmd.missing
-
-    op = isa["COMBINE"]
-    assert str(op.reads("index", selector="kind")) == "kind == 2"
-    with pytest.raises(ValueError, match="no read"):
-        op.reads("missing", selector="kind")
 
 
 def test_preloaded_tiles_can_fill_register_gaps():
@@ -335,3 +333,37 @@ def test_explicit_result_width_on_an_independent_port():
     assert sum_pair(15, 1) == -16
     with pytest.raises(TypeError, match="result cast"):
         equation(small)(lambda value: value)
+
+
+def test_the_last_row_rule_reads_only_the_sources_of_the_selected_equation():
+    from merlin.contracts.isa.operands import Tile, own, select_tile
+    from merlin.contracts.numerics.declarations import Float, ScalarArithmetic
+
+    kinds = bits("kind", 1, 0).select(both=0, one=1)
+
+    class Layout:
+        STREAM = Command(5, rs1=(kinds, bits("x", 7, 2), bits("y", 13, 8)), rs2=(bits("z", 5, 0), bits("count", 9, 6)))
+
+    rules = ScalarArithmetic(Float(e=5, m=10), "nearest_even", ("add",)).lanes | {"add": {"operations": ["add"]}}
+
+    def rows(at):
+        return Tile("store", at, own.count, format="word")
+
+    class Kind:
+        both = rows(own.z).write(rows(own.x) + rows(own.y))
+        one = rows(own.z).write(rows(own.x) + own.y)
+
+    isa = InstructionCatalog()
+
+    @isa.family(word(0x0B)).instruction(Layout)
+    def STREAM(cmd: Payload):
+        "Add two rows, or a row and an immediate."
+        select_tile(kinds, Kind, numerics=rules)
+
+    names = ("kind", "x", "y", "z", "count")
+    rule = Expr(str(isa["STREAM"].ends_at(9)), set(names))
+    for kind, x, y, z, count in product(range(2), range(9), range(9), range(9), range(1, 4)):
+        starts = (x, y, z) if kind == 0 else (x, z)
+        if max(starts) + count <= 9:
+            expected = any(start + count == 9 for start in starts)
+            assert bool(rule(dict(zip(names, (kind, x, y, z, count), strict=True)))) == expected

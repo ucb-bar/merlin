@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..numerics.declarations import IMMEDIATE, BinaryFloat, ScalarArithmetic
+from ..numerics.declarations import IMMEDIATE, ScalarArithmetic
 from ..views import Record
 from .controller import ImmediateScan, immediate_rows
 from .equations import Bytes, Rows
@@ -79,10 +79,7 @@ class ScalarPort:
         format: str,
         arithmetic: ScalarArithmetic,
         live_buffers: int,
-        element: BinaryFloat | None = None,
     ) -> ScalarPort:
-        if element is not None and arithmetic.format != element:
-            raise ValueError("scalar arithmetic disagrees with the row element type")
         command = instruction.name
         selector = instruction.selector
         selected = set(equations)

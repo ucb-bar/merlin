@@ -180,10 +180,6 @@ class Packing:
         ipair=~flag.narrow_act, pair=~flag.narrow_type,
     )
 
-    lookups = (
-        ("activation codebooks", v.A_lut, v.act_books, v.lut_bits_a),
-        ("weight codebooks", v.B_lut, v.weight_books, v.lut_bits_b),
-    )
     tables_valid = (
         implies(v.A_lut != 0, flag.uselut & (v.fmt_a == MX_FP6)),
         implies(v.B_lut != 0, flag.uselut & (v.fmt_w == MX_FP6)),

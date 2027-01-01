@@ -4,9 +4,8 @@ from functools import cached_property
 
 from merlin.contracts import architecture as hw
 from merlin.contracts import controllers as ctrl
-from merlin.contracts.controllers import Bytes, Equations, Rows, Stage
+from merlin.contracts.controllers import Bytes, Equations, Rows
 from merlin.contracts.formulas import Symbols
-from merlin.contracts.isa.matrix import PlaneReads
 from merlin.contracts.isa.rocc import InstructionCatalog
 from merlin.contracts.views import Record
 
@@ -20,13 +19,10 @@ v, flag = Symbols(), Symbols(flags=True)
 vpu_scalar = MxGemminiISA.VPU_EXEC.ADDS, MxGemminiISA.VPU_EXEC.MULS
 row = Bytes(v.config.VECTOR_LANES * v.bytes.bf16)
 LOCAL = ctrl.RowBuffer("vpu_scratchpad", VPU_WRITERS.memory, Rows(v.config.SCRATCHPAD_ROWS), row)
-DMA = ctrl.TileDMA(
-    bus=config.HOST_DMA, lanes=v.sw.mesh_dim, element=v.bytes.operand,
-    accumulator=config.Accumulator.entry, offset_bits=config.OFFSET_BITS,
-)
+DMA = ctrl.TileDMA(bus=config.HOST_DMA, accumulator=config.Accumulator.entry, offset_bits=config.OFFSET_BITS)
 SCALES = ctrl.PlaneLoad("MX_LOAD_SCALES", "E8M0 scale DMA", direct=("i", "j", "k", "resident"))
 FULL_TABLES, HALF_TABLES = ctrl.PackedTable.banks(
-    nums.FP6_TABLE, beat_bytes=config.LUT_WORD_BYTES, count_bits=Transfers.lut_words.bit_length(),
+    "MX_LOAD_LUT", nums.FP6_TABLE, beat_bytes=config.LUT_WORD_BYTES, count_bits=Transfers.lut_words.bit_length(),
     full=v.config.CODEBOOK_TABLES, half=v.config.CODEBOOKS_PER_HALF, address_bits=config.PHYSICAL_BITS,
 )
 
@@ -48,10 +44,8 @@ class MxGemminiSoftware(hw.SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
         isa = self.isa
         return self.scaled(
             isa.matrix, tile=self.cfg.dim, windows=self.cfg.windows, result=hw.result(BF16, FP32),
-            state={"configure": mode(isa).instruction}, direct_retains=("rhs",),
-            settings=isa.matrix.settings("bind_scales", "bind_scale_strides") | isa.panels,
-            table_state={"load_activation_codebooks": isa["MX_LOAD_LUT"]},
-            table_settings=isa.matrix.settings("bind_weight_codebooks"),
+            stationary=MatrixLoop.domain.stationary, settings=("bind_scales", "bind_scale_strides", *isa.panels),
+            table_settings=("bind_weight_codebooks",), table_loads={"load_activation_codebooks": isa["MX_LOAD_LUT"]},
             projection=nums.fp8_dot, matmul_fp4=nums.fp4_dot, matmul_fp6_lut=nums.fp6_lut_dot,
         )
 
@@ -67,14 +61,10 @@ class MxGemminiSoftware(hw.SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
 
     def interface(self) -> hw.Interface:
         isa = self.isa
-        codes = ctrl.TileLoad(isa["MVIN"], "scratchpad tile", when=Transfers.load,
-                              context={"pixel_repeats": 1}, copy=("shrunk", "scale"))
+        codes = ctrl.TileLoad(isa["MVIN"], when=Transfers.load, context={"pixel_repeats": 1}, copy=("shrunk", "scale"))
         tables = (ctrl.TableLoad(isa["MX_LOAD_LUT"], "codebooks", FULL_TABLES),) if self.cfg.codebook_tables else ()
         loop = MatrixLoop(isa, products=ctrl.ProductStages.resident(isa, "PRELOAD"))
-        store = loop.stores.readout(
-            isa["MVOUT"], mirror=isa["STORE_SPAD"], selector=v.source_is_accumulator,
-            raw="scratchpad rows", converted="accumulator rows", local_when=Transfers.local,
-        )
+        store = loop.stores.readout(isa["MVOUT"], mirror=isa["STORE_SPAD"], local_when=Transfers.local)
         return ctrl.BlockStream(
             host=config.HOST, image=config.IMAGE,
             configuration=mode(isa),
@@ -93,7 +83,7 @@ class MxGemminiSoftware(hw.SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
     def vector(self) -> ctrl.ScalarPort:
         return ctrl.ScalarPort.select(
             self.isa[VPU_WRITERS.command], vpu_scalar, disabled="broadcast", buffer=LOCAL,
-            format="bf16", element=nums.VPU.format, arithmetic=nums.VPU.scalar, live_buffers=2,
+            format="bf16", arithmetic=nums.VPU.scalar, live_buffers=2,
         )
 
 
@@ -128,61 +118,56 @@ class MatrixLoop(LoopWS, ArrayLoop, command="LOOP_WS", source=config.controller(
     )
 
     @cached_property
-    def scales(self) -> PlaneReads:
-        return self.blocks.planes(
-            SCALES.pitched(self.isa), rows=v.scale_rows,
-            lhs=ctrl.ScalePlane("A scales", v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded),
-            rhs=ctrl.ScalePlane("B scales", v.B_scale, shift=v.narrow_type, when=v.scale_managed),
-        )
-
-    def local_product(self) -> ctrl.ResidentProduct:
-        planes = ctrl.PlaneLayout.resident(
-            self.scales, formats=self.stores.formats, tags=(v.act_quad, v.weight_quad), reset=(0, 0),
-            window=ScaleWindow.shape, when=LoopWS.reuse, preserves=ScaleWindow.preserves,
-            mirror=ScaleWindow.mirror, bank=1 - ScaleWindow.current.act_half,
-        )
-        launch = self.registers.command
-        return ctrl.ResidentProduct(
-            controller=self, settings=("local", "bounds"), planes=planes,
-            when=ctrl.requires(skip_stages=LoopWS.skip_loaders, spad_only=1, transpose_a=0, transpose_b=0, full_c=0, resadd=0),
-            accumulate=launch.accumulate, destination=launch.c_spad_row, advance=launch.inc_acc_address, tiled=launch.reuse_tiled,
-            format=FP8_SINGLE, scale=nums.E8M0_SCALE, dma_alignment=config.SCALE_DMA_BYTES,
-            outputs={FP8_SINGLE.config_code: "tiled E4M3", FULL_PRECISION: "BF16"},
-            endpoints=self.resident.endpoints, unused_addresses=(v.A_lut, v.B_lut, v.A_scale, v.B_scale),
-        )
-
-    def schedule(self, r: ctrl.Sequencer) -> tuple[ctrl.LoopInputs, tuple[Stage, ...]]:
-        inputs = self.resident.bind_panels(
-            r.bounds, r.local, operands=(r.operands, r.operand_strides), results=(r.result, r.result_stride),
-            scales=(r.bind_scales, r.bind_scale_strides), tables=r.bind_weight_codebooks,
-        )
+    def product(self) -> ctrl.MatrixTransfer:
+        """Host and resident launches share this equation. Each input brings its own scales and lookup table."""
         MVIN, MVIN2, MVIN3 = DMA.loads(self.load_ports("MVIN"))
-        A = MVIN(v.A, transpose=v.transpose_a)
-        B = MVIN2(v.B, transpose=v.transpose_b, trim=False)
+        scales = SCALES.port(self.isa, self.blocks, rows=v.scale_rows)
+        A = MVIN(
+            v.A, transpose=v.transpose_a, scales=scales(v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded),
+            table=HALF_TABLES.at(v.A_lut, books=v.act_books, bits=v.lut_bits_a),
+        )
+        B = MVIN2(
+            v.B, transpose=v.transpose_b, trim=False, scales=scales(v.B_scale, shift=v.narrow_type, when=v.scale_managed),
+            table=HALF_TABLES.at(v.B_lut, books=v.weight_books, bits=v.lut_bits_b),
+        )
         D = MVIN3(v.D, narrow=v.low_d, requires=v.bias_width_matches)
         C = self.domain.output(v.C, self.tiles)
-        product = C.write(A @ B + D)
+        return C.write(A @ B + D)
 
+    def schedule(self, r: ctrl.Sequencer) -> tuple[ctrl.LoopInputs, tuple[ctrl.Stage, ...]]:
+        product = self.product
         layout = Equations(
             Packing.pairing, self.tiles.geometry(r.bounds.pad_i), Packing.pitches,
-            bias_width_matches=v.low_d == D.via.flag("shrunk"),
+            bias_width_matches=v.low_d == product.seed.via.flag("shrunk"),
             store_aligned=self.tiles.aligned(skip=v.skip_store), layernorm=self.layernorm,
         )
-        fetch = product.fetch(
-            self.flags, self.stores.host, layout, DMA.bursts, requires=self.active,
-            MX_LOAD_SCALES=self.scales.requests,
-            MX_LOAD_LUT=tuple(HALF_TABLES.request(*table) for table in Packing.lookups),
-        )
+        fetch = product.fetch(self.flags, self.stores.host, layout, DMA.bursts, requires=self.active)
         multiply = self.domain.issue(
-            self.products, self.routing, Packing.tables(self.blocks.complete), self.scales.equations, ScaleWindow.selected,
-            enabled=v.executes, CONFIG_SCALE_MEM=v.executes * v.scale_managed,
+            self.products, self.routing, Packing.tables(self.blocks.complete), product.scales.equations,
+            ScaleWindow.selected, enabled=v.executes, CONFIG_SCALE_MEM=v.executes * v.scale_managed,
         )
         host, local = self.isa.issued("MVOUT", "STORE_SPAD")
         writeback = self.stores.tiles(
             product, host, when=v.stores_C, valid=self.store, local=(local, v.stores_spad, v.tsplit),
             pitches=(v.C_row_tile, v.C_col_tile), paired=v.tag_paired, split=v.tag_split,
         )
-        return inputs, (fetch, multiply, writeback)
+        return self.resident.inputs(r), (fetch, multiply, writeback)
+
+    def local_product(self) -> ctrl.ResidentProduct:
+        """The same product on operands that already sit in the scratchpad, with their scales resident."""
+        launch = self.registers.command
+        planes = ctrl.PlaneLayout.resident(
+            self.product.scales, formats=self.stores.formats, tags=(v.act_quad, v.weight_quad), reset=(0, 0),
+            window=ScaleWindow.shape, when=LoopWS.reuse, preserves=ScaleWindow.preserves,
+            mirror=ScaleWindow.mirror, bank=1 - ScaleWindow.current.act_half,
+        )
+        return ctrl.ResidentProduct(
+            controller=self, settings=("local", "bounds"), planes=planes, endpoints=self.resident.endpoints,
+            when=ctrl.requires(skip_stages=LoopWS.skip_loaders, spad_only=1, transpose_a=0, transpose_b=0, full_c=0, resadd=0),
+            accumulate=launch.accumulate, destination=launch.c_spad_row, advance=launch.inc_acc_address, tiled=launch.reuse_tiled,
+            format=FP8_SINGLE, scale=nums.E8M0_SCALE, dma_alignment=config.SCALE_DMA_BYTES,
+            outputs={FP8_SINGLE.config_code: "tiled E4M3", FULL_PRECISION: "BF16"}, unused_addresses=self.product.side_addresses,
+        )
 
 
 class ConvolutionLoop(ArrayLoop, command="LOOP_CONV_WS", source=config.controller("LoopConv")):
@@ -194,7 +179,7 @@ class ConvolutionLoop(ArrayLoop, command="LOOP_CONV_WS", source=config.controlle
     overwrites = ctrl.invalidates((Transfers.settings.load, sweep.configured))
     product_when = sweep.raster.fits_rows(v.config.ACCUMULATOR_ROWS // config.CONV_SLOTS)
 
-    def schedule(self, r: ctrl.Sequencer) -> tuple[ctrl.LoopInputs, Stage]:
+    def schedule(self, r: ctrl.Sequencer) -> tuple[ctrl.LoopInputs, ctrl.Stage]:
         image, tile, kernel, layout = r.image, r.tile, r.kernel, r.strides
         bias, source = ctrl.register_pair(r.inputs)
         weights, destination = ctrl.register_pair(r.outputs)

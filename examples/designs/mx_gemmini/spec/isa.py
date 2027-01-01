@@ -169,13 +169,13 @@ class MxGemminiISA(InstructionCatalog, encoding=encoding):
         command = self.command
         command.latch(op.PRELOAD, "Latch the source and destination descriptors for the next product.",
                       then=(op.COMPUTE_PRELOADED, op.COMPUTE_ACCUMULATE))
-        mode = last.execute
+        mode, absent = last.execute, op.rocc.local.absent
         mesh = Tile("mesh")
         weights = Local("preload", last.preload)
         destination = Local("destination", last.preload)
 
         def multiply(a: Local, b: Local) -> None:
-            assume(op.rocc.local.absent(b) and destination.is_accumulator and not destination.garbage)
+            assume(absent(b) and destination.is_accumulator and not destination.garbage)
             assume(not mode.transpose_a and not mode.transpose_b)
             A = a.tile()
             C = destination.accumulator(stride=mode.c_stride)
@@ -191,7 +191,7 @@ class MxGemminiISA(InstructionCatalog, encoding=encoding):
         @command.instruction()
         def COMPUTE_ACCUMULATE(a: Local, b: Local) -> None:
             "Use the resident weights with the new activation and scale indices."
-            assume(op.rocc.local.absent(weights))
+            assume(absent(weights))
             multiply(a, b)
 
         # Selectors in hardware order. Direct FP6 and alternate formats have no arithmetic binding.
@@ -395,9 +395,7 @@ class MxGemminiISA(InstructionCatalog, encoding=encoding):
 
         # The reservation station truncates an exclusive end equal to capacity.
         end = spad.rows
-        binary = self["VPU_EXEC"].reads("src2")
-        last_row = formulas.maximum(v.src1, v.dst) + v.rows == end
-        self.issue.isolate("VPU_EXEC", when=last_row | (binary & (v.src2 + v.rows == end)))
+        self.issue.isolate("VPU_EXEC", when=self["VPU_EXEC"].ends_at(end))
 
         writer = BlockWriter(
             memory="scratchpad", storage=spad, source=BF16, source_format="bf16",

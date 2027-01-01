@@ -29,7 +29,7 @@ from .isa.host_interface import (
     TileLoad,
 )
 from .isa.launch_rows import RowUse
-from .isa.matrix import Matmul, PanelRead, ScalePlane, TileDMA, panel_pair
+from .isa.matrix import Matmul, MatrixTransfer, PanelRead, TileDMA, panel_pair
 from .isa.packing import (
     InterleavedRows,
     PackedTable,
@@ -70,6 +70,7 @@ __all__ = [
     "LoopInputs",
     "Matmul",
     "MatrixLayout",
+    "MatrixTransfer",
     "PackedTable",
     "PairAxis",
     "PairedTiles",
@@ -88,7 +89,6 @@ __all__ = [
     "RowUse",
     "Rows",
     "ScalarPort",
-    "ScalePlane",
     "ScaledRows",
     "Schedule",
     "Sequencer",

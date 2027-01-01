@@ -5,12 +5,13 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import KW_ONLY, dataclass, field, replace
+from functools import reduce
 from itertools import pairwise
 from math import lcm
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, Unpack, cast
 
-from ..formulas import Formula, all_of, any_of, implies
+from ..formulas import Formula, all_of, any_of, implies, maximum
 from ..views import Record
 from .effect_expression import Expr
 from .encoding import Padding, encode_payload, validate_modes
@@ -328,17 +329,27 @@ class Instruction:
             raise ValueError(f"{self.name} has ambiguous selectors")
         return cases
 
-    def reads(self, address: str, *, selector: str | None = None) -> Formula:
-        """Which selectors use this field as a source address?"""
-        if selector is None:
-            selector = self.selector
-        field = Formula.symbol(selector)
-        tests = [field == code for code, case in self.selected_cases(selector).items()
-                 if any(isinstance(r, Tile) and isinstance(r.at, Value) and r.at.node == ["this", address]
-                        for _, reads, _ in case.writes for r in reads)]
-        if not tests:
-            raise ValueError(f"{self.name} has no read at {address}")
-        return tests[0] if len(tests) == 1 else any_of(*tests)
+    def ends_at(self, row: int) -> Formula:
+        """Does an access of the selected equation end at this row? The equations name every contiguous range."""
+        selector, accesses = self.selector, dict[str, list[int]]()
+        cases, lengths = self.selected_cases(selector), set()
+        for code, case in cases.items():
+            for tile in (t for _, reads, dest in case.writes for t in (*reads, dest) if isinstance(t, Tile)):
+                if not isinstance(tile.at, Value) or not isinstance(tile.rows, Value) or tile.stride is not None:
+                    raise ValueError(f"{self.name}: expected contiguous rows named by fields")
+                lengths.add(tile.rows.field())
+                codes = accesses.setdefault(tile.at.field(), [])
+                if code not in codes:
+                    codes.append(code)
+        count, = map(Formula.symbol, lengths)
+        # Legal ranges stay inside the memory, so the farthest of the unconditional ones decides.
+        always = [Formula.symbol(at) for at, codes in accesses.items() if len(codes) == len(cases)]
+        ends = [reduce(maximum, always) + count == row] if always else []
+        for at, codes in accesses.items():
+            if len(codes) < len(cases):
+                tests = [Formula.symbol(selector) == code for code in codes]
+                ends.append((tests[0] if len(tests) == 1 else any_of(*tests)) & (Formula.symbol(at) + count == row))
+        return ends[0] if len(ends) == 1 else any_of(*ends)
 
     def define(self, effect: str | Disabled | Body | FormBody, registers: SourceRegisters, *, name: str | None = None,
                reserved: str | None = None, requirement: str | None = None,
@@ -821,6 +832,15 @@ class InstructionCatalog:
         if not loop.ports:
             raise ValueError("expected named setup ports")
         return loop
+
+    def product_setting(self, launch: str) -> Instruction:
+        """The one instruction whose last payload selects this launch's product."""
+        rule = self.issue.entries.get((launch, None), {}).get("reductions") or {"select": []}
+        sources = {tuple(field[:2]) for field in rule["select"]}
+        writers = [op for op in self.instructions if any(("last", name) in sources for name in op.available)]
+        if len(sources) != 1 or len(writers) != 1:
+            raise ValueError(f"{launch}: expected one setting to select the product")
+        return writers[0]
 
     def step(self, name: str, form: str | None = None, **controls: int | str) -> Step:
         """Bind a programming step. A command with several forms needs an explicit selection."""

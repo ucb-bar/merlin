@@ -23,11 +23,9 @@ mode needs the two extra codebook settings.
 def compute(self) -> hw.Compute:
     isa = self.isa
     return self.scaled(
-        MatrixLoop.command, tile=self.cfg.dim, windows=self.cfg.windows, result=hw.result(BF16, FP32),
-        state={"configure": "CONFIG"}, direct_retains=("rhs",),
-        settings=isa.matrix.settings("bind_scales", "bind_scale_strides") | isa.panels,
-        table_state={"load_activation_codebooks": "MX_LOAD_LUT"},
-        table_settings=isa.matrix.settings("bind_weight_codebooks"),
+        isa.matrix, tile=self.cfg.dim, windows=self.cfg.windows, result=hw.result(BF16, FP32),
+        stationary=MatrixLoop.domain.stationary, settings=("bind_scales", "bind_scale_strides", *isa.panels),
+        table_settings=("bind_weight_codebooks",), table_loads={"load_activation_codebooks": isa["MX_LOAD_LUT"]},
         projection=nums.fp8_dot, matmul_fp4=nums.fp4_dot, matmul_fp6_lut=nums.fp6_lut_dot,
     )
 ```
@@ -36,6 +34,7 @@ The launch selector table supplies the products that the selected mesh can execu
 The names in `sw.py` tell a program how to request each product. Adding
 a name alone cannot enable a product. A lookup product also needs its
 table inputs. A direct product can retain a weight tile between launches.
+Merlin finds `CONFIG` on its own, because its fields select the product.
 
 For a rectangular array use `MatrixProduct(tile=(m, n, k), arithmetic=rule)`
 with an explicit mapping.

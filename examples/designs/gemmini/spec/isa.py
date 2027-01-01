@@ -91,15 +91,15 @@ class GemminiISA(InstructionCatalog, encoding=GemminiEncoding):
         command = self.command
         command.latch(op.PRELOAD, "Name the weights to load and the rows that receive the next product.",
                       then=(op.COMPUTE_PRELOADED, op.COMPUTE_ACCUMULATE))
-        mode = last.execute
+        mode, absent = last.execute, op.rocc.local.absent
         mesh = Tile("mesh")
         weights = Local("preload", last.preload)
         destination = Local("destination", last.preload)
 
         def multiply(a: Local, b: Local) -> None:
-            assume(op.rocc.local.absent(b))
+            assume(absent(b))
             assume(not a.is_accumulator)
-            assume(destination.is_accumulator and not op.rocc.local.absent(destination))
+            assume(destination.is_accumulator and not absent(destination))
             A = a.tile(stride=mode.a_stride, transposed=mode.transpose_a)
             C = destination.tile(stride=mode.c_stride)
             C[:] = A @ mesh
@@ -114,7 +114,7 @@ class GemminiISA(InstructionCatalog, encoding=GemminiEncoding):
         @command.instruction()
         def COMPUTE_ACCUMULATE(a: Local, b: Local) -> None:
             "Multiply by the weights that are already in the mesh."
-            assume(op.rocc.local.absent(weights))
+            assume(absent(weights))
             multiply(a, b)
 
     @family

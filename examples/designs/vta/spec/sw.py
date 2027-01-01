@@ -1,9 +1,11 @@
 """Tile storage and ordered micro-op addressing from hardware/xilinx/src/vta.cc."""
 
-from dataclasses import replace
+from functools import partial
 
 from merlin.contracts.architecture import Compute, PacketArchitecture, Storage
-from merlin.contracts.isa.microcode import AddressProgram, AddressTable, Broadcast
+from merlin.contracts.formulas import Symbols
+from merlin.contracts.indexed import Equation
+from merlin.contracts.isa.microcode import MicrocodeWalk
 from merlin.contracts.kernels import Kernel
 from merlin.contracts.programming import Memory
 
@@ -13,9 +15,26 @@ from .isa_encoding import IMMEDIATE_BITS, VtaEncoding
 from .nums import ARITHMETIC, WRITEBACK, arithmetic, product
 
 
-def microcode(table: AddressTable, *operands: str) -> AddressProgram:
-    """For each outer and inner iteration, visit [begin, end) in ascending order."""
-    return AddressProgram("microcode", table, "begin", "end", table.strides("outer", "inner"), operands)
+def multiply(equation: Equation, packet: Symbols, walk: MicrocodeWalk) -> None:
+    for outer in walk.repeat(packet.outer):
+        for inner in walk.repeat(packet.inner):
+            for uop in walk.rows("microcode", packet.begin, packet.end):
+                A = walk.tile("input",  uop.src    + outer * packet.src_outer    + inner * packet.src_inner)
+                B = walk.tile("weight", uop.weight + outer * packet.weight_outer + inner * packet.weight_inner)
+                C = walk.tile("acc",    uop.dst    + outer * packet.dst_outer    + inner * packet.dst_inner)
+                C.write(equation, A, B, C)
+
+
+def update(equation: Equation, packet: Symbols, walk: MicrocodeWalk) -> None:
+    for outer in walk.repeat(packet.outer):
+        for inner in walk.repeat(packet.inner):
+            for uop in walk.rows("microcode", packet.begin, packet.end):
+                x = walk.tile("acc", uop.dst + outer * packet.dst_outer + inner * packet.dst_inner)
+                y = walk.tile("acc", uop.src + outer * packet.src_outer + inner * packet.src_inner)
+                # The source row is read even when the immediate replaces it.
+                y = y.or_immediate(packet.immediate_bits, when=packet.use_immediate,
+                                   bits=IMMEDIATE_BITS, signed=True, reads_row=True)
+                x.write(equation, x, y)
 
 
 class VtaSoftware(PacketArchitecture[VtaConfig, VtaISA]):
@@ -34,12 +53,9 @@ class VtaSoftware(PacketArchitecture[VtaConfig, VtaISA]):
         ))
 
     def compute(self) -> Compute:
-        gemm = microcode(VtaEncoding.addresses, "src", "weight", "dst")
-        alu = microcode(VtaEncoding.pair, "dst", "src")
-        immediate = Broadcast("src", "use_immediate", "immediate_bits", IMMEDIATE_BITS, signed=True, reads_row=True)
-        update = Kernel("tile_update", product(self.cfg), "GEMM", ("input", "weight", "acc"), "acc", WRITEBACK, gemm)
-        lanes = []
-        for code, equation in arithmetic(self.cfg).items():
-            program = replace(alu, select=("function", code), broadcast=immediate)
-            lanes.append(Kernel(equation.op, equation, "ALU", ("acc", "acc"), "acc", ARITHMETIC, program))
-        return Compute(indexed=(update, *lanes))
+        table, pair = VtaEncoding.addresses, VtaEncoding.pair
+        return Compute(indexed=(
+            Kernel.microcoded("tile_update", "GEMM", table, partial(multiply, product(self.cfg)), WRITEBACK),
+            *(Kernel.microcoded(eq.op, "ALU", pair, partial(update, eq), ARITHMETIC, select=("function", code))
+              for code, eq in arithmetic(self.cfg).items()),
+        ))

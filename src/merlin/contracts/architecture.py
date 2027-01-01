@@ -34,6 +34,7 @@ from .isa.equations import Transfer
 from .isa.operands import LaneRules
 from .isa.pipeline import Pipeline
 from .isa.row_products import ScaledRows
+from .iteration import Operand
 from .kernels import Kernel
 from .numerics.declarations import BinaryFloat
 from .numerics.integer import Int, ThreadMath
@@ -613,12 +614,14 @@ class SystolicArchitecture(Architecture[ArrayConfig, CatalogT]):
         return ElementWidths(bits(self.scratchpad_format[1]), bits(self.accumulator_format[1]))
 
     def scaled(
-        self, loop: rocc.Sequencer, *, tile: int, windows: ProductWindows, result: Record,
-        state: dict[str, rocc.Instruction], settings: dict[str, rocc.Instruction], direct_retains: tuple[str, ...] = (),
-        table_state: dict[str, rocc.Instruction] | None = None, table_settings: dict[str, rocc.Instruction] | None = None,
-        **mappings: BlockProduct,
+        self, loop: rocc.Sequencer, *, tile: int, windows: ProductWindows, result: Record, stationary: Operand | None,
+        settings: tuple[str, ...], table_settings: tuple[str, ...] = (),
+        table_loads: dict[str, rocc.Instruction] | None = None, **mappings: BlockProduct,
     ) -> Compute:
-        """Admit named products in the order enabled by the launch. Only indexed modes need a table."""
+        """Admit named products in the order enabled by the launch. Only indexed modes need a table.
+
+        Settings name ports of the launch, in software order. An unpacked product keeps the stationary operand.
+        """
         isa, launch = loop.catalog, loop.launch.name
         if isa is not self.isa or not launch or isa.sequencers.get(launch) is not loop:
             raise ValueError("expected a matrix launch in the selected catalog")
@@ -629,6 +632,7 @@ class SystolicArchitecture(Architecture[ArrayConfig, CatalogT]):
         if len(names) != len(mappings) or any(not name.isidentifier() for name in mappings):
             raise ValueError("expected one name per product")
         operands = MatrixOperands(self.memory["scratchpad"], None, self.memory["accumulator"])
+        mode_setting = {"configure": isa.product_setting(launch)}
         products = []
         for mode in modes:
             fmt = mode.format
@@ -636,20 +640,20 @@ class SystolicArchitecture(Architecture[ArrayConfig, CatalogT]):
                 raise ValueError(f"no mapping for {fmt.name}")
             density = fmt.elements_per_byte
             array = BlockScaledArray(tile=tile, block=windows.group, packing=(density, density), panels=windows.panels)
-            inputs, ports = state, settings
+            inputs, ports = mode_setting, settings
             if fmt.native is not None:
-                if not table_state and not table_settings:
+                if not table_loads and not table_settings:
                     raise ValueError("an indexed product needs its table source")
-                if state.keys() & (table_state or {}).keys() or settings.keys() & (table_settings or {}).keys():
+                if table_loads and "configure" in table_loads:
                     raise ValueError("mode overrides a shared controller input")
-                inputs, ports = state | (table_state or {}), (table_settings or {}) | settings
+                inputs, ports = mode_setting | (table_loads or {}), table_settings + settings
                 product = array.packed(mode.name, group=fmt.native.group_size)
             else:
                 product = array.native(mode.name) if density == 1 else array.packed(mode.name)
             products.append(MatrixCapability(
                 names[mode], product.tile, operands, product.arithmetic, result, family=product.family,
-                retained=direct_retains if density == 1 else (),
-                loop=loop.launch_inputs(inputs, ports), indexing=PRODUCT_INDEXING,
+                retained=(stationary,) if stationary is not None and density == 1 else (),
+                loop=loop.launch_inputs(inputs, loop.settings(*ports)), indexing=PRODUCT_INDEXING,
             ))
         return Compute(tuple(products))
 

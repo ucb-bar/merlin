@@ -10,7 +10,7 @@ from .control import CounterAccess, QueueVacancy, TranslationFlush
 from .effects import action, footprint, requires
 from .equations import Address, Bytes, Equations, Rows, Transfer
 from .issue_rules import Acquire, LoadPlane
-from .matrix import MatrixTransfer, TileDMA
+from .matrix import MatrixTransfer, ReductionGroups, ScalePort, TileDMA
 from .operands import Value, partial_update
 from .packing import DualReadout, InterleavedRows, PackedTable, PitchedPlane, Sideband
 from .plane_transfer import PlaneGeometry
@@ -165,7 +165,6 @@ class BlockPort:
 @dataclass(frozen=True)
 class TileLoad:
     instruction: Instruction
-    label: str
     when: tuple[Formula, ...]
     context: dict[str, int]
     copy: tuple[str, ...]
@@ -201,7 +200,7 @@ class TileLoad:
             ),
             operation=action("codes", base=str(inp.row)),
             reads=footprint(
-                inp.host(self.label, element).record(),
+                inp.host(f"{bus.buffer.backing} tile", element).record(),
                 requires=all_of(
                     *when,
                     inp.rows > 0,
@@ -232,10 +231,12 @@ class PlaneLoad:
             raise ValueError("expected a plane load with a positive beat and acquisition setting")
         return form.registers, rule
 
-    def pitched(self, isa: InstructionCatalog) -> PitchedPlane:
+    def port(self, isa: InstructionCatalog, groups: ReductionGroups, *, rows: Formula) -> ScalePort:
+        """A controller uses the same transfer fields to fetch whole scale groups."""
         layout, rule = self.resolve(isa)
-        return PitchedPlane(layout[rule.base], layout[rule.pitch], layout[rule.rows],
-                            address_bits=rule.address_bits, beat_bytes=rule.alignment)
+        transfer = PitchedPlane(layout[rule.base], layout[rule.pitch], layout[rule.rows],
+                                address_bits=rule.address_bits, beat_bytes=rule.alignment)
+        return ScalePort(self.command, groups, transfer, rows)
 
     def setting(self, isa: InstructionCatalog) -> tuple[Instruction, LoadPlane]:
         _, rule = self.resolve(isa)
@@ -352,9 +353,6 @@ class RowStore:
     layout: InterleavedStore
     instruction: Instruction
     mirror: Instruction
-    selector: Formula
-    raw: str
-    converted: str
     local_when: Formula
 
     def bind(self, bus: BlockPort) -> None:
@@ -366,13 +364,17 @@ class RowStore:
             self.instruction, direction="store", memory=bus.buffer.backing,
             setting=(setting.name,), port=Fields(setting.registers, scope=str(layout.port)),
         )
+        # The same address word that holds the row selects the accumulator, whose rows are converted.
+        address = self.instruction.form.local
+        operand = str(source.row).removesuffix(address.row)
+        selector = Fields(self.instruction.active_form.registers)[operand + address.select]
         path = DualReadout(
             select=v.from_acc, rows=v.n, columns=v.c, lanes=dma.lanes,
-            max_bytes=dma.bus.max_bytes, raw=self.raw, converted=self.converted,
+            max_bytes=dma.bus.max_bytes, raw=f"{bus.buffer.backing} rows", converted="accumulator rows",
         )
         auxiliary = layout.sideband.write(all_of(path.select, layout.emit))
         writes = path.writes(
-            source, selector=self.selector, pitch=Bytes(v.S), port=layout.rows, split=v.paired, second=v.apart,
+            source, selector=selector, pitch=Bytes(v.S), port=layout.rows, split=v.paired, second=v.apart,
             mode=layout.direct, requires=layout.requires, auxiliary=(auxiliary,),
         )
         bus.commands.add(
@@ -388,7 +390,7 @@ class RowStore:
             ),
         )
         local = Equations(Equations(layout.formats, S=layout.pitch), layout.window)
-        values = Equations({str(path.select): self.selector}, local)
+        values = Equations({str(path.select): selector}, local)
         bus.commands.add("move", bus.command(self.mirror), writes=footprint(auxiliary, values=values))
 
 
@@ -420,11 +422,8 @@ class InterleavedStore:
     def rows(self) -> InterleavedRows:
         return InterleavedRows(self.width, Bytes(Symbols().P))
 
-    def readout(
-        self, instruction: Instruction, *, mirror: Instruction, selector: Formula,
-        raw: str, converted: str, local_when: Formula,
-    ) -> RowStore:
-        return RowStore(self, instruction, mirror, selector, raw, converted, local_when)
+    def readout(self, instruction: Instruction, *, mirror: Instruction, local_when: Formula) -> RowStore:
+        return RowStore(self, instruction, mirror, local_when)
 
     def tiles(
         self, product: MatrixTransfer, command: str, *, when: Formula, valid: Formula,

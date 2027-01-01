@@ -106,6 +106,7 @@ class PackedTable:
     null_disables: bool
     capacity: Bytes | None = None
     address_bits: int | None = None
+    command: str | None = None
 
     def __post_init__(self) -> None:
         if self.capacity is not None and not isinstance(self.capacity, Bytes):
@@ -118,10 +119,12 @@ class PackedTable:
 
     @classmethod
     def banks(
-        cls, lut: LUT, *, full: Formula, half: Formula, beat_bytes: int, count_bits: int, address_bits: int,
+        cls, command: str, lut: LUT, *, full: Formula, half: Formula, beat_bytes: int, count_bits: int, address_bits: int,
     ) -> tuple[PackedTable, PackedTable]:
         """Direct loads fill one bank. Optional loads address one half and treat null as absent."""
-        direct = cls(entries=lut.entries, beat_bytes=beat_bytes, count_bits=count_bits, null_disables=False)
+        direct = cls(
+            command=command, entries=lut.entries, beat_bytes=beat_bytes, count_bits=count_bits, null_disables=False,
+        )
         optional = replace(direct, null_disables=True, address_bits=address_bits)
         return direct.buffer(tables=full, entry_bits=lut.entry_bits), optional.buffer(tables=half, entry_bits=lut.entry_bits)
 
@@ -148,6 +151,12 @@ class PackedTable:
             fits = all_of(fits, size <= self.capacity.value)
         return Transfer(name, Address(address), Bytes(size)), fits
 
+    def at(self, base: Formula, *, books: Formula, bits: Formula) -> TableRead:
+        """Attach this table to an operand. A null base means no table."""
+        if not self.null_disables or self.command is None:
+            raise ValueError("an operand table needs a load command and null-address suppression")
+        return TableRead(self, base, books, bits)
+
     def request(self, name: str, address: Formula, count: Formula, width: Scalar) -> ConditionalTransfer:
         """One conditional request for all tables, independent of the number of beats."""
         if not self.null_disables:
@@ -160,6 +169,17 @@ class PackedTable:
             return self.request(name, address, count, width).record()
         transfer, fits = self._transfer(name, address, count, width)
         return transfer.record(requires=fits)
+
+
+@dataclass(frozen=True)
+class TableRead:
+    table: PackedTable
+    base: Formula
+    books: Formula
+    bits: Formula
+
+    def request(self, name: str) -> ConditionalTransfer:
+        return self.table.request(name, self.base, self.books, self.bits)
 
 
 @dataclass(frozen=True)

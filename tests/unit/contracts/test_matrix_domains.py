@@ -14,10 +14,10 @@ from merlin.contracts.controllers import (
     PitchedPlane,
     ProductStages,
     Rows,
-    ScalePlane,
 )
 from merlin.contracts.formulas import Formula, Symbols
 from merlin.contracts.isa.effect_expression import Expr
+from merlin.contracts.isa.matrix import ScalePort
 from merlin.contracts.isa.operands import InstructionCase, Tile, last
 from merlin.contracts.isa.projections import LoadPort
 from merlin.contracts.isa.rocc import (
@@ -39,7 +39,8 @@ def evaluate(expr, **values):
     return Expr(str(expr), set(values))(values)
 
 
-def test_named_panel_roles_follow_the_operand_projection_and_the_selected_bank():
+def load_ports():
+    """Three loads in separate configuration banks."""
     class Encoding:
         rocc = word(0x0B)
 
@@ -52,8 +53,12 @@ def test_named_panel_roles_follow_the_operand_projection_and_the_selected_bank()
         copy.write(Tile("local"), Tile("host", stride=last.mode[slot].pitch))
         read = Form("read", "fetch", SourceRegisters(), cases=(copy,))
         isa.instructions.append(Instruction(name, Encoding.rocc, slot, [read]))
+    return [LoadPort.banks(isa, name)[0] for name in ("FETCH", "FILL", "INITIAL")]
+
+
+def test_named_panel_roles_follow_the_operand_projection_and_the_selected_bank():
     fmt = PanelFormat(n(2), n(3))
-    fetch, fill, initial = (LoadPort.banks(isa, name)[0] for name in ("FETCH", "FILL", "INITIAL"))
+    fetch, fill, initial = load_ports()
     left = PanelRead(v.input, fetch, fmt)
     right = PanelRead(v.weights, fill, fmt, trim=False)
     seed = PanelRead(v.initial, via=initial, format=fmt)
@@ -126,12 +131,10 @@ def test_reduction_groups_keep_dma_minimum_out_of_codebook_repetitions():
     groups = domain.grouped_along(v.depth, elements=n(16), step=v.tiles)
     assert evaluate(groups.constants["tiles"]) == 4
     port = PitchedPlane(bits("addr", 9, 0), bits("jump", 5, 0), bits("count", 2, 0), beat_bytes=4)
-    planes = groups.planes(
-        port,
-        rows=v.rows,
-        lhs=ScalePlane("input", v.a, shift=n(0), when=v.take),
-        rhs=ScalePlane("weights", v.b, shift=n(1), when=v.take),
-    )
+    scales = ScalePort("SCALES", groups, port, v.rows)
+    planes = scales.read({
+        "input": scales(v.a, shift=n(0), when=v.take), "weights": scales(v.b, shift=n(1), when=v.take),
+    })
     for depth in range(36):
         env = {"depth": depth, "tiles": 4, "y": 3, "x": 7, "a": 16, "a_stride": 4, "b": 64, "b_stride": 0}
         for name, expr in planes.equations.items():
@@ -158,3 +161,49 @@ def test_packed_buffer_counts_rounded_beats_and_field_domains():
         table.buffer(tables=-1, entry_bits=3)
     spec = bits("size", 3, 0, minimum=1, maximum=11)
     assert [evaluate(spec.fits(v.size), size=k) for k in range(16)] == [spec.accepts(k, xlen=64) for k in range(16)]
+
+
+def test_a_product_requests_the_scales_and_tables_its_inputs_carry():
+    grid = replace(domain, stationary="rhs")
+    groups = grid.grouped_along(v.depth, elements=n(16), step=v.tiles)
+    port = PitchedPlane(bits("addr", 9, 0), bits("jump", 5, 0), bits("count", 2, 0), beat_bytes=4)
+    scales = ScalePort("SCALES", groups, port, v.rows)
+    table = PackedTable(command="TABLE", entries=8, beat_bytes=4, count_bits=6, null_disables=True).buffer(
+        tables=5, entry_bits=3)
+    with pytest.raises(ValueError, match="null-address"):
+        replace(table, null_disables=False).at(v.book, books=v.books, bits=n(3))
+
+    fetch, fill, _ = load_ports()
+
+    def product(lhs_scales, rhs_scales, lhs_table=None):
+        a = PanelRead(v.a, fetch, PanelFormat(n(2), n(3)), scales=lhs_scales, table=lhs_table)
+        b = PanelRead(v.b, fill, PanelFormat(n(2), n(3)), scales=rhs_scales)
+        tiles = grid.paired(rows=v.p, columns=v.q, columns_per_unit=2, address_limit=v.limit)
+        return grid.output(v.c, tiles).write(a @ b)
+
+    left, right = (scales(x, shift=n(0), when=v.take) for x in (v.left, v.right))
+    book = table.at(v.book, books=v.books, bits=n(3))
+    both = product(left, right, book)
+    assert [str(x) for x in both.side_addresses] == ["book", "left", "right"]
+    assert {"SCALES", "TABLE"} <= set(both.fetch(requires=()).counts)
+    assert not {"SCALES", "TABLE"} & set(product(None, None).fetch(requires=()).counts)
+    with pytest.raises(ValueError, match="both inputs through one port"):
+        product(left, None).fetch(requires=())
+    with pytest.raises(ValueError, match="both inputs through one port"):
+        _ = product(left, replace(scales, command="OTHER")(v.right, shift=n(0), when=v.take)).scales
+    with pytest.raises(ValueError, match="starts from zero"):
+        _ = both.seed
+
+
+def test_the_product_setting_is_the_one_instruction_whose_fields_select_it():
+    isa = InstructionCatalog()
+    with pytest.raises(ValueError, match="one setting"):
+        isa.product_setting("LAUNCH")
+    fields = SourceRegisters(rs1=packed(kind=2))
+    for name in ("SET", "ALSO"):
+        isa.instructions.append(Instruction(name, word(0x0B), 0, [Form("mode", "select", fields, cases=(InstructionCase([]),))]))
+    isa.issue.entries["LAUNCH", None] = {"reductions": {"select": [["last", "mode", "kind"]]}}
+    with pytest.raises(ValueError, match="one setting"):
+        isa.product_setting("LAUNCH")
+    del isa.instructions[1]
+    assert isa.product_setting("LAUNCH").name == "SET"
