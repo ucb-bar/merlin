@@ -61,12 +61,6 @@ class NarrowDot:
     def dropped(self) -> int:
         return self.accumulator.fraction_bits - self.operand.fraction_bits
 
-    def exact_pack(self, word: int, scale: int) -> bool:
-        exponent = self.accumulator.exponent(word)
-        low, high = self.pack_exponents
-        normal = 0 < exponent < self.accumulator.exponent_mask and low <= exponent - scale <= high
-        return 0 <= scale <= self.max_scale and (word == 0 or (normal and word & ((1 << self.dropped) - 1) == 0))
-
     def widen(self, word: int) -> int:
         return word << (self.readout.bits - self.accumulator.bits)
 

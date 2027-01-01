@@ -48,18 +48,6 @@ class BlockLimits:
         if self.rename_slots is not None and (type(self.rename_slots) is not int or self.rename_slots <= 0):
             raise ValueError("expected a positive number of rename slots")
 
-    def resident_limit(self, warps: int, shared_bytes: int) -> int:
-        """Upper bound under just the warp and shared memory constraints."""
-        self.check(warps)
-        if type(shared_bytes) is not int or shared_bytes < 0:
-            raise ValueError("expected nonnegative shared bytes")
-        limit = self.max_warps // warps
-        if not shared_bytes:
-            return limit
-        if self.shared is None:
-            raise ValueError("unspecified shared capacity")
-        return min(limit, self.shared.capacity // self.shared.stride(shared_bytes))
-
     def check(self, warps: int) -> None:
         if type(warps) is not int or not 1 <= warps <= self.max_warps:
             raise ValueError("invalid warp occupancy")

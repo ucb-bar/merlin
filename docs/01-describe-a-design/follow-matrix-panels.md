@@ -29,8 +29,8 @@ loop.require(managed, ScaleWindow.load.fits(rows=rows))
 ```
 
 For Gemmini the loop bounds count tiles. A spans I and K, B spans K and
-J, and the seed D and destination C span I and J. Each source register
-pair carries two bases or two strides in the order declared by the ISA.
+J, and the seed D and destination C span I and J. A setup word unpacks
+into its fields, `rs1` before `rs2`, so each base meets its own stride.
 
 ```python
 loop = self.isa.registers("LOOP_WS")
@@ -40,8 +40,8 @@ grid = ctrl.MatrixLayout(
     bounds={"i": bounds.max_i, "j": bounds.max_j, "k": bounds.max_k},
     padding=(bounds.pad_i, bounds.pad_j, bounds.pad_k),
 )
-lhs, rhs = ctrl.panel_pair(loop.operands, loop.operand_strides)
-seed, out = ctrl.panel_pair(loop.result, loop.result_stride)
+lhs, rhs = zip(loop.operands, loop.operand_strides, strict=True)
+seed, out = zip(loop.result, loop.result_stride, strict=True)
 MVIN, MVIN2, MVIN3 = grid.loads(self.rows.load_ports)
 A = MVIN("A", lhs, v.skip_load_a, transpose=v.transpose_a)
 B = MVIN2("B", rhs, v.skip_load_b, transpose=v.transpose_b, trim=False)
@@ -68,8 +68,8 @@ unpacks the last two by source register order.
 ```python
 loop = self.isa.registers("LOOP_CONV_WS")
 image, tile, kernel, layout = loop.image, loop.tile, loop.kernel, loop.strides
-bias, source = ctrl.register_pair(loop.inputs)
-weights, destination = ctrl.register_pair(loop.outputs)
+bias, source = loop.inputs
+weights, destination = loop.outputs
 ```
 
 For `LOOP_CONV_WS`, both designs bind the input image `X`, filter `W`,

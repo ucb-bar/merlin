@@ -218,6 +218,11 @@ def compiler_plan(system: System) -> Record:
                 raise ValueError("a collective requires a coordinator and a launch callback")
             if rule.instruction not in dict(issuer.barriers):
                 raise ValueError("collective requires an available barrier instruction")
+            copies = sum(issuer in core.components for core in system.cores)
+            limits = getattr(dict(issuer.families).get(issuer.callback.engine), "block", None)
+            if limits and copies > 1 and (
+                    limits.barrier_scope != "cluster" or limits.max_participants < copies * limits.max_warps):
+                raise ValueError("the barrier does not cover every warp of the cluster")
         for link in fabric.handoffs:
             if {link.source, link.destination} - roles:
                 raise ValueError("unknown handoff endpoint")

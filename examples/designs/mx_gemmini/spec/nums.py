@@ -159,7 +159,7 @@ class Packing:
     direct = direct_fp6(v.out_format, flag.uselut)
     separate = flag.bf16 | primary_fp8 | direct
     # A live codebook can turn FP8 output into sub-byte indices.
-    byte_codes = direct | all_of(v.out_format == MX_FP8, ~flag.alt, formulas.UNKNOWN)
+    byte_codes = direct | (primary_fp8 & formulas.UNKNOWN)
 
     @staticmethod
     def formats(mode: Fields) -> Equations:

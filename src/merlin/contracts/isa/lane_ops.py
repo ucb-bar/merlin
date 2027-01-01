@@ -306,10 +306,6 @@ class WarpOp(Enum):
     def spawns(self) -> bool:
         return self in (WarpOp.SPAWN_FIRST, WarpOp.SPAWN_ALL)
 
-    def __call__(self, *operands: Operand) -> PortEffect:
-        """Bind a branch, jump or status read in architectural operand order."""
-        return PortEffect(self, operands)
-
     def taken(self, left: int, right: int, bits: int) -> bool:
         if not self.conditional:
             raise ValueError("expected a conditional transfer")
@@ -373,12 +369,31 @@ class WarpControl:
         return PortEffect(WarpOp.SPAWN_FIRST if lanes == "first" else WarpOp.SPAWN_ALL, (count, entry))
 
     @staticmethod
+    def branch(taken: Literal["eq", "ne", "lt", "ge", "ltu", "geu"], lhs: RegisterOperand, rhs: RegisterOperand,
+               offset: Operand) -> PortEffect:
+        """The software target names the active threads that decide."""
+        return PortEffect(WarpOp[taken.upper()], (lhs, rhs, offset))
+
+    @staticmethod
+    def jump(link: RegisterOperand, offset: Operand, *, base: RegisterOperand | None = None) -> PortEffect:
+        """Relative to the PC, or to the leader's base register. Active threads keep the return address."""
+        return PortEffect(WarpOp.JUMP, (link, offset)) if base is None else PortEffect(WarpOp.INDIRECT, (link, base, offset))
+
+    @staticmethod
+    def pc_relative(target: RegisterOperand, offset: Operand) -> PortEffect:
+        return PortEffect(WarpOp.PC_RELATIVE, (target, offset))
+
+    @staticmethod
+    def active_mask(target: RegisterOperand) -> PortEffect:
+        return PortEffect(WarpOp.ACTIVE, (target,))
+
+    @staticmethod
     def activate(mask: RegisterOperand) -> PortEffect:
         return PortEffect(MaskOp.SET, (mask,))
 
     @staticmethod
-    def barrier(selector: RegisterOperand, count: RegisterOperand, *, id_shift: int,
-                contexts: int = 1, slots: int | None = None, drains: tuple[str, ...] = ()) -> PortEffect:
+    def barrier(selector: RegisterOperand, count: RegisterOperand, *, id_shift: int, drains: tuple[str, ...],
+                contexts: int, slots: int | None = None) -> PortEffect:
         from .collective import LocalBarrier
 
         rule = LocalBarrier(selector.name, count.name, id_shift, drains, contexts, slots)

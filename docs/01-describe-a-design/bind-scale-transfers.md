@@ -28,11 +28,11 @@ MVIN, MVIN2, MVIN3 = DMA.loads(self.load_ports("MVIN"))
 scales = SCALES.port(self.isa, self.blocks, rows=v.scale_rows)
 A = MVIN(
     v.A, transpose=v.transpose_a, scales=scales(v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded),
-    table=HALF_TABLES.at(v.A_lut, books=v.act_books, bits=v.lut_bits_a),
+    table=HALF_TABLES.at("activation codebooks", v.A_lut, books=v.act_books, bits=v.lut_bits_a),
 )
 B = MVIN2(
     v.B, transpose=v.transpose_b, trim=False, scales=scales(v.B_scale, shift=v.narrow_type, when=v.scale_managed),
-    table=HALF_TABLES.at(v.B_lut, books=v.weight_books, bits=v.lut_bits_b),
+    table=HALF_TABLES.at("weight codebooks", v.B_lut, books=v.weight_books, bits=v.lut_bits_b),
 )
 D = MVIN3(v.D, narrow=v.low_d, requires=v.bias_width_matches)
 C = self.domain.output(v.C, self.tiles)

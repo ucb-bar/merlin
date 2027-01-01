@@ -7,10 +7,8 @@ from .config import CONFIG
 from .isa_encoding import SIGNALS, WAITS, VtaEncoding
 
 
-class VtaISA(InstructionCatalog):
+class VtaISA(InstructionCatalog, encoding=VtaEncoding):
     configuration = CONFIG
-    encoding = VtaEncoding
-    port = encoding.port
 
     load, compute, store = Queue("load"), Queue("compute"), Queue("store")
     pipeline = Pipeline(
@@ -22,10 +20,10 @@ class VtaISA(InstructionCatalog):
             byteorder="little", padding=("top", "bottom", "left", "right"),
         ),
         routes=(
-            load.read("LOAD", "input", select=encoding.inputs, layout="padded"),
-            load.read("LOAD", "weight", select=encoding.weights),
-            compute.read("LOAD", "microcode", select=encoding.microcode, layout="linear"),
-            compute.read("LOAD", "acc", select=encoding.sums, layout="padded"),
+            load.read("LOAD", "input", select=VtaEncoding.inputs, layout="padded"),
+            load.read("LOAD", "weight", select=VtaEncoding.weights),
+            compute.read("LOAD", "microcode", select=VtaEncoding.microcode, layout="linear"),
+            compute.read("LOAD", "acc", select=VtaEncoding.sums, layout="padded"),
 
             compute.execute("GEMM"),
             compute.execute("ALU"),

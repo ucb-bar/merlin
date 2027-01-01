@@ -14,6 +14,7 @@ from ..indexed import Equation
 from ..isa.collective import LocalBarrier
 from ..isa.lane_memory import LaneFence, LaneTransfer
 from ..isa.policy import form_restrictions
+from ..isa.tile_words import overlapping
 from ..kernels import identity, kernels
 from ..model import Design
 from ..numerics.identity import contracts
@@ -65,6 +66,7 @@ class Component:
     barriers: tuple[tuple[str, LocalBarrier], ...] = ()
     _snapshot: str | None = None
     _mappings: tuple[tuple[str, str], ...] = ()
+    _words: tuple[tuple[int, int], ...] = ()
 
     @property
     def bound(self) -> bool:
@@ -102,6 +104,7 @@ class Component:
             barriers=tuple((m["id"], LocalBarrier.read(m)) for m in available if "local_barrier" in m),
             modes=tuple((modes or {}).items()), callback=callback, _snapshot=canonical_sha256(implementation),
             _mappings=tuple((k, v["semantics_sha256"]) for k, v in contracts(design).items()),
+            _words=tuple((m["mask"], m["match"]) for m in design.isa["instructions"] if m["width"] == 32),
         )
 
     @classmethod
@@ -229,6 +232,9 @@ class Core:
         for c in self.components:
             if c.tile and modes.get(c.tile.role, {}).get(c.tile.engine) != c.tile.vector:
                 raise ValueError(f"{self.name}: matrix operands need the co-located vector geometry")
+        tiles = [word for c in self.components if c.tile and c.tile.unit.encoding for word in c.tile.unit.encoding.words]
+        if overlapping(tiles, [word for c in self.components for word in c._words]):
+            raise ValueError(f"{self.name}: a tile word repeats another instruction word")
         while remaining:
             ready = {role for role, deps in remaining.items() if not deps}
             if not ready:

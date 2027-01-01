@@ -49,13 +49,6 @@ def validate_control(rule: Record, fields: set[str]) -> None:
         raise ValueError("unknown or repeated control field")
 
 
-def vacancy(capacity: int, occupied: int) -> int:
-    """The query bypasses the queue and does not consume a slot."""
-    if type(capacity) is not int or type(occupied) is not int or not 0 <= occupied <= capacity or not capacity:
-        raise ValueError("invalid queue occupancy")
-    return capacity - occupied
-
-
 def counter_access(rule: Record, args: dict[str, int], *, driver: str = "") -> Record:
     """Resolve the selected register, read phase and state updates without inventing live counts."""
     index = args[rule["index"]]

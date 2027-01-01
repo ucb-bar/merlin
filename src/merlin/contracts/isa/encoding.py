@@ -141,6 +141,7 @@ def fields(rows: Iterable[tuple[str, int, int] | tuple[str, int, int, Record]]) 
 
 def validate_modes(modes: Iterable[Record]) -> None:
     names = set()
+    words: list[tuple[int, int, int]] = []
     for index, mode in enumerate(modes):
         name, width, mask, match = mode["id"], mode["width"], mode["mask"], mode["match"]
         if (name in names or not isinstance(name, str) or not name or type(mode["priority"]) is not int
@@ -149,6 +150,9 @@ def validate_modes(modes: Iterable[Record]) -> None:
                 or type(match) is not int or not 0 <= match <= mask < 1 << width or match & mask != match):
             raise ValueError("invalid instruction name, priority, width, mask or match")
         names.add(name)
+        if any(width == size and (match ^ other) & mask & fixed == 0 for size, fixed, other in words):
+            raise ValueError(f"overlapping instruction {name}")
+        words.append((width, mask, match))
         validate_fields(mode.get("operands", ()), width, fixed_mask=mask)
         _validate_padding(mode)
         for key in register_effects(mode):

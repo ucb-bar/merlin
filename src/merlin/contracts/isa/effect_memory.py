@@ -32,7 +32,6 @@ from dataclasses import dataclass
 
 from merlin.contracts.isa.access import StridedBytes
 from merlin.contracts.isa.effect_expression import EffectError, Expr
-from merlin.contracts.isa.indexed import AccessMap
 
 MAX_BYTES = 1 << 24  # a larger footprint is treated as unbounded
 MAX_RANGES = 1 << 16  # as is one of more separate byte ranges
@@ -88,7 +87,6 @@ class Region:
     elements: tuple = ()  # overrides the footprint's
     unbounded: str | None = None  # why the bytes it writes cannot be bounded, when it applies
 
-    index: AccessMap | None = None
     cursor_reset: str | None = None
 
     def exprs(self):
@@ -123,12 +121,6 @@ class Region:
                 terms[key] = expr(env)
                 if terms[key] is None:
                     return {"unbounded": f"{at}{key} {expr.text} is unknown"}
-        if self.index is not None:
-            try:
-                spans = self.index.runs(env, terms["row_bytes"], max_points=MAX_RANGES, max_bytes=MAX_BYTES)
-            except EffectError as error:
-                return {"unbounded": f"{at}{error}"}
-            return {**terms, "name": self.name, "points": len(spans), "spans": merged_ranges(spans)}
         repeat = []
         for count, stride in self.repeat:
             c, s = count(env), stride(env)
@@ -200,7 +192,7 @@ class Footprint:
     def names(self) -> set[str]:
         exprs = [e for e in (self.when, self.requires) if e] + [c for c, _, _ in self.elements if c]
         exprs += [e for r in self.regions for e in r.exprs()] + [e for _, e in self.values]
-        return set().union(*(e.names for e in exprs), *(r.index.names for r in self.regions if r.index))
+        return set().union(*(e.names for e in exprs))
 
     def evaluate(self, env: dict, mask: int, *, cursors: WriteCursors | None = None) -> dict:
         """Bound possible accesses. A standalone equation assumes the cursor is at its origin."""
@@ -233,8 +225,7 @@ class Footprint:
             if r["spans"]:
                 spans = [(r["address"] + lo, r["address"] + hi) for lo, hi in r.pop("spans")]
                 if any(lo < 0 or hi > mask + 1 for lo, hi in spans):
-                    kind = "indexed " if region.index else ""
-                    return {"unbounded": f"{region.name or self.command}: {kind}address wraps"}
+                    return {"unbounded": f"{region.name or self.command}: address wraps"}
                 ranges += spans
                 if region.cursor_reset:
                     r["coverage"] = "upper_bound"
@@ -264,7 +255,7 @@ def _elements(rows, names: set, formats: dict, where: str) -> tuple:
 
 _FOOTPRINT_KEYS = {"when", "requires", "element_bytes", "regions", "values"}
 _REGION_KEYS = {"name", "when", "requires", "element_bytes", "address", "row_bytes", "rows", "row_stride", "repeat",
-                "unbounded", "index", "cursor_reset"}
+                "unbounded", "cursor_reset"}
 
 
 def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: AbstractSet[str] = frozenset(),
@@ -317,11 +308,6 @@ def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: Abst
             scope = own | ({"element_bytes"} if elements or mine else set())
             exprs = {k: Expr(r[k], scope) for k in ("address", "row_bytes", "rows", "row_stride", "when", "requires") if k in r}
             repeat = tuple((Expr(c, scope), Expr(s, scope)) for c, s in r.get("repeat", ()))
-            index = None
-            if "index" in r:
-                if "repeat" in r or "rows" in r:
-                    raise EffectError(f"{where}: indexed and strided layouts cannot be combined")
-                index = AccessMap.compile(r["index"], scope)
             reset = r.get("cursor_reset")
             if "cursor_reset" in r:
                 command, _, field = reset.partition(".") if isinstance(reset, str) else ("", "", "")
@@ -331,7 +317,7 @@ def footprints(doc: dict, layouts: dict, patterns: set[str], design, names: Abst
                     raise EffectError(f"{where}: expected a single-bit cursor reset field")
             regions.append(Region(
                 r.get("name"), exprs["address"], exprs["row_bytes"], exprs.get("rows"), exprs.get("row_stride"),
-                when=exprs.get("when"), requires=exprs.get("requires"), index=index, repeat=repeat,
+                when=exprs.get("when"), requires=exprs.get("requires"), repeat=repeat,
                 elements=mine, cursor_reset=reset,
             ))
         scope = own | ({"element_bytes"} if elements else set())

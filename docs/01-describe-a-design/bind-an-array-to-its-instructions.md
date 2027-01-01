@@ -11,7 +11,9 @@ operations on the same rows are choices for the architect.
 
 ```python
 def compute(self) -> hw.Compute:
-    return self.preloaded("matmul", MATRIX, rows=self.rows, accumulate="accumulate_destination", vector=LANES)
+    return self.preloaded(
+        "matmul", MATRIX, rows=self.rows, stationary="rhs", accumulate="accumulate_destination", vector=LANES,
+    )
 ```
 
 [MX-Gemmini](../../examples/designs/mx_gemmini/spec/sw.py) binds three

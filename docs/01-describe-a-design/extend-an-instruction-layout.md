@@ -90,22 +90,6 @@ LOOP_WS_CONFIG_BOUNDS = Command(
 )
 ```
 
-## A stable field name
-
-The six convolution setup words have identical field positions and
-widths. Existing MX exports use shorter names for 16 of the 40 fields.
-The `exported` argument preserves those spellings for recorded commands.
-Both software interfaces can read `tile.kernel_dim`.
-
-```python
-LOOP_CONV_WS_CONFIG_2 = Command(
-    17, port="tile", description="Set pooling, kernel and output tile extents.",
-    rs1=packed(pool_padding=8, pool_stride=8, pool_size=16, pool_output_columns=16, kernel_dim=16),
-    rs2=packed(channels=16, columns=16, rows=16, batches=16),
-    exported={"kernel_dim": "kernel_size"},
-)
-```
-
 Follow those controls through the [matrix sequencer](bind-scale-transfers.md).
 
 Next → [Reuse vector encodings](reuse-vector-encodings.md)

@@ -212,6 +212,33 @@ class Registers:
         return cls(**row)
 
 
+def check_views(instruction: Record, state: Record, formats: Record) -> None:
+    """A register operand names its own file and spans as many registers as its format, rows and columns need."""
+    ports = {port["field"]: port for port in instruction.get("register_operands", ())}
+    for case in instruction.get("cases", ()):
+        for tile in (*case["reads"], *case["writes"]):
+            if not isinstance(tile, dict) or tile["memory"] not in state or not isinstance(tile["at"], list):
+                continue
+            bank, port = state[tile["memory"]], ports.get(tile["at"][-1]) if tile["at"][0] == "this" else None
+            if port is None:
+                continue
+            if port["register_file"] != tile["memory"]:
+                raise ValueError(f"{instruction['id']}: {port['field']} selects {port['register_file']}, not {tile['memory']}")
+            rows = bank["rows"] if tile["rows"] is None else tile["rows"]
+            columns = bank["lanes"] if tile["columns"] is None else tile["columns"]
+            if type(rows) is not int or type(columns) is not int:
+                continue
+            row_bits = bank["lanes"] * formats[bank["format"]]["bits"]
+            needed = -(-rows // bank["rows"]) * -(-columns * formats[tile["format"] or bank["format"]]["bits"] // row_bits)
+            if port["span"] != needed:
+                raise ValueError(f"{instruction['id']}: {port['field']} has {port['span']} registers, its tile needs {needed}")
+    tiles = [tile for case in instruction.get("cases", ()) for tile in (*case["reads"], *case["writes"]) if isinstance(tile, dict)]
+    used = {(tile["memory"], node[1]) for tile in tiles for node in references(tile["at"]) if node[0] == "this"}
+    for field, port in ports.items():
+        if "cases" in instruction and port["register_file"] in state and (port["register_file"], field) not in used:
+            raise ValueError(f"{instruction['id']}: no effect uses {field} of {port['register_file']}")
+
+
 def validate_state(state: object, memories: Record, formats: Record) -> None:
     """Register rows must have a unique storage name and an integral byte footprint."""
     if not isinstance(state, dict):
@@ -374,16 +401,31 @@ def selector_cases(variants: list[Record], selector: str) -> dict[int, Record]:
     return cases
 
 
+def equation_key(write: TileWrite) -> tuple[str, ...]:
+    """Compare equations by their fields. The operands of a sum or a product commute."""
+    reads = [repr(record(source)) for source in write.value.reads]
+    if write.operation in ("add", "mul", "minimum", "maximum"):
+        reads.sort()
+    return write.operation, repr((record(write.destination), write.value.format)), *reads
+
+
 def select_tile(field: OperandField, table: type, *, numerics: Mapping[str, Record]) -> TileWrite:
-    """Issue one equation inside a command. An encoded selector without a body stays undescribed."""
+    """Issue one equation inside a command. Every named selector needs an equation or a reason why it has none."""
+    from .issue_rules import Disabled
+
     equations = {name: write for name, write in vars(table).items() if not name.startswith("_")}
-    if not equations or len(set(field.choices)) != len(field.choices) or not equations.keys() <= set(field.choices):
+    if not equations or len(equations) != len(field.choices) or equations.keys() != set(field.choices):
         raise ValueError("tile equations require distinct, matching selectors")
+    writes = {name: write for name, write in equations.items() if isinstance(write, TileWrite)}
+    if any(len(set(key[2:])) != len(key[2:]) for key in map(equation_key, writes.values())):
+        raise ValueError("an equation reads the same operand twice. Declare a unary operation, such as a square")
+    if len(set(map(equation_key, writes.values()))) != len(writes):
+        raise ValueError("two selectors have the same equation")
     selector = getattr(own, field.name)
     for index, name in enumerate(field.choices):
-        if name not in equations:
-            continue
         write = equations[name]
+        if isinstance(write, Disabled):
+            continue
         if not isinstance(write, TileWrite):
             raise TypeError(f"{name}: expected a tile write")
         if selector == index:
@@ -434,6 +476,8 @@ def results(case: Record, driver: str | None = None) -> Iterator[tuple[str | Non
 def rescale(rows: Operand | Tile, factor: Value, *, to: str, relu: bool | Value = False,
             scaler_driver: str | None = None) -> Result:
     """Multiply integers by a binary32 factor, given by its bits, round to the nearest even one and clip to a format."""
+    if isinstance(factor, (Operand, Tile)):
+        raise TypeError("a rescale factor is one number, not a tile")
     return Result("rescale", rows, factor, relu, format=to, scaler_driver=scaler_driver)
 
 

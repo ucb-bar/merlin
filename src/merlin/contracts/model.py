@@ -18,7 +18,7 @@ from .isa.encoding import validate_modes
 from .isa.lane_memory import LaneFence
 from .isa.operands import record as operand_record
 from .isa.operands import validate as validate_operands
-from .isa.operands import validate_state
+from .isa.operands import check_views, validate_state
 from .isa.policy import validate as validate_forbidden
 from .isa.setting_effects import validate as validate_issue
 from .isa.stream import stream_rules
@@ -216,6 +216,8 @@ class Design:
         if "host" in memories:
             raise ValueError("host is reserved for external storage")
         validate_state(self.isa.get("state", {}), memories, self.numerics["formats"])
+        for instruction in self.isa["instructions"]:
+            check_views(instruction, self.isa.get("state", {}), self.numerics["formats"])
         for name, address in self.software["address_spaces"].items():
             if set(address) != {"unit", "bytes_per_unit"} or not isinstance(address["unit"], str) or not address["unit"]:
                 raise ValueError(f"{name}: address spaces require a named unit and its size")

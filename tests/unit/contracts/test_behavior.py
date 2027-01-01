@@ -1,4 +1,4 @@
-"""A two-entry queue, swizzled rows and contended ports outside the bundled designs."""
+"""Contended ports, paired beats and block outputs outside the bundled designs."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -17,14 +17,10 @@ from merlin.contracts.hardware.schedule import (
     Resource,
     place,
 )
-from merlin.contracts.isa.automata import Transition, machine
 from merlin.contracts.isa.effect_memory import footprints
 from merlin.contracts.isa.effects import _record, footprint
 from merlin.contracts.isa.equations import Address, Bytes
-from merlin.contracts.isa.indexed import IndexedTransfer
 from merlin.contracts.isa.projections import BlockOutputs, LoadPort, RowDMA
-from merlin.contracts.isa.transitions import Controllers
-from merlin.testgen.qualification.protocols import controllers
 
 v = Symbols()
 
@@ -34,76 +30,6 @@ def compiled(*regions):
     layouts = {"send": SimpleNamespace(fields=[], registers={})}
     doc = _record({"send": footprint(*regions)})
     return footprints(doc, layouts, set(layouts), design, names={"count", "base", "mask"})["send"]
-
-
-def test_non_affine_transfer_against_scalar_walk():
-    patch = IndexedTransfer("swizzle", Address(v.base), ((v.y, v.count), (v.x, 8)),
-                            Bytes(v.y * 24 + 2 * (v.x ^ (v.y & v.mask))), Bytes(2), where=v.x < v.y)
-    access = compiled(patch.record())
-    assert access.names == {"base", "count", "mask"}
-    for mask in (0, 3, 7):
-        report = access.evaluate({"base": 10, "count": 8, "mask": mask}, 255)
-        got = {byte for lo, hi in report["ranges"] for byte in range(lo, hi)}
-        want = {10 + y * 24 + 2 * (x ^ (y & mask)) + b for y in range(8) for x in range(y) for b in (0, 1)}
-        assert got == want
-    for env in ({"base": 10, "count": 8}, {"base": 10, "count": 10**10, "mask": 0},
-                {"base": 255, "count": 2, "mask": 0}):
-        assert "unbounded" in access.evaluate(env, 255)
-    with pytest.raises(ValueError, match="fresh"):
-        compiled(IndexedTransfer("bad", Address(0), ((v.base, 2),), Bytes(v.base), Bytes(1)).record())
-    with pytest.raises(ValueError, match="not a field"):
-        compiled(IndexedTransfer("bad", Address(0), ((v.i, 2),), Bytes(v.j), Bytes(1)).record())
-
-
-def queue_isa():
-    def event(name, code):
-        return {"id": name, "width": 8, "encoding": "word", "priority": 0, "mask": 3, "match": code,
-                "operands": [{"name": "data", "offset": 2, "width": 2}], "operand_domains": []}
-
-    s = v.state
-    rule = machine(Transition("PUSH", {"depth": s.depth + 1, "tail": v.data}, when=s.depth < 2),
-                   Transition("POP", {"depth": s.depth - 1}, when=s.depth > 0),
-                   Transition("RESET", {"depth": 0, "tail": 0}),
-                   registers={"depth": (2, 0), "tail": (2, 0)})
-    return {"instructions": [event("PUSH", 1), event("POP", 2), event("RESET", 3)],
-            "controllers": {"PUSH": rule}}
-
-
-def test_synthesize_and_replay():
-    isa = queue_isa()
-    result = controllers(isa, {})["PUSH"]
-    assert result["status"] == "checked"
-    # 3 occupancy states x 4 tail values x (4 pushes, pop, reset).
-    assert len(result["events"]) == 72 and result["refused"] == 20
-    for event in result["events"]:
-        n = event["before"]["depth"]
-        step = event["command"]
-        if (step == "PUSH" and n == 2) or (step == "POP" and n == 0):
-            assert event["after"] is None
-        else:
-            assert event["after"]["depth"] == {"PUSH": n + 1, "POP": n - 1, "RESET": 0}[step]
-    replay = Controllers(isa)
-    assert replay.issue_word(0, 13)["after"] == {"depth": 1, "tail": 3}
-    assert replay.issue_word(1, 5)["after"] == {"depth": 2, "tail": 1}
-    with pytest.raises(ValueError, match="disabled"):
-        replay.issue_word(2, 9)
-    assert replay.issue_word(3, 2)["before"] == {"depth": 2, "tail": 1}
-    assert replay.issue_word(4, 3)["after"] == {"depth": 0, "tail": 0}
-    with pytest.raises(TimeoutError):
-        replay.machines["PUSH"].synthesize(budget=3)
-
-
-def test_machine_refuses_overlap_overflow_and_foreign_fields():
-    isa = queue_isa()
-    rules = isa["controllers"]["PUSH"]["rules"]
-    rules.append(rules[0])
-    assert "overlapping" in controllers(isa, {})["PUSH"]["reason"]
-    rules.pop()
-    rules[0]["updates"]["tail"] = 4
-    assert "overflow" in controllers(isa, {})["PUSH"]["reason"]
-    rules[0]["updates"]["tail"] = "state.unknown"
-    with pytest.raises(ValueError, match="not a field"):
-        Controllers(isa)
 
 
 def test_arbiter_and_stalled_lifetimes():

@@ -15,6 +15,7 @@ from merlin.contracts.isa.contraction import (
 from merlin.contracts.isa.effect_expression import Expr
 from merlin.contracts.isa.effects import footprint
 from merlin.contracts.isa.equations import Equations, LoopInputs
+from merlin.contracts.isa.fields import packed
 from merlin.contracts.isa.rocc import (
     Command,
     InstructionCatalog,
@@ -22,7 +23,8 @@ from merlin.contracts.isa.rocc import (
     bits,
     word,
 )
-from merlin.contracts.isa.sequence import Schedule, Stage, invalidates
+from merlin.contracts.isa.rocc_binding import Fields
+from merlin.contracts.isa.sequence import Schedule, Stage
 from merlin.contracts.isa.spatial import PoolWindow
 from merlin.contracts.isa.stencil import (
     Bias,
@@ -43,19 +45,17 @@ def value(expr, **env):
     return Expr(str(expr), set(env))(env)
 
 
-def test_setup_port_keeps_the_published_field_name():
+def test_setup_port_names_the_fields_of_its_command():
     class Stream:
         rocc = word(0x0B)
-        LIMIT = Command(2, port="limit", rs1=(bits("rows", 7, 0),), exported={"rows": "height"})
+        LIMIT = Command(2, port="limit", rs1=(bits("rows", 7, 0),))
         START = Command(3, SourceRegisters(), description="Start streaming.")
 
     isa = InstructionCatalog(encoding=Stream())
     isa.sequencer(Stream, launch=Stream.START, slots=3)
-    assert str(isa.registers("START").limit.rows) == "LIMIT.height"
+    assert str(isa.registers("START").limit.rows) == "LIMIT.rows"
     with pytest.raises(TypeError, match="second"):
         isa.sequencer(Stream, launch=Stream.START, slots=3, second=Stream.LIMIT)
-    with pytest.raises(ValueError, match="field names"):
-        Command(2, port="limit", rs1=(bits("rows", 7, 0),), exported={"size": "height"})
 
 
 def test_flags_and_integer_masks_use_different_operators():
@@ -106,7 +106,7 @@ def test_launch_scope_and_decoder_names_are_checked():
         when = v.length > 0
         constants = Equations()
         counts = Equations(stages.uniform(v.length, Formula.constant(2)), BURST=v.words)
-        overwrites = invalidates((v.SET, 1))
+        overwrites = (v.SET, 1),
 
         def schedule(self, r):
             inputs = LoopInputs(shape={"length": r.primary.size})
@@ -130,7 +130,7 @@ def test_launch_scope_and_decoder_names_are_checked():
     with pytest.raises(ValueError, match="sequencer launch"):
         isa.registers("COPY")
     with pytest.raises(ValueError, match="repeated"):
-        invalidates((v.SET, 1), (v.SET, v.write))
+        replace(launch, overwrites=((v.SET, 1), (v.SET, v.write))).invalidated()
 
     class Collision:
         rocc = word(0x0B)
@@ -195,17 +195,19 @@ def test_stencil_reuse_with_and_without_a_pool_stage():
         out.write(convolution)
     with pytest.raises(ValueError, match="without pooling"):
         out.write(pooled).channels_last()
+    output = Fields(SourceRegisters(packed("batches", "rows", "columns", "channels", width=8)), scope="TILE")
+    filters = Fields(SourceRegisters(packed("y", "x", "z", width=8)), scope="KERNEL")
     tile = Stencil(
-        tile={"batches": v.batch, "rows": v.h, "columns": v.w, "channels": v.depth},
-        reduction={"y": v.kh, "x": v.kw, "z": v.c},
+        tile=tuple(output), reduction=tuple(filters),
         product=out.write(pooled),
         batch=v.batch,
         before_pool=(v.raw_h, v.raw_w),
         counter_bits=10,
         offset_bits=16,
     )
-    with pytest.raises(ValueError, match="distinct reduction"):
-        replace(tile, reduction={"y": v.kh, "x": v.kw, "rows": v.c})
+    for wrong in ((filters.y, filters.x, output.rows), (filters.y, filters.x), (filters.y, filters.x, v.depth)):
+        with pytest.raises(ValueError, match="distinct fields"):
+            replace(tile, reduction=wrong)
     def visits(**inputs):
         return Visits(tuple(tuple(value(x, **inputs) for x in (axis.extent, *axis.pattern))
                             for axis in tile.visits(4)))
@@ -280,7 +282,7 @@ def test_setup_roles_declared_at_the_instruction_follow_their_command():
         when = v.length > 0
         constants = Equations()
         counts = Equations(ISSUE=v.length)
-        overwrites = invalidates()
+        overwrites = ()
 
         def schedule(self, r):
             inputs = LoopInputs(shape={"length": r.size.n, "start": r.offset.n})
@@ -314,8 +316,7 @@ def test_setup_roles_declared_at_the_instruction_follow_their_command():
 
 
 def test_window_copies_respect_partition_boundaries_and_row_width():
-    from merlin.contracts.controllers import WindowCopies
-    from merlin.contracts.isa.access import LocalTiles
+    from merlin.contracts.isa.access import LocalTiles, WindowCopies
 
     shape = WindowCopies(partitions=3)
     for row in range(24):

@@ -2,23 +2,42 @@
 
 import pytest
 
-from merlin.contracts.architecture import Execution, Halt, IssueSelectors
+from merlin.contracts.architecture import Execution, Halt
 from merlin.contracts.hardware.schedule import Issue, place
+from merlin.contracts.isa import rocc
 from merlin.contracts.isa.fields import bits
+from merlin.contracts.isa.rocc import Command, word
 from merlin.contracts.isa.rv32 import RV32I, Commands, InstructionCatalog
 
 
 def test_selector_contention_and_dependency_are_separate_checks():
-    ports = IssueSelectors(("decode", "copy"), source="Example arbitration logic")
+    class Layout:
+        rocc = word(0x0B)
+        SET = Command(1, rs1=(bits("value", 4, 0),))
+
+    isa = rocc.InstructionCatalog(encoding=Layout)
+    isa.family(Layout.rocc)(Layout.SET, "Update the destination")
+
+    def fenced(*queues, arbitration="Example arbitration logic"):
+        return Execution.fenced(
+            isa, ingress="host", source="test", visibility="Fence", ordered={"state": (isa.step("SET"),)},
+            queues=queues, arbitration=arbitration,
+        )
+
+    execution = fenced("decode", "copy")
+    assert execution.protocol["issue_selectors"]["resources"] == ["issue.decode", "issue.copy"]
+    ports = execution.resources
     first = Issue("first", "issue.decode", start=0, occupancy=1, completion=4)
     other = Issue("other", "issue.copy", start=0, occupancy=1, completion=3)
-    place({}, ports.resources, (first, other), ())
+    place({}, ports, (first, other), ())
     with pytest.raises(ValueError, match="is busy"):
-        place({}, ports.resources, (first, Issue("second", "issue.decode", 0, 1, 3)), ())
+        place({}, ports, (first, Issue("second", "issue.decode", 0, 1, 3)), ())
     with pytest.raises(ValueError, match="preceding completion"):
-        place({}, ports.resources, (first, Issue("second", "issue.copy", 2, 1, 3, after=("first",))), ())
-    with pytest.raises(ValueError, match="distinct"):
-        IssueSelectors(("same", "same"), source="Example")
+        place({}, ports, (first, Issue("second", "issue.copy", 2, 1, 3, after=("first",))), ())
+    for queues, source in ((("same", "same"), "Example"), (("alone",), "Example"), (("one", "two"), "")):
+        with pytest.raises(ValueError, match="distinct named issue queues"):
+            fenced(*queues, arbitration=source)
+    assert not fenced().resources
 
 
 def test_scalar_instruction_cannot_become_a_completion_event():

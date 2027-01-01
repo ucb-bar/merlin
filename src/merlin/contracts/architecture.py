@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from functools import cached_property
@@ -154,7 +154,7 @@ class VectorUnit:
         *,
         width: int,
         rows: int,
-        simd: SIMD | None = None,
+        simd: int | None = None,
         arithmetic: LaneRules,
         equations: Iterable[Callable[..., None]],
         internal: tuple[str, ...] = (),
@@ -191,7 +191,7 @@ class VectorUnit:
         if set(auxiliary) - mappings.keys():
             raise ValueError("unknown auxiliary mapping")
         programs = row_programs(operations, equations)
-        return cls(mappings, programs, (*auxiliary, *arithmetic.composites), Vector(width, simd))
+        return cls(mappings, programs, (*auxiliary, *arithmetic.composites), Vector(width, None if simd is None else SIMD(simd)))
 
     def engine(self, name: str) -> Engine:
         return Engine(
@@ -211,6 +211,9 @@ class Compute:
     def __post_init__(self) -> None:
         if len({m.name for m in self.indexed}) != len(self.indexed):
             raise ValueError("duplicate indexed mapping")
+        codes = [(m.instruction, *m.program.select) for m in self.indexed if m.program and m.program.select]
+        if len(set(codes)) != len(codes):
+            raise ValueError("two kernels share a selector code")
         if len({m.name for m in self.matrix}) != len(self.matrix):
             raise ValueError("duplicate matrix mapping")
 
@@ -237,6 +240,9 @@ class Compute:
         return Engine(name, tuple(kernel.name for kernel in self.indexed))
 
 
+StoreWriters = Mapping[str, tuple[Step, ...]]
+
+
 @dataclass(frozen=True)
 class Halt:
     byte_offset: int
@@ -248,49 +254,24 @@ class Halt:
             raise ValueError("expected a readable halt bit")
 
 
-class StoreUpdates:
-    """Host commands that write state read by the store path, optionally guarded by field constants."""
+def _store_updates(isa: rocc.InstructionCatalog, writers: StoreWriters) -> Record:
+    """Bind the host commands that write each state read by the store path."""
+    def writer(step: Step) -> Record:
+        op = step.instruction
+        if not isinstance(op, rocc.Instruction) or isa[op.name] is not op:
+            raise ValueError("store writer belongs to another catalog")
+        if step.form is None:
+            raise ValueError(f"missing form for store writer {op.name}")
+        form = op.payload(step.form)
+        for key, value in step.controls.items():
+            f = form.registers[key]
+            if not f.accepts(value, xlen=op.form.xlen):
+                raise ValueError(f"invalid store writer guard {key}={value}")
+        return {"instruction": op.name, "form": form.name, "when": dict(step.controls)}
 
-    def __init__(self, **writers: Step | tuple[Step, ...]) -> None:
-        self.states = {name: steps if isinstance(steps, tuple) else (steps,) for name, steps in writers.items()}
-        if not self.states or any(not name.isidentifier() or not steps for name, steps in self.states.items()):
-            raise ValueError("expected a named store state and at least one writer")
-
-    def bind(self, isa: rocc.InstructionCatalog) -> Record:
-        def writer(step: Step) -> Record:
-            op = step.instruction
-            if not isinstance(op, rocc.Instruction) or isa[op.name] is not op:
-                raise ValueError("store writer belongs to another catalog")
-            if step.form is None:
-                raise ValueError(f"missing form for store writer {op.name}")
-            form = op.payload(step.form)
-            for key, value in step.controls.items():
-                f = form.registers[key]
-                if not f.accepts(value, xlen=op.form.xlen):
-                    raise ValueError(f"invalid store writer guard {key}={value}")
-            return {"instruction": op.name, "form": form.name, "when": dict(step.controls)}
-
-        return {name: [writer(step) for step in steps] for name, steps in self.states.items()}
-
-
-@dataclass(frozen=True)
-class IssueSelectors:
-    """Independent queue selectors can each grant at most one request per arbitration cycle.
-    A grant still requires satisfied dependencies, downstream readiness and resource capacity.
-    """
-
-    queues: tuple[str, ...]
-    source: str
-
-    def __post_init__(self) -> None:
-        if not self.source.strip() or len(self.queues) < 2 or len(set(self.queues)) != len(self.queues):
-            raise ValueError("expected a source and distinct independent issue queues")
-        if not all(q.isidentifier() for q in self.queues):
-            raise ValueError("expected named issue queues")
-
-    @property
-    def resources(self) -> tuple[Resource, ...]:
-        return tuple(Resource(f"issue.{q}") for q in self.queues)
+    if any(not name.isidentifier() or not steps for name, steps in writers.items()):
+        raise ValueError("expected a named store state and at least one writer")
+    return {name: [writer(step) for step in steps] for name, steps in writers.items()}
 
 
 class RowEvent(Enum):
@@ -316,14 +297,15 @@ class Execution:
     @classmethod
     def fenced(
         cls, isa: rocc.InstructionCatalog, *, ingress: str, visibility: str, source: str,
-        ordered: StoreUpdates, dispatched: StoreUpdates | None = None, selectors: IssueSelectors | None = None,
-        row_writers: RowWriters | None = None,
+        ordered: StoreWriters, dispatched: StoreWriters | None = None, queues: tuple[str, ...] = (),
+        arbitration: str = "", row_writers: RowWriters | None = None,
     ) -> Execution:
-        """Order state with the stores that read it. Dispatch-time changes bypass that ordering."""
+        """Order state with the stores that read it. Dispatch-time changes bypass that ordering.
+        Each queue can grant one request per cycle, subject to dependencies and readiness.
+        """
         if not all(isinstance(v, str) and v.strip() for v in (source, ingress, visibility)):
             raise ValueError("expected a source for store ordering, ingress and visibility")
-        updates = ordered.bind(isa)
-        immediate = dispatched.bind(isa) if dispatched is not None else {}
+        updates, immediate = _store_updates(isa, ordered), _store_updates(isa, dispatched or {})
         if updates.keys() & immediate.keys():
             raise ValueError("store state cannot be both ordered and dispatch-time")
         description = f"Stores observe updates to {', '.join(updates)} in program order."
@@ -341,10 +323,12 @@ class Execution:
         }
         if row_writers is not None:
             protocol["row_writers"] = asdict(row_writers)
-        if selectors is None:
+        if not queues:
             return cls(protocol)
-        resources = selectors.resources
-        protocol["issue_selectors"] = {"source": selectors.source, "resources": [r.name for r in resources]}
+        if len(queues) < 2 or len(set(queues)) != len(queues) or not all(q.isidentifier() for q in queues) or not arbitration:
+            raise ValueError("expected distinct named issue queues and the source of their arbitration")
+        resources = tuple(Resource(f"issue.{q}") for q in queues)
+        protocol["issue_selectors"] = {"source": arbitration, "resources": [r.name for r in resources]}
         return cls(protocol, resources=resources)
 
     @classmethod
@@ -658,10 +642,10 @@ class SystolicArchitecture(Architecture[ArrayConfig, CatalogT]):
         return Compute(tuple(products))
 
     def preloaded(
-        self, name: str, arithmetic: str, *, rows: ScaledRows,
+        self, name: str, arithmetic: str, *, rows: ScaledRows, stationary: Literal["rhs"],
         accumulate: str, vector: Iterable[str] = (), result: Record | None = None,
     ) -> Compute:
-        """A square, weight-stationary array with raw and scaled readout of the same accumulator."""
+        """A square array with raw and scaled readout of the same accumulator."""
         if rows.isa is not self.isa:
             raise ValueError("expected row commands from this catalog")
         if result is None:
@@ -670,7 +654,7 @@ class SystolicArchitecture(Architecture[ArrayConfig, CatalogT]):
                 raise ValueError("declare the result format for a non-integer accumulator")
             result = signed_result(fmt.bits)
         sums = self.memory["accumulator"]
-        array = SystolicArray(tile=rows.weights.holds.lanes, arithmetic=arithmetic, stationary="rhs")
+        array = SystolicArray(tile=rows.weights.holds.lanes, arithmetic=arithmetic, stationary=stationary)
         product = rows.mapping(
             name, product=array, operand=self.memory["scratchpad"], accumulator=sums,
             accumulate=accumulate, result=result,

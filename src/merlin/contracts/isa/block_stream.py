@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 
 from ..formulas import Formula, all_of
@@ -10,7 +11,7 @@ from ..hardware.storage import TileEntry
 from ..numerics.blocks import BlockScale, PackedFormat
 from ..programming import SoftwareTarget
 from ..views import Record
-from .effects import action
+from .effects import action, requires
 from .equations import Equations
 from .host_interface import BlockPort, HostInterface, PlaneLoad, constrained
 from .matrix import PlaneReads
@@ -106,7 +107,7 @@ class ResidentProduct:
 
     controller: Schedule
     settings: tuple[str, ...]
-    when: dict[str, list[int]]
+    when: Mapping[str, int]
     accumulate: Formula
     destination: Formula
     advance: Formula
@@ -144,7 +145,8 @@ class ResidentProduct:
 
         product = action(
             "product", accumulate=operand(self.accumulate), destination=operand(self.destination),
-            advance=operand(self.advance), tiled=operand(self.tiled), when=constrained(launch, self.when),
+            advance=operand(self.advance), tiled=operand(self.tiled),
+            when=constrained(launch, requires("", **self.when)),
         )
         launches = Launches.bind(bus.isa.controllers, bus.stages, **loops)
         bus.commands.launch(launches, settings=settings, operand_only=(name,), **{name: product})

@@ -33,6 +33,7 @@ class LocalAddress(BitLayout):
 class MeshTile(LocalAddress):
     columns = bits(32, width=COUNT_BITS, maximum=cfg.mesh_dim)
     rows    = bits(48, width=COUNT_BITS, maximum=cfg.mesh_dim)
+    # gemmini.h passes GARBAGE_ADDR for an absent mesh operand. Transfers require zero padding.
     absent  = 0xFFFFFFFF
 
 

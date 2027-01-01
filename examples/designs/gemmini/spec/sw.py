@@ -28,7 +28,9 @@ class GemminiSoftware(hw.SystolicArchitecture[GemminiConfig, GemminiISA]):
     whole_rows = True
 
     def compute(self) -> hw.Compute:
-        array = self.preloaded("matmul", MATRIX, rows=self.rows, accumulate="accumulate_destination", vector=LANES)
+        array = self.preloaded(
+            "matmul", MATRIX, rows=self.rows, stationary="rhs", accumulate="accumulate_destination", vector=LANES,
+        )
         (matmul,), scaled = array.matrix, array.readouts["matmul"]
         # One read writes the 32-bit value unchanged, or activates and scales it, then saturates to 8 bits.
         # No single read wraps a value or returns a rectified one that is wider than 8 bits.
@@ -50,7 +52,7 @@ class GemminiSoftware(hw.SystolicArchitecture[GemminiConfig, GemminiISA]):
         return ctrl.RowInterface(
             host=HOST, rows=self.rows, preload="preload",
             width=v.sw.mesh_dim, address_bits=v.config.DMA_ADDRESS_BITS, copy_fields=("shrink", "scale_bits"),
-            window=ctrl.WindowCopies(partitions=2), broadcast_zero_stride=True, zero_is_period=True,
+            window_partitions=2, broadcast_zero_stride=True, zero_is_period=True,
             controls=("CLKGATE_EN", "COUNTER_OP"), moves=("STORE_SPAD",),
             controllers={"LOOP_WS": self.matrix(), "LOOP_CONV_WS": self.convolution()},
         )
@@ -87,8 +89,8 @@ class GemminiSoftware(hw.SystolicArchitecture[GemminiConfig, GemminiISA]):
             bounds={"i": bounds.max_i, "j": bounds.max_j, "k": bounds.max_k},
             padding=(bounds.pad_i, bounds.pad_j, bounds.pad_k),
         )
-        lhs, rhs = ctrl.panel_pair(loop.operands, loop.operand_strides)
-        seed, out = ctrl.panel_pair(loop.result, loop.result_stride)
+        lhs, rhs = zip(loop.operands, loop.operand_strides, strict=True)
+        seed, out = zip(loop.result, loop.result_stride, strict=True)
         MVIN, MVIN2, MVIN3 = grid.loads(self.rows.load_ports)
         A = MVIN("A", lhs, v.skip_load_a, transpose=v.transpose_a)
         B = MVIN2("B", rhs, v.skip_load_b, transpose=v.transpose_b, trim=False)
@@ -97,7 +99,7 @@ class GemminiSoftware(hw.SystolicArchitecture[GemminiConfig, GemminiISA]):
         product = C.write(A @ B + D)
         fits = grid.fits_partition(loop, inputs=self.cfg.scratchpad.rows, sums=self.cfg.accumulator.rows)
         return product.stationary(
-            "rhs", self.rows.stages, source="LoopMatmul.scala", overwrites=ctrl.invalidates((settings, 1)),
+            "rhs", self.rows.stages, source="LoopMatmul.scala", overwrites=((settings, 1),),
             bypass=v.residual_add, skip=v.skip_execute, local=v.scratchpad_only,
             enabled=(~(flag.transpose_a & flag.transpose_b), fits), requires=(v.activation <= 1,),
         )
@@ -106,8 +108,8 @@ class GemminiSoftware(hw.SystolicArchitecture[GemminiConfig, GemminiISA]):
         """Sweep the input image for each filter tile, then pool on the store path."""
         loop = self.isa.registers("LOOP_CONV_WS")
         image, tile, kernel, layout = loop.image, loop.tile, loop.kernel, loop.strides
-        bias, source = ctrl.register_pair(loop.inputs)
-        weights, destination = ctrl.register_pair(loop.outputs)
+        bias, source = loop.inputs
+        weights, destination = loop.outputs
         X = ctrl.ImagePlane(source, (image.input_rows, kernel.input_columns), image.input_channels,
                             layout.input_stride, batch_inner=v.transpose_input_3120)
         W = ctrl.FilterPlane(weights, tile.kernel_dim, layout.weight_stride, channelwise=v.depthwise,
@@ -130,8 +132,8 @@ class GemminiSoftware(hw.SystolicArchitecture[GemminiConfig, GemminiISA]):
         product = Y.write(result)
         stencil = ctrl.Stencil(
             product=product,
-            batch=image.batch, tile=ctrl.axis_fields(tile, "batches", "rows", "columns", "channels"),
-            reduction=ctrl.axis_fields(kernel, "kernel_rows", "kernel_columns", "kernel_channels"),
+            batch=image.batch, tile=(tile.batches, tile.rows, tile.columns, tile.channels),
+            reduction=(kernel.kernel_rows, kernel.kernel_columns, kernel.kernel_channels),
             taps_per_issue=select(v.max_pixels_per_row == 0, 1, v.max_pixels_per_row),
             before_pool=(layout.output_rows, layout.output_columns),
             counter_bits=15, offset_bits=OFFSET_BITS,
@@ -144,5 +146,5 @@ class GemminiSoftware(hw.SystolicArchitecture[GemminiConfig, GemminiISA]):
         return stencil.stationary(
             source="LoopConv.scala", lanes=self.cfg.mesh_dim, store_pitch=self.rows.store_pitch,
             pool_when=~flag.transpose_output_1203, decimate_when=stencil.pointwise_stride(2), layout_limits=layout_limits,
-            overwrites=ctrl.invalidates((settings.load, 1), (settings.execute, 1), (settings.store, ~flag.no_pool)),
+            overwrites=((settings.load, 1), (settings.execute, 1), (settings.store, ~flag.no_pool)),
         )

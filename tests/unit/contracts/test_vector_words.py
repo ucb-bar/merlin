@@ -231,7 +231,8 @@ def test_resident_product_must_update_its_own_destination():
         InstructionCatalog().equations(Fold, word.select(EXTEND=(1, *inputs, bank.write(12, 11, name="z"))))
 
 
-def test_selected_tile_uses_encoding_order_and_leaves_other_codes_undescribed():
+def test_selected_tile_uses_encoding_order_and_requires_a_reason_for_other_codes():
+    from merlin.contracts.isa.issue_rules import disabled
     from merlin.contracts.isa.operands import Tile, select_tile, trace
     from merlin.contracts.numerics.declarations import Float, ScalarArithmetic
 
@@ -242,12 +243,16 @@ def test_selected_tile_uses_encoding_order_and_leaves_other_codes_undescribed():
     with pytest.raises(ValueError, match="consecutive"):
         bits("mode", 0).select(GAIN=0, OFFSET=0)
 
+    explained = True
+
     def adjust(level):
         pixels = Tile("image")
 
         class Filter:
             OFFSET = pixels.write(pixels + level, "Shift intensity.")
             GAIN = pixels.write(pixels * level, "Scale intensity.")
+            if explained:
+                RESERVED = disabled("No unit decodes this code.")
 
         select_tile(codes, Filter, numerics=rules)
 
@@ -262,6 +267,10 @@ def test_selected_tile_uses_encoding_order_and_leaves_other_codes_undescribed():
     with pytest.raises(ValueError, match="immediate arithmetic"):
         trace(adjust).record()
     rules = port.lanes
+    explained = False
+    with pytest.raises(ValueError, match="matching selectors"):
+        trace(adjust).record()
+    explained = True
     codes = bits("mode", 1, 0).select(GAIN=0, RESERVED=1)
     with pytest.raises(ValueError, match="matching selectors"):
         trace(adjust).record()

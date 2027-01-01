@@ -80,7 +80,6 @@ class SourceRegisters:
     rs2: Layout | None = None
     selector: tuple[str, int] | None = None
     all_ones: int | None = None
-    aliases: tuple[tuple[str, str], ...] = ()
 
     @property
     def fields(self) -> Layout:
@@ -88,31 +87,14 @@ class SourceRegisters:
         return (self.rs1 or ()) + (self.rs2 or ())
 
     def register(self, field: str) -> str:
-        """The word containing this field. Resolve aliases and reject ambiguous names first."""
+        """The word containing this field. Reject ambiguous names first."""
         return self.locate(field).register
-
-    def _exported(self, names: Mapping[str, str]) -> SourceRegisters:
-        """Keep the published field names while using common port names in the spec."""
-        fields = {f.name for f in self.fields}
-        if self.aliases or self.selector or names.keys() - fields:
-            raise ValueError("expected field names of a fixed register pair")
-        if (not all(v.isidentifier() for v in names.values()) or set(names.values()) & fields
-                or len(set(names.values())) != len(names)):
-            raise ValueError("expected distinct exported field names")
-
-        def rename(layout: Layout | None) -> Layout | None:
-            if layout is None:
-                return None
-            return tuple(f.renamed(names[f.name]) if f.name in names else f for f in layout)
-
-        return replace(self, rs1=rename(self.rs1), rs2=rename(self.rs2), aliases=tuple(names.items()))
 
     def __getitem__(self, name: str) -> OperandField:
         """Select an unambiguous field for reuse in controller equations."""
         return self.locate(name).encoding
 
     def locate(self, name: str) -> FieldOrigin:
-        name = dict(self.aliases).get(name, name)
         words = ("rs1", self.rs1), ("rs2", self.rs2)
         matches = [FieldOrigin(self, word, f) for word, layout in words for f in layout or () if f.name == name]
         if len(matches) != 1:
@@ -406,7 +388,7 @@ class Command:
 
     def __init__(self, funct: int, registers: SourceRegisters | type | None = None, *, rs1: Layout | None = None,
                  rs2: Layout | None = None, description: str | None = None, reserved: str | None = None,
-                 rtl: str | None = None, port: str | None = None, exported: Mapping[str, str] | None = None) -> None:
+                 rtl: str | None = None, port: str | None = None) -> None:
         if type(funct) is not int or funct < 0:
             raise ValueError("expected a nonnegative function code")
         forms, registers = (registers, None) if isinstance(registers, type) else (None, registers)
@@ -416,10 +398,6 @@ class Command:
             registers = SourceRegisters(rs1, rs2)
         if rtl is not None and not rtl.isidentifier():
             raise ValueError("expected an RTL command identifier")
-        if exported:
-            if registers is None or port is None:
-                raise ValueError("only a setup port can relabel exported fields")
-            registers = registers._exported(exported)
         if forms is not None and (registers is not None or port or reserved):
             raise ValueError("selected forms require a dedicated register layout")
         self.forms = forms
@@ -432,13 +410,10 @@ class Command:
         self.name: str | None = None
 
     @classmethod
-    def pair(cls, funct: int, first: str, second: str, *, step: int = 1, port: str | None = None,
-             exported: tuple[str, str] | None = None) -> Command:
+    def pair(cls, funct: int, first: str, second: str, *, step: int = 1, port: str | None = None) -> Command:
         """A settings command that assigns two full-width registers."""
-        left, right = exported or (first, second)
-        names = {first: left, second: right} if exported else None
         return cls(funct, rs1=whole(first, step=step), rs2=whole(second, step=step), port=port,
-                   description=f"Set {left} and {right}.", exported=names)
+                   description=f"Set {first} and {second}.")
 
     @property
     def state(self) -> Formula:
@@ -930,7 +905,7 @@ class InstructionCatalog:
             if len(fields) != 1:
                 raise ValueError(f"{op.name}: all forms must use the same selector field")
 
-    padding: Padding | None = None
+    padding = Padding()
 
     def build(self) -> list[Record]:
         if self.encoding is not None:
@@ -943,12 +918,9 @@ class InstructionCatalog:
             if (mask := form.registers.all_ones) is not None
             for name in ("rs1", "rs2")
         }
-        if self.padding is not None:
-            if aliases.keys() & self.padding.all_ones.keys():
-                raise ValueError("duplicate register sentinel")
-            replace(self.padding, all_ones=self.padding.all_ones | aliases).apply(rows)
-        elif aliases:
-            raise ValueError("register sentinels require a padding policy")
+        if aliases.keys() & self.padding.all_ones.keys():
+            raise ValueError("duplicate register sentinel")
+        replace(self.padding, all_ones=self.padding.all_ones | aliases).apply(rows)
         validate_modes(rows)
         if self.sequencers or self.issue.waits:
             from .policy import validate

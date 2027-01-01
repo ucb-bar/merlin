@@ -53,10 +53,6 @@ def describe(design: Design) -> Record:
     modes = {row["id"]: row for row in design.isa["instructions"]}
     controllers = {}
     for name, rule in design.isa.get("controllers", {}).items():
-        if rule["kind"] == "machine":
-            for edge in rule["rules"]:
-                controllers[edge["command"]] = {"owner": name, "action": "transition"}
-            continue
         controllers[name] = {"owner": name, "action": rule["kind"]}
         for key in ("progress", "rotation", "requires", "ring_slots", "hold_until_fence"):
             if key in rule:

@@ -21,7 +21,6 @@ from merlin.contracts.controllers import (
     Stage,
     TileGrid,
     footprint,
-    invalidates,
 )
 from merlin.contracts.formulas import Formula, Symbols
 from merlin.contracts.isa.effect_expression import Expr
@@ -141,7 +140,7 @@ def test_stages_reject_ambiguous_or_missing_effects():
     class Scan(Schedule, command="GO", source="Test"):
         constants = Equations()
         when = v.n > 0
-        overwrites = invalidates()
+        overwrites = ()
         steps = (
             Stage(equations=Equations(m=v.n * 2), reads=footprint()),
             Stage(counts=Equations(RUN=v.m), writes=footprint()),
@@ -158,7 +157,7 @@ def test_stages_reject_ambiguous_or_missing_effects():
     class Stream(Schedule, command="GO", source="Other"):
         constants = Equations()
         when = v.n > 0
-        overwrites = invalidates()
+        overwrites = ()
 
         def schedule(self, r):
             return LoopInputs.panels({"n": r.size.length}), Stage(reads=footprint(), writes=footprint())

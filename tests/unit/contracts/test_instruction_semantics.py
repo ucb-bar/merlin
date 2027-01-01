@@ -667,15 +667,12 @@ def test_control_observations_distinguish_read_phase(target, index):
 
 
 def test_query_bypasses_full_queue_and_does_not_drain_work():
-    from merlin.contracts.isa.control import validate_control, vacancy
+    from merlin.contracts.isa.control import validate_control
     from merlin.verification.command_stream import Machine
 
     machine = Machine(load_design(DESIGNS / "mx_gemmini/spec"))
     machine.issue(0, "QUEUE_FREE.queue_free", {})
     assert machine.control_events[0][2] == {"free_slots_of": "raw_cmd_q"}
-    assert vacancy(17, 17) == 0 and vacancy(17, 5) == 12
-    with pytest.raises(ValueError, match="occupancy"):
-        vacancy(3, 4)
     with pytest.raises(ValueError, match="control field"):
         validate_control({"kind": "translation_flush", "skip": "absent"}, {"retry"})
 

@@ -3,10 +3,9 @@
 from typing import Annotated, ClassVar
 
 from merlin.contracts import formulas
-from merlin.contracts.formulas import Formula, all_of, any_of, implies, select
+from merlin.contracts.formulas import Formula, all_of, implies, select
 from merlin.contracts.isa import control, issue_rules, operands
 from merlin.contracts.isa.blocks import BlockWriter
-from merlin.contracts.isa.encoding import Padding
 from merlin.contracts.isa.equations import Equations
 from merlin.contracts.isa.issue_rules import disabled
 from merlin.contracts.isa.operands import Payload, Tile, Value, assume, last, own
@@ -29,7 +28,7 @@ class ScaleWindow:
     layout = isa_encoding.SCALE_WINDOW
     load = isa_encoding.SCALE_LOAD
     shape = current.i, current.j, current.k
-    table_shift = formulas.bits(current.lut_log2_rows, 0, LUT_GROUP_BITS)
+    table_shift = current.lut_log2_rows.low(LUT_GROUP_BITS)
     preserves = ~flag.scale_managed & (flag.bf16 | ~flag.CONFIG_SCALE_MEM.resident)
     mirror = flag.stores_spad & flag.reuse_tiled & flag.CONFIG_SCALE_MEM.resident & flag.shared & nums.Packing.mirror
 
@@ -68,7 +67,7 @@ class LoopWS:
     routing = Equations(
         executes=~flag.skip_ex, scale_managed=v.A_scale != 0,
         # A zero activation address leaves the resident scale policy unknown.
-        A_scales_loaded=all_of(v.scale_managed, any_of(v.A != 0, formulas.UNKNOWN)),
+        A_scales_loaded=flag.scale_managed & ((v.A != 0) | formulas.UNKNOWN),
         stores_C=(v.C != 0) & store_enabled & ~flag.spad_only,
         stores_spad=store_enabled & flag.spad_only,
         **nums.Packing.store, G=ScaleWindow.table_shift,
@@ -90,10 +89,15 @@ class LoopWS:
     layernorm = (v.activation == 2) | (v.activation == 4)
     store = all_of(*output, ~flag.resadd, ~flag.layernorm, v.store_aligned)
     # The direct interface bypasses all three host loaders and allows only whole resident panels.
-    skip_loaders = SKIP.mask("A", "B", "D")
+    # A transposed launch has the same footprint, but only the untransposed one is a resident product.
+    loaders = "A", "B", "D"
+    resident_launch: ClassVar[dict[str, int]] = {
+        "skip_stages": SKIP.mask(*loaders), "spad_only": 1,
+        "transpose_a": 0, "transpose_b": 0, "full_c": 0, "resadd": 0,
+    }
     bounds = v.LOOP_WS_CONFIG_BOUNDS
     local = all_of(
-        *active, v.spad_only, v.skip_A, v.skip_B, v.skip_D, v.executes,
+        *active, v.spad_only, *(getattr(v, "skip_" + panel) for panel in loaders), v.executes,
         bounds.pad_i == 0, bounds.pad_j == 0, bounds.pad_k == 0,
     )
 
@@ -110,7 +114,6 @@ class MxGemminiISA(InstructionCatalog, encoding=encoding):
     """Gemmini command families and MX extensions in the native catalog order."""
 
     configuration: MxGemminiConfig = config.CONFIG
-    padding = Padding()
 
     CLKGATE_EN = disabled("No clock gate.", effect="Select clock gating.")
     MX_SCALE_FMT = disabled("Scales use fixed E8M0.", effect="Select scale codecs.")
@@ -201,12 +204,14 @@ class MxGemminiISA(InstructionCatalog, encoding=encoding):
         if cfg.mixed_products:
             products[fp4, fp4, 0, 0, 0] = nums.fp4_dot
             products[fp6, fp6, 1, 0, 0] = nums.fp6_lut_dot
-        self.issue.reductions("COMPUTE_PRELOADED", "COMPUTE_ACCUMULATE", select=fields, cases=products)
+        self.issue.reductions("COMPUTE_PRELOADED", "COMPUTE_ACCUMULATE", select=fields, cases=products,
+                              formats=fields[:2], table=mode.lut)
 
         # Each enabled format uses the product's conversion. Full precision returns the raw accumulator.
         outputs = {p.format.config_code: None for p in products.values()} | {FULL_PRECISION: nums.RAW}
         self.issue.reductions(
             "LOOP_WS", "LOOP_CONV_WS", select=fields, cases=products, readout=(mode.out_format, outputs),
+            formats=fields[:2], table=mode.lut,
         )
 
     @family
@@ -360,7 +365,7 @@ class MxGemminiISA(InstructionCatalog, encoding=encoding):
         self.issue.unavailable("spike", "MX_SCALE_FMT", "QUEUE_FREE", "CLKGATE_EN")
 
     class VPU_EXEC:
-        """Direct BF16 operations. The two fused selectors still lack result routing."""
+        """Direct BF16 operations. Their fused arithmetic is in nums.VPU."""
 
         ADD = dst.write(lhs + rhs)
         SUB = dst.write(lhs - rhs)
@@ -377,6 +382,9 @@ class MxGemminiISA(InstructionCatalog, encoding=encoding):
         RMAX = dst.write(ops.row_max(lhs))
         RSUM = dst.write(ops.row_sum(lhs))
         RAMAX = dst.write(ops.row_abs_max(lhs))
+
+        EXPSUB = disabled("The fused result routing is not described.")
+        EXPSUM = disabled("The routing of the fused result and of its row sum is not described.")
 
     @family
     def vector_commands(self, _op: RoCC) -> None:
@@ -425,7 +433,7 @@ class MxGemminiISA(InstructionCatalog, encoding=encoding):
                 tile=cfg.dim if cmd.tiled else None, mirror="activation_scales" if cmd.resident else None,
             )
 
-        packing = select(flag.fp4 | flag.lut, 2, 1)
+        packing = select(flag.fp4 | flag.lut, nums.FP4_QUAD.elements_per_byte, nums.FP8_SINGLE.elements_per_byte)
         tile = spad.row_bytes * packing
         rows = select(v.tiled, formulas.ceil_div(v.m, tile) * tile, v.m)
         read_end = v.src + v.m * v.n // spad.lanes(BF16.bits)

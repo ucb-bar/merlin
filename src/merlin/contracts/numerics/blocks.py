@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from math import frexp, isfinite, ldexp
+from math import frexp, isfinite
 from typing import Literal, TypeVar
 
 from ..formulas import Formula
@@ -44,11 +44,6 @@ class BlockScale:
         peak = max(self.minimum_absmax, max(map(abs, values)))
         exponent = frexp(peak)[1] - 1 - self.exponent_shift
         return min(self.nonfinite_code - 1, max(0, exponent + self.bias))
-
-    def decode_finite(self, code: int) -> float:
-        if type(code) is not int or not 0 <= code < self.nonfinite_code:
-            raise ValueError("expected a finite scale code")
-        return ldexp(1.0, code - self.bias)
 
     def record(self, codec: str) -> Record:
         top = self.nonfinite_code - 1

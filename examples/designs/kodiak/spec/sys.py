@@ -29,10 +29,10 @@ class Instructions:
 
 OPU = OuterAccumulator.encoded(
     Instructions,
-    operand_bits=8, accumulator_bits=32, slots=(1,),
+    operand_bits=8, accumulator_bits=32, slots=(1,), overflow="wrap",
     issue=TileIssue.NONEMPTY_VECTOR,  # VL enables the whole panel. It does not select a row count.
     # OuterProductSequencer.scala at 6295920 clears the left group on its first issue.
-    panel_reads=PanelReads(inner="rhs", lhs_release="first"),
+    panel_reads=PanelReads(inner="rhs", lhs_release="first", rhs_release="last"),
     row_writes=RowWrites(return_stages=2, reserved_registers=1, track_last=False),
     row_register_limit=1 << destination.bit_width,  # bit 4 selects column transfers
 )

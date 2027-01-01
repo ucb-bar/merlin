@@ -1,6 +1,5 @@
 """Atlas instructions in decode order. Each declaration adds one word to its family."""
 
-from merlin.contracts.isa.encoding import Padding
 from merlin.contracts.isa.issue_rules import IssueGap, LoadPort, LoadSetting
 from merlin.contracts.isa.operands import Tile, Value, family, last, own
 from merlin.contracts.isa.rv32 import InstructionCatalog
@@ -44,7 +43,6 @@ class AtlasISA(InstructionCatalog, encoding=AtlasEncoding):
     # Canonical output uses zero in every unnamed bit. No hardware tolerance is assumed.
     configuration = CONFIG
     mreg, weights, accumulators = MReg.bank, MXU.weights, MXU.accumulators
-    padding = Padding()
 
     @family
     def scalar_instructions(self, op: type[AtlasEncoding]) -> None:

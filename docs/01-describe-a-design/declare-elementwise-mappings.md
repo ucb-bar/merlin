@@ -71,7 +71,7 @@ def vector(self) -> hw.VectorUnit:
     cfg, isa = self.cfg, self.isa
     return hw.VectorUnit.lanes(
         isa, isa.vector_operations + isa.permutations,
-        width=cfg.tile, rows=cfg.tile, simd=SIMD(cfg.bf16_lanes),
+        width=cfg.tile, rows=cfg.tile, simd=cfg.bf16_lanes,
         arithmetic=nums.VPU.ops, equations=nums.ROW_EQUATIONS,
         internal=("exp2", "cube", "log2"), auxiliary=("transpose",),
     )

@@ -5,7 +5,6 @@ from typing import Annotated, Unpack
 from merlin.contracts.formulas import Symbols, select
 from merlin.contracts.isa import operands
 from merlin.contracts.isa.control import CounterAccess, TranslationFlush
-from merlin.contracts.isa.encoding import Padding
 from merlin.contracts.isa.issue_rules import ProductMode, disabled
 from merlin.contracts.isa.operands import Payload, Tile, Value, assume, last, own, pool
 from merlin.contracts.isa.rocc import InstructionCatalog, family
@@ -21,7 +20,6 @@ RELU = 1          # CONFIG.store.activation
 
 class GemminiISA(InstructionCatalog, encoding=GemminiEncoding):
     configuration = cfg
-    padding = Padding()
     STORE_SPAD = disabled("STORE_SPAD is unavailable in this ISA profile.", effect="Store to local scratchpad.")
     CLKGATE_EN = disabled("Clock control is unavailable in this ISA profile.", effect="Set clock enable while idle.")
     mesh = operands.Registers(1, cfg.mesh_dim, cfg.mesh_dim, "operand")

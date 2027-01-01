@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..formulas import Formula, all_of, any_of, ceil_div, select
+from ..formulas import Formula, all_of, ceil_div, select
 from ..views import Record
 from .equations import Axis, Bytes, walk
 
@@ -30,18 +30,6 @@ class WindowAxis:
             raise ValueError("expected a positive number of lanes")
         return tuple(select(expanded, ceil_div((self.outputs + 1 - (self.before + tap) % 2) // 2, lanes), ordinary)
                      for tap in (0, 1))
-
-    def active_taps(self, expanded: Formula) -> Formula:
-        """With alternate zero samples a singleton output visits one tap parity."""
-        return select(all_of(expanded, self.outputs == 1), (self.taps + 1 - self.before % 2) // 2, self.taps)
-
-    def equal_parity_groups(self, lanes: int = 1) -> Formula:
-        """Both parity classes occupy the same number of groups, or only one is active."""
-        if type(lanes) is not int or lanes < 1:
-            raise ValueError("expected a positive number of lanes")
-        even = self.outputs % 2 == 0 if lanes == 1 else self.outputs % (2 * lanes) != 1
-        return any_of(self.outputs == 1, even)
-
 
 @dataclass(frozen=True)
 class SpatialTile:

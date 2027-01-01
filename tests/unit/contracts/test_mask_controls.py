@@ -90,10 +90,8 @@ def test_barrier_occupancy_and_drain():
     sample = qualify_masks(design)["BAR"]["barrier"]
     block = WarpBlock(design, (15, 15))
     assert block.limits.shared.stride(4097) == 4160
-    assert block.limits.resident_limit(1, 4097) == 3
-    assert block.limits.resident_limit(2, 4097) == 2
     with pytest.raises(ValueError, match="exceeds"):
-        block.limits.resident_limit(1, 16385)
+        block.limits.shared.stride(16385)
 
     block.bind(0, 1, (0, 1))
     for warp in block.warps:

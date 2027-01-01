@@ -5,7 +5,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from types import MappingProxyType
 from typing import ClassVar
 
 from ..formulas import Formula, all_of
@@ -14,7 +13,7 @@ from .equations import Equations, LoopInputs, Scalar
 from .launch_rows import RowUse
 from .projections import LoadPort
 from .rocc import InstructionCatalog, Sequencer
-from .traversal import Launch, ProductStages
+from .traversal import Launch, ProductStages, Update
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -45,7 +44,7 @@ class Schedule(ABC):
     command: ClassVar[str]
     source: ClassVar[str]
     when: ClassVar[Formula]
-    overwrites: ClassVar[Mapping[str, Scalar]]
+    overwrites: ClassVar[tuple[Update, ...]]
     constants: ClassVar[Equations]
 
     def __init_subclass__(cls, *, command: str | None = None, source: str | None = None) -> None:
@@ -57,16 +56,15 @@ class Schedule(ABC):
 
     def __init__(self, isa: InstructionCatalog, *, products: ProductStages | None = None) -> None:
         self.isa = isa
-        self._products = products
         if hasattr(self, "setup"):
             raise ValueError("declare setup ports once, on the ISA")
         self.registers = isa.registers(self.command)
+        self._products = products
 
     @property
     def products(self) -> ProductStages:
-        if self._products is None:
-            raise ValueError("sequence has no bound product stages")
-        return self._products
+        """The setup, fill and reuse commands. The catalog's own product latch unless the caller shares another one."""
+        return self._products or ProductStages.resident(self.isa)
 
     def load_ports(self, command: str) -> tuple[LoadPort, ...]:
         """Resolve an explicit load's pitch and retained fields inside a sequencer."""
@@ -106,21 +104,6 @@ class Schedule(ABC):
             equations=(Equations(*(s.equations for s in stages)),),
             when=when,
             counts=Equations(*(s.counts for s in stages)),
-            overwrites=dict(self.overwrites),
+            overwrites=self.overwrites,
             reads=read, writes=write,
         )
-
-
-def invalidates(*updates: tuple[Formula, Scalar]) -> Mapping[str, Scalar]:
-    """Controller-owned settings that must be refreshed after the launch."""
-    rules: dict[str, Scalar] = {}
-    for path, condition in updates:
-        key = str(path)
-        if key in rules or not all(part.isidentifier() for part in key.split(".")):
-            raise ValueError(f"invalid or repeated setting {key}")
-        if not isinstance(condition, Formula) and not (
-            type(condition) is int and condition in (0, 1)
-        ):
-            raise TypeError("expected an invalidation predicate")
-        rules[key] = condition
-    return MappingProxyType(rules)

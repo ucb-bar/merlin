@@ -16,8 +16,6 @@ from merlin.contracts.controllers import (
     Schedule,
     Stage,
     footprint,
-    invalidates,
-    requires,
 )
 from merlin.contracts.formulas import Symbols
 from merlin.contracts.hardware.storage import TileEntry
@@ -58,7 +56,7 @@ def test_resident_product_uses_only_its_own_launch_ports():
     class Scan(Schedule, command="RUN", source="Example"):
         when = v.n > 0
         constants = Equations()
-        overwrites = invalidates()
+        overwrites = ()
 
         def schedule(self, r):
             port = r.interval
@@ -71,7 +69,7 @@ def test_resident_product_uses_only_its_own_launch_ports():
     product = ResidentProduct(
         controller=Scan(isa, products=order),
         settings=("interval",),
-        when=requires(direct=1),
+        when={"direct": 1},
         accumulate=run.keep,
         destination=run.dst,
         advance=run.next,

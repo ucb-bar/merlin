@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from types import EllipsisType
 from typing import TYPE_CHECKING, TypeVar
 
 from ..formulas import Formula
 from ..numerics.scaled import BlockProduct
 from ..views import Record
 from .control import CounterAccess, QueueVacancy, TranslationFlush
+from .fields import OperandField
 from .operands import Value, record
 
 if TYPE_CHECKING:
@@ -148,6 +150,9 @@ class IssueRules:
              initial: Mapping[str, int] | None = None, ring_slots: int | None = None) -> Wait:
         if command.name in self.waits:
             raise ValueError(f"{command.name}: duplicate controller")
+        ports = [port for port in command.operands if isinstance(port, OperandField) and port.name == channel]
+        if ring_slots is not None and not any(ring_slots <= 1 << port.bit_width for port in ports):
+            raise ValueError(f"{command.name}: {channel} cannot name {ring_slots} slots")
         wait = Wait(command, tuple(issues), channel, dict(initial or {}), ring_slots)
         self.waits[command.name] = wait
         return wait
@@ -179,13 +184,24 @@ class IssueRules:
 
     def reductions(self, *commands: str, select: tuple[Value, ...] = (),
                    cases: Mapping[Selectors, ProductMode | BlockProduct],
+                   formats: tuple[Value, ...] = (), table: Value | None | EllipsisType = ...,
                    readout: tuple[Value, Mapping[int, str | None]] | None = None) -> None:
-        """An independent readout selector applies to every product. Omitted codes remain unknown."""
+        """An independent readout selector applies to every product. Omitted codes remain unknown.
+
+        A block product names the selectors of its operand formats and of its lookup table, or None without a table.
+        """
         if any(len(key) != len(select) for key in cases):
             raise ValueError("expected one code for each product selector")
         rows: list[Record] = []
+        fields = [record(field) for field in select]
         for key, mode in cases.items():
             if isinstance(mode, BlockProduct):
+                roles = [record(field) for field in (*formats, *([] if table is None else [table]))]
+                if not formats or table is ... or any(role not in fields or roles.count(role) > 1 for role in roles):
+                    raise ValueError("a block product names distinct selectors of its formats and its table, or table=None")
+                codes = [mode.format.config_code] * len(formats) + [int(mode.format.native is not None)]
+                if any(key[fields.index(role)] != code for role, code in zip(roles, codes)):
+                    raise ValueError(f"{mode.name}: selector {key} disagrees with its formats or its table")
                 mode = ProductMode(mode.name)
             rows.append({"values": list(key), **asdict(mode)})
         if readout is not None:

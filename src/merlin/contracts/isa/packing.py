@@ -151,11 +151,11 @@ class PackedTable:
             fits = all_of(fits, size <= self.capacity.value)
         return Transfer(name, Address(address), Bytes(size)), fits
 
-    def at(self, base: Formula, *, books: Formula, bits: Formula) -> TableRead:
-        """Attach this table to an operand. A null base means no table."""
+    def at(self, name: str, base: Formula, *, books: Formula, bits: Formula) -> TableRead:
+        """Attach this table to an operand under the name of its request. A null base means no table."""
         if not self.null_disables or self.command is None:
             raise ValueError("an operand table needs a load command and null-address suppression")
-        return TableRead(self, base, books, bits)
+        return TableRead(self, name, base, books, bits)
 
     def request(self, name: str, address: Formula, count: Formula, width: Scalar) -> ConditionalTransfer:
         """One conditional request for all tables, independent of the number of beats."""
@@ -174,12 +174,13 @@ class PackedTable:
 @dataclass(frozen=True)
 class TableRead:
     table: PackedTable
+    name: str
     base: Formula
     books: Formula
     bits: Formula
 
-    def request(self, name: str) -> ConditionalTransfer:
-        return self.table.request(name, self.base, self.books, self.bits)
+    def request(self) -> ConditionalTransfer:
+        return self.table.request(self.name, self.base, self.books, self.bits)
 
 
 @dataclass(frozen=True)

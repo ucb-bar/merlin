@@ -10,7 +10,6 @@ from merlin.contracts.isa.fields import bits
 from merlin.contracts.isa.operands import Registers
 from merlin.contracts.isa.rv32 import (
     RV32I,
-    Commands,
     RegisterBankEncoding,
     RV32Core,
     signed,
@@ -106,8 +105,8 @@ class AtlasEncoding:
         # ScalarCore.scala at 0079c054 checks only VPU pair alignment. MXU register 63 pairs with 0.
         write_acc, read_acc = accumulators.write(7), accumulators.read(19)
         activation, weight = MReg.source.renamed("activation"), weights.read(19)
-        command = Commands.by(
-            RV32I.custom(0x77, selectors=(engine,), function=(31, 26)), "function",
+        command = RV32I.custom(0x77, selectors=(engine,), function=(31, 26)).select(
+            engine=engines,
             VMATPUSH_W     = (0, MReg.source, weights.write(7)),
             VMATPUSH_AFP8  = (1, MReg.source, write_acc),
             VMATPUSH_ABF16 = (2, MReg.source.group(PAIR), write_acc),
@@ -115,7 +114,7 @@ class AtlasEncoding:
             VMATPOP_BF16   = (4, MReg.destination.group(PAIR), read_acc),
             VMATMUL        = (5, activation, write_acc, weight),
             VMATMUL_ACC    = (6, activation, accumulators.update(7), weight),
-        ).replicated(engine, **engines)
+        )
 
     class VPU:
         """BF16 arithmetic uses aligned register pairs. Conversion also takes a scale."""

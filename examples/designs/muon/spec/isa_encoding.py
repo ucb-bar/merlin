@@ -27,7 +27,7 @@ def word(opcode: int, *operands: rv32.Operand, selectors: tuple[OperandField, ..
 
 
 class MuonEncoding(RV32Arithmetic):
-    alu = rv32.Commands(word(0x33, rd, rs1, rs2, selectors=(f3, f7)), RV32Arithmetic.alu.selectors)
+    alu = word(0x33, rd, rs1, rs2, selectors=(f3, f7)).table(**RV32Arithmetic.alu.selectors)
     immediate = alu.derive(word(0x13, rd, rs1, imm, selectors=(f3,)), "funct3", **RV32Arithmetic.immediate_ops)
     shamt = bits("shift", 40, 36)
     shift = alu.derive(word(0x13, rd, rs1, shamt, selectors=(f3, f7)), "funct3", "funct7", **RV32Arithmetic.shift_ops)
@@ -44,7 +44,7 @@ class MuonEncoding(RV32Arithmetic):
 
     B_TYPE = word(0x63, rs1, rs2, offset, selectors=(f3,))
     branch = B_TYPE.select(**rv32.RV32I.branches)
-    relative = rv32.Commands.by(word(0, rd, imm), "opcode", AUIPC=0x17)
+    relative = word(0, rd, imm).table(AUIPC={"opcode": 0x17})
     jump = word(0x6F, rd, imm, selectors=(f3,)).select(JAL=0)
     indirect = word(0x67, rd, rs1, imm, selectors=(f3,)).select(JALR=0)
 
@@ -61,9 +61,9 @@ class MuonEncoding(RV32Arithmetic):
     # Synchronous invoke, immediate completion, warp participants, discarded job ID.
     sync = word(0x5B, rs1, rs2, selectors=(f3, f7)).table(NU_SYNC_WARPS=(1, 1))
 
-    fences = rv32.Commands.by(
-        word(0x0F), "word",
-        FENCE_RW=0x000003300000000F, FENCE_I=0x000000000002000F, FENCE_SHARED=0x000000000004000F,
+    fences = word(0x0F).table(
+        FENCE_RW={"word": 0x000003300000000F}, FENCE_I={"word": 0x000000000002000F},
+        FENCE_SHARED={"word": 0x000000000004000F},
     )
     CSR = word(0x73, rd, selectors=(f3, bits("csr", 47, 36)))
     status = CSR.select(funct3=2, READ_TMASK=0xCC4)

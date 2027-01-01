@@ -1,8 +1,7 @@
 """RV32 instructions run on active threads. Warp control selects the next active set."""
 
-from merlin.contracts.formulas import Formula, all_of, any_of
+from merlin.contracts.formulas import Symbols
 from merlin.contracts.isa import lane_memory as mem
-from merlin.contracts.isa.encoding import Padding
 from merlin.contracts.isa.exchange import Shuffle, Vote
 from merlin.contracts.isa.lane_memory import AccessType, LaneFence
 from merlin.contracts.isa.lane_ops import WarpControl
@@ -17,7 +16,6 @@ shuffle = Shuffle(delta=0, clamp=6, segment=12)
 
 class VortexISA(InstructionCatalog, encoding=VortexEncoding):
     configuration = CONFIG
-    padding = Padding()
 
     def groups(self) -> tuple[type, ...]:
         memory = mem.LaneMemory(address_space(self.configuration))
@@ -89,8 +87,8 @@ def address_space(cfg: VortexConfig) -> mem.LaneSpace:
 
 def memory_order() -> LaneFence:
     """VX_decode.sv selects cache operations from the predecessor and successor IORW masks."""
-    before = Formula.symbol(VortexEncoding.predecessor.name)
-    after = Formula.symbol(VortexEncoding.successor.name)
+    order = Symbols()
+    before, after = order.predecessor, order.successor
     read, write, device = 0b0010, 0b0001, 0b1100
     memory = ((before | after) & (read | write)) != 0
     io_before = (before & device) != 0
@@ -98,8 +96,8 @@ def memory_order() -> LaneFence:
     reads_after = (after & read) != 0
     return LaneFence.ordered(
         "global",
-        release=all_of(memory, any_of(io_before, writes_before, (after & read) == 0)),
-        acquire=all_of(memory, any_of(io_before, reads_after)),
+        release=memory & (io_before | writes_before | ((after & read) == 0)),
+        acquire=memory & (io_before | reads_after),
     )
 
 

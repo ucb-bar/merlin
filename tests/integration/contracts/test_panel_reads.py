@@ -43,7 +43,7 @@ def bank(request, tmp_path_factory):
         update = "rvs1_mask := rvs1_mask & ~UIntToOH(io.rvs1.bits.eg)"
         assert probe.count(update) == 1
         probe = probe.replace(update, "when (!macc || col_idx_tail) { " + update + " }")
-        tile = replace(tile, unit=replace(tile.unit, panel_reads=PanelReads("rhs")))
+        tile = replace(tile, unit=replace(tile.unit, panel_reads=PanelReads("rhs", "last", "last")))
     out = tmp_path_factory.mktemp("register-bank")
     (out / "Hazard.scala").write_text(probe)
     build(out, HARNESS, "probe.HazardEmit", "Hazard")

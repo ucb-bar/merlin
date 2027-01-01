@@ -176,30 +176,25 @@ def test_latched_product_uses_its_own_operand_constraints():
         mapping(array)
 
 
-def test_project_ordered_axes_without_reserving_field_names():
-    from merlin.contracts.controllers import panel_pair
-    from merlin.contracts.isa.rocc_binding import Fields, axis_fields
+def test_setup_words_unpack_in_register_order():
+    from merlin.contracts.isa.rocc_binding import Fields
 
     setup = Fields(SourceRegisters(rs1=(bits("bank", 0), bits("w", 1))), scope="TILE")
     assert str(setup.bank) == "TILE.bank" and setup.bank.is_predicate
-    selected = axis_fields(setup, "w", "bank")
-    assert list(map(str, selected.values())) == ["TILE.w", "TILE.bank"]
+    assert list(map(str, setup)) == ["TILE.bank", "TILE.w"]
     with pytest.raises(ValueError, match="no such field"):
-        axis_fields(setup, "missing")
-    with pytest.raises(ValueError, match="distinct"):
-        axis_fields(setup, "w", "w")
+        _ = setup.missing
 
     ambiguous = Fields(SourceRegisters(rs1=(bits("count", 0),), rs2=(bits("count", 7, 0),)))
     with pytest.raises(ValueError, match="source field count.*ambiguous"):
         _ = ambiguous.count
+    with pytest.raises(ValueError, match="ambiguous"):
+        list(ambiguous)
 
     addresses = Fields(SourceRegisters(rs1=(bits("z", 0),), rs2=(bits("a", 0),)), scope="BASE")
     pitches = Fields(SourceRegisters(rs1=(bits("y", 0),), rs2=(bits("b", 0),)), scope="STEP")
-    first, second = panel_pair(addresses, pitches)
+    first, second = zip(addresses, pitches, strict=True)
     assert first[0].origin.register == "rs1" and second[0].origin.register == "rs2"
-    assert first[1].origin.encoding.name == "y" and second[1].origin.encoding.offset == 0
     assert (first[0] + first[1]).origin is None
     assert tuple(map(str, first)) == ("BASE.z", "STEP.y")
     assert tuple(map(str, second)) == ("BASE.a", "STEP.b")
-    with pytest.raises(ValueError, match="single-field"):
-        panel_pair(addresses, setup)

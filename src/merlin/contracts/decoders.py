@@ -125,11 +125,6 @@ class DecoderLayer:
         if not self.name or not isfinite(self.norm_epsilon) or self.norm_epsilon <= 0:
             raise ValueError("expected a named decoder and positive finite normalization epsilon")
 
-    def kv_head(self, query_head: int) -> int:
-        if type(query_head) is not int or not 0 <= query_head < self.heads:
-            raise ValueError("query head outside the layer")
-        return query_head // (self.heads // self.kv_heads)
-
     def projection(self, name: str, *, mapping: str, seed: int) -> Matmul:
         """Shape of one FP32 reference projection before bias and activation."""
         kv_width = self.kv_heads * self.context.head_size

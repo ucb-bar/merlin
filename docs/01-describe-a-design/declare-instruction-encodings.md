@@ -95,7 +95,8 @@ load = SourceRegisters.selected(selector, 1,
 
 ## Bits nobody names
 
-With `padding = Padding()`, unnamed bits are reserved as zero. Gemmini and
+Unnamed bits are reserved as zero. A catalog lists the ones that the hardware
+ignores with `padding = Padding(ignored_words=...)`. Gemmini and
 MX-Gemmini also accept an absent local address in either mesh operand.
 `absent` in `MeshTile` declares that value, so `Compute` and `Preload` accept
 it and transfers do not.

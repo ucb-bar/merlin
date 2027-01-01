@@ -14,6 +14,7 @@ from merlin.contracts.hardware.tiles import (
     PanelReads,
     RowWrites,
     TileControl,
+    TileIssue,
 )
 from merlin.testgen.qualification.systems import qualify_system
 from merlin.testgen.qualification.tiles import qualify_tiles, replay_tile
@@ -40,7 +41,8 @@ def test_outer_product_names_and_effects_are_independent():
         GET = tile.read_row(3, bank, x.renamed("index"), y.renamed("vector"))
 
     def bind(isa, **changes):
-        return OuterAccumulator.encoded(isa, operand_bits=4, accumulator_bits=16, slots=(0, 1), **changes)
+        return OuterAccumulator.encoded(
+            isa, operand_bits=4, accumulator_bits=16, slots=(0, 1), issue=TileIssue.DECODED, overflow="wrap", **changes)
 
     unit = bind(Words, mnemonic=str.lower)
     assert unit.commands == ("clear", "dot", "get")
@@ -53,8 +55,8 @@ def test_outer_product_names_and_effects_are_independent():
 
 def test_panel_groups_follow_the_declared_axis_and_aliases():
     vector = ScalableVector(16).mode(register_bits=128, dlen=32, element_bits=8, active=2)
-    unit = OuterAccumulator(8, 32, (0,), "add", "row", zero="reset",
-                            panel_reads=PanelReads(inner="lhs", rhs_release="first"))
+    unit = OuterAccumulator(8, 32, (0,), "add", "row", zero="reset", issue=TileIssue.DECODED, overflow="wrap",
+                            panel_reads=PanelReads(inner="lhs", lhs_release="last", rhs_release="first"))
     tile = unit.bind("file", "groups", vector)
     reads = tile.read_windows(3, 7)
     assert [(g.register, g.group, g.first, g.last, g.protected_through) for g in reads] == [
@@ -65,7 +67,7 @@ def test_panel_groups_follow_the_declared_axis_and_aliases():
     # Two ports clearing early still leave a gap when both read the same register.
     early = replace(unit, panel_reads=PanelReads("rhs", "first", "first")).bind("file", "groups", vector)
     assert [list(g.exposed)[-1] for g in early.read_windows(7, 7)] == [12, 13, 14, 15]
-    safe = replace(unit, panel_reads=PanelReads("rhs")).bind("file", "groups", vector)
+    safe = replace(unit, panel_reads=PanelReads("rhs", "last", "last")).bind("file", "groups", vector)
     assert not any(g.exposed for g in safe.read_windows(7, 3))
     one = unit.bind("file", "groups", replace(vector, dlen=128))
     assert not any(g.exposed for g in one.read_windows(7, 3))
@@ -74,9 +76,9 @@ def test_panel_groups_follow_the_declared_axis_and_aliases():
     with pytest.raises(ValueError, match="operand window"):
         tile.read_windows(16, 0)
     with pytest.raises(ValueError, match="first or last"):
-        PanelReads("lhs", "unknown")
+        PanelReads("lhs", "unknown", "last")
     with pytest.raises(ValueError, match="fixed"):
-        replace(geometry("iris").unit, panel_reads=PanelReads("rhs"))
+        replace(geometry("iris").unit, panel_reads=PanelReads("rhs", "last", "last"))
     with pytest.raises(ValueError, match="unspecified"):
         geometry("iris").read_windows(0, 8)
 
@@ -95,12 +97,12 @@ def test_independent_narrow_instance_no_family_name():
     mode = ScalableVector(16).mode(register_bits=128, element_bits=8)
     unit = OuterAccumulator(
         operand_bits=8, accumulator_bits=32, slots=(2, 5), depth=2, operand_registers=4,
-        control=TileControl("precision", "rows", "columns", "steps"),
-        zero="clear", update="product", read_row="out",
+        control=TileControl("precision", "rows", "columns", "steps", 1),
+        zero="clear", update="product", read_row="out", issue=TileIssue.DECODED, overflow="wrap",
     )
     tile = unit.bind("registers", "narrow", replace(mode, active=4))
     assert tile.edge == 16 and tile.operands(5, 2) == (5, 7)
-    piped = replace(unit, row_writes=RowWrites(return_stages=1))
+    piped = replace(unit, row_writes=RowWrites(return_stages=1, reserved_registers=None, track_last=True))
     with pytest.raises(ValueError, match="datapath"):
         piped.bind("registers", "narrow", tile.vector)
     groups = piped.bind("registers", "narrow", replace(tile.vector, dlen=64)).write_groups(4, 3, 5)

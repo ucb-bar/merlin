@@ -67,6 +67,11 @@ class InstructionCatalog:
     port: PacketPort
     pipeline: Pipeline
 
+    def __init_subclass__(cls, *, encoding: type | None = None) -> None:
+        super().__init_subclass__()
+        if encoding is not None:
+            cls.port = vars(encoding)["port"]
+
     @classmethod
     def trace(cls) -> ChannelTrace:
         return cls.pipeline.trace()

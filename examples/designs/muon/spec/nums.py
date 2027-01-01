@@ -4,12 +4,12 @@ from merlin.contracts.indexed import Access, Axis, Equation, Tensor, fma
 from merlin.contracts.isa.rv32 import RegisterOperand
 from merlin.contracts.numerics import numerical_contract
 from merlin.contracts.numerics.declarations import Float
-from merlin.contracts.numerics.integer import Int, ThreadMath
+from merlin.contracts.numerics.integer import Int, ThreadMath, Wrap
 from merlin.contracts.views import Numerics
 
 from .config import CONFIG
 
-WORDS = ThreadMath(word=Int(32))
+WORDS = ThreadMath(word=Int(32), integer=Wrap())
 RNE = "fp32_rne"  # Round once to nearest, ties to even.
 FRM = "fp32_frm"  # Fused multiply-add reads the live rounding mode.
 

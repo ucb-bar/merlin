@@ -8,7 +8,6 @@ from merlin.contracts.dataflow import Dataflow
 from merlin.contracts.formulas import Symbols
 from merlin.contracts.hardware.completion import WritebackPool, Writes
 from merlin.contracts.hardware.families import InnerProductTree, SystolicArray
-from merlin.contracts.hardware.lanes import SIMD
 from merlin.contracts.hardware.ports import RowPorts
 from merlin.contracts.isa import word_stream as stream
 from merlin.contracts.isa.registers import RegisterProducts
@@ -131,7 +130,7 @@ class AtlasSoftware(hw.Architecture[AtlasConfig, AtlasISA]):
         cfg, isa = self.cfg, self.isa
         return hw.VectorUnit.lanes(
             isa, isa.vector_operations + isa.permutations,
-            width=cfg.tile, rows=cfg.tile, simd=SIMD(cfg.bf16_lanes),
+            width=cfg.tile, rows=cfg.tile, simd=cfg.bf16_lanes,
             arithmetic=nums.VPU.ops, equations=nums.ROW_EQUATIONS,
             internal=("exp2", "cube", "log2"), auxiliary=("transpose",),
         )

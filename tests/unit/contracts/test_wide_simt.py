@@ -86,11 +86,11 @@ def test_barrier_legality_depends_on_occupancy(design):
 def test_pointwise_policy_and_boundaries(design):
     from merlin.contracts.numerics.integer import Int, ThreadMath, Wrap
 
-    word = ThreadMath(word=Int(16))
+    word = ThreadMath(word=Int(16), integer=Wrap())
     assert word.threads(7) == ThreadMath(Int(16), Wrap()).threads(7)
     assert len(replace(word, integer=Wrap(signed_minmax=True)).threads(7)) == 5
     with pytest.raises(TypeError, match="thread word"):
-        ThreadMath(word=16)
+        ThreadMath(word=16, integer=Wrap())
     eq = {k.name: k.equation for k in kernels(design)}
     x = np.full(16, 2**31 - 1, np.int32)
     y = np.full(16, 2, np.int32)

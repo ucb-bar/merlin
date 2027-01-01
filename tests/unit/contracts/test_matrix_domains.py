@@ -171,7 +171,7 @@ def test_a_product_requests_the_scales_and_tables_its_inputs_carry():
     table = PackedTable(command="TABLE", entries=8, beat_bytes=4, count_bits=6, null_disables=True).buffer(
         tables=5, entry_bits=3)
     with pytest.raises(ValueError, match="null-address"):
-        replace(table, null_disables=False).at(v.book, books=v.books, bits=n(3))
+        replace(table, null_disables=False).at("codebook", v.book, books=v.books, bits=n(3))
 
     fetch, fill, _ = load_ports()
 
@@ -182,7 +182,7 @@ def test_a_product_requests_the_scales_and_tables_its_inputs_carry():
         return grid.output(v.c, tiles).write(a @ b)
 
     left, right = (scales(x, shift=n(0), when=v.take) for x in (v.left, v.right))
-    book = table.at(v.book, books=v.books, bits=n(3))
+    book = table.at("codebook", v.book, books=v.books, bits=n(3))
     both = product(left, right, book)
     assert [str(x) for x in both.side_addresses] == ["book", "left", "right"]
     assert {"SCALES", "TABLE"} <= set(both.fetch(requires=()).counts)

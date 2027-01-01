@@ -40,10 +40,6 @@ def test_dot_derives_bounds_and_preserves_rounding_boundaries():
     assert exact["e4m0_max_finite_code"] == 14
     for value in range(1024):
         assert dot.widen(value) == value * 64
-        for scale in range(16):
-            exponent = (value // 32) % 16
-            normal = 0 < exponent < 15 and scale - 2 <= exponent <= scale + 3
-            assert dot.exact_pack(value, scale) == (scale < 15 and (value == 0 or (normal and value % 8 == 0)))
     with pytest.raises(ValueError, match="packed exponents"):
         replace(dot, pack_exponents=(-2, 4))
     with pytest.raises(ValueError, match="widening"):

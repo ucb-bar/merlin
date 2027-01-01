@@ -9,7 +9,6 @@ Muon and Vortex use the register and immediate equations of `RV32Arithmetic` on 
 ```python
 class MuonISA(InstructionCatalog, encoding=MuonEncoding):
     configuration = CONFIG
-    padding = Padding()
 ```
 
 [Relay](../../tests/fixtures/designs/relay/spec/isa.py) uses 16-bit lanes. The destination sits between the sources in the word. Subtraction still reads north first.

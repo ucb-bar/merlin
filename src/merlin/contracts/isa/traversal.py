@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from ..formulas import Formula, all_of, ceil_div, minimum, negate
@@ -16,6 +16,8 @@ from .visits import VisitAxis
 
 if TYPE_CHECKING:
     from .rocc import InstructionCatalog
+
+Update = tuple[Formula, Scalar]  # A setting the launch replaces, and when it does.
 
 
 @dataclass(frozen=True)
@@ -130,6 +132,7 @@ class ProductStages:
     setup: str
     first: str
     reuse: str
+    resident_operand: Operand | None = None
 
     def __post_init__(self) -> None:
         if len(set(self.order)) != 3 or not all(name.isidentifier() for name in self.order):
@@ -139,13 +142,22 @@ class ProductStages:
     def bind(cls, isa: InstructionCatalog, setup: str, first: str, reuse: str) -> ProductStages:
         """Resolve the three ISA mnemonics to the names used by the controller."""
         try:
-            return cls(*isa.issued(setup, first, reuse))
+            setup, first, reuse = isa.issued(setup, first, reuse)
         except KeyError as error:
             raise ValueError(f"unknown product instruction {error.args[0]}") from error
+        return cls(setup, first, reuse)
 
     @classmethod
-    def resident(cls, isa: InstructionCatalog, setup: str) -> ProductStages:
-        """Identify the successor that fills a resident tile and the one that reads it."""
+    def resident(cls, isa: InstructionCatalog, setup: str | None = None) -> ProductStages:
+        """Find the successor that fills a resident tile and the one that reads it.
+
+        Without a setup command, take the only instruction that latches a successor.
+        """
+        if setup is None:
+            latches = [op.name for op in isa.instructions if any(form.then for form in op.available.values())]
+            if len(latches) != 1:
+                raise ValueError(f"expected one instruction that latches a product, found {latches}")
+            setup, = latches
         config = isa[setup].active_form
         if any(case.writes for case in config.cases):
             raise ValueError(f"{setup}: expected a product configuration")
@@ -154,6 +166,7 @@ class ProductStages:
             raise ValueError(f"{setup}: expected two product successors")
         fills: dict[str, str] = {}
         reads: dict[str, set[str]] = {}
+        order: dict[str, list[str]] = {}
         for name in successors:
             for case in isa[name].active_form.cases:
                 inputs = case.result.tiles
@@ -163,6 +176,7 @@ class ProductStages:
                         raise ValueError(f"{name}: ambiguous resident tile update")
                 else:
                     stores = {x.memory for x in inputs}
+                    order[name] = [x.memory for x in inputs]
                     reads[name] = reads.get(name, stores) & stores
         if len(fills) != 1 or len(reads) != 1 or fills.keys() == reads.keys():
             raise ValueError(f"{setup}: expected a unique fill and reuse pair")
@@ -170,7 +184,8 @@ class ProductStages:
         reuse, = reads
         if tile not in reads[reuse]:
             raise ValueError(f"{reuse}: product does not read the resident tile {tile}")
-        return cls.bind(isa, setup, first, reuse)
+        operand: Operand = "rhs" if order[reuse].index(tile) else "lhs"
+        return replace(cls.bind(isa, setup, first, reuse), resident_operand=operand)
 
     @property
     def order(self) -> tuple[str, str, str]:
@@ -184,6 +199,8 @@ class ProductStages:
 
     def stationary(self, domain: Domain[Formula], operand: Operand,
                    *, enabled: Formula | None = None) -> dict[str, Scalar]:
+        if self.resident_operand not in (None, operand):
+            raise ValueError(f"the array keeps {self.resident_operand}, the loop says {operand}")
         visits = domain.reuse(operand)
         if enabled is None:
             return self.uniform(domain.volume(operand), visits)
@@ -200,7 +217,7 @@ class Launch:
     inputs: LoopInputs
     counts: dict[str, Scalar] | tuple[VisitAxis, ...]
     when: Formula
-    overwrites: dict[str, Scalar]
+    overwrites: tuple[Update, ...]
     reads: Record
     writes: Record
     constants: Record = field(default_factory=dict)
@@ -239,7 +256,7 @@ class Launch:
             configured_by=rule["configured_by"], resets=rule["resets"] or None,
             shape=list(self.inputs.shape), addresses=list(self.inputs.addresses) or None,
             strides=list(self.inputs.strides) or None, values=values, unrolls_when=self.when, unrolls_to=counts,
-            overwrites={key: str(flag) for key, flag in self.overwrites.items()},
+            overwrites=self.invalidated(),
         )
         if order:
             expansion["visit_axes"] = order
@@ -248,6 +265,18 @@ class Launch:
         if self.local_rows:
             expansion["local_rows"] = [use.record() for use in self.local_rows]
         return expansion
+
+    def invalidated(self) -> dict[str, str]:
+        """Settings that must be refreshed after the launch."""
+        rules: dict[str, str] = {}
+        for path, condition in self.overwrites:
+            key = str(path)
+            if key in rules or not all(part.isidentifier() for part in key.split(".")):
+                raise ValueError(f"invalid or repeated setting {key}")
+            if not isinstance(condition, Formula) and not (type(condition) is int and condition in (0, 1)):
+                raise TypeError("expected an invalidation predicate")
+            rules[key] = str(condition)
+        return rules
 
 
 @dataclass(frozen=True)

@@ -25,7 +25,7 @@ class RowInterface:
     copy_fields: tuple[str, ...]
     broadcast_zero_stride: bool
     zero_is_period: bool
-    window: WindowCopies | None = None
+    window_partitions: int | None = None
     controllers: dict[str, Launch]
     controls: tuple[str, ...] = ()
     moves: tuple[str, ...] = ()
@@ -50,11 +50,12 @@ class RowInterface:
             raise TypeError("row transfer requires a memory-backed operand")
         readout = rows.readout(unit)
         store, config = isa.issued(rows.store, rows.config)
+        partitions = self.window_partitions
         bind_banked_load(
             binding, rows.form(rows.load), config=rows.load_mode,
             repeat=transfer.repeat, selector=rows.destination_flag,
             width=self.width, address_bits=self.address_bits, broadcast_zero_stride=self.broadcast_zero_stride,
-            copy_fields=self.copy_fields, window=self.window,
+            copy_fields=self.copy_fields, window=None if partitions is None else WindowCopies(partitions),
         )
         bind_row_store(
             binding, store, readout, config=rows.store_mode,

@@ -166,6 +166,22 @@ def _check_function(design, name, row):
         raise ValueError(f"{name}: a lane function holds at most {NODES} different expressions")
 
 
+def _check_operands(numerics, name, case):
+    """Lanes come first, then a parameter that fits its argument. Only a lane function lists its arguments."""
+    rule = case["numerical"]
+    rule = numerics["elementwise"][rule["rule"]] if "rule" in rule else rule
+    (operation,), reads = rule["operations"], case["reads"]
+    widths = [None] * (2 if operation in BINARY | {SUM} else 1)
+    if rule["rounding"] == "function":
+        widths = [bits for _, bits, _ in numerics["functions"][rule["function"]]["arguments"]]
+    if len(reads) != len(widths):
+        raise ValueError(f"{name}: {operation} takes {len(widths)} operands, not {len(reads)}")
+    lanes = [isinstance(x, dict) for x in reads]
+    if lanes != sorted(lanes, reverse=True) or any(
+            type(x) is int and bits and not 0 <= x < 1 << bits for x, bits in zip(reads, widths, strict=True)):
+        raise ValueError(f"{name}: {operation} reads its lanes first, then a parameter that fits")
+
+
 def whole_tile(mapping: dict) -> bool:
     """Only a bound row count lets a lane mapping consume a partial tile."""
     return mapping.get("implementation") == "composite" or set(mapping.get("instruction", {})) == {"id"}
@@ -213,6 +229,12 @@ def validate_elementwise(design, instructions):
             raise ValueError(f"{name}: invalid unary reference digest")
         elif function:
             _check_function(design, name, row)
+
+    for name, instruction in instructions.items():
+        for form in instruction.get("payloads", [instruction]):
+            for case in form.get("cases", ()):
+                if "numerical" in case:
+                    _check_operands(design.numerics, name, case)
 
     for name, mapping in mappings.items():
         if isinstance(mapping, dict) and semantics.get(mapping.get("semantics"), {}).get("operations") in ([SUM], [MAX_POOL]):

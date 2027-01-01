@@ -182,21 +182,29 @@ class InstructionForm:
                 codes[name] = dict(zip(names, row, strict=True))
         return Commands(self, codes, ports)
 
-    def select(self, **values: Selector) -> Commands:
-        """Fix any common selectors and use the remaining field for the mnemonics."""
-        fixed = dict(self.fixed)
+    def select(self, **values: Selector | dict[str, int]) -> Commands:
+        """Fix any common selectors and use the remaining field for the mnemonics.
+
+        A selector given as {suffix: value} repeats every instruction on another register bank.
+        """
+        fixed, variants = dict(self.fixed), None
         if len(fixed) != len(self.fixed) or fixed.keys() & values.keys():
             raise ValueError("cannot override a fixed selector")
         for selector in self.selectors:
             if selector.name in values:
                 code = values.pop(selector.name)
-                if type(code) is not int:
-                    raise ValueError("expected an integer fixed selector")
-                fixed[selector.name] = code
-        remaining = [field.name for field in self.selectors if field.name not in fixed]
-        if len(remaining) != 1 or not values:
+                if isinstance(code, dict) and variants is None:
+                    variants = selector, code
+                elif type(code) is int:
+                    fixed[selector.name] = code
+                else:
+                    raise ValueError("expected an integer fixed selector or one set of variants")
+        remaining = [f.name for f in self.selectors if f.name not in fixed and (variants is None or f != variants[0])]
+        codes = {name: code for name, code in values.items() if not isinstance(code, dict)}
+        if len(remaining) != 1 or not codes or len(codes) != len(values):
             raise ValueError("leave one selector and supply at least one instruction")
-        return Commands.by(replace(self, fixed=tuple(fixed.items())), remaining[0], **values)
+        table = Commands.by(replace(self, fixed=tuple(fixed.items())), remaining[0], **codes)
+        return replace(table, variants=variants)
 
     def word(self, values: dict[str, int]) -> tuple[int, int]:
         """Mask and match for the given selector values, plus the opcode and fixed selectors.
@@ -294,12 +302,6 @@ class Commands:
     operands: dict[str, tuple[Operand, ...]] = field(default_factory=dict)
     derived: dict[str, str] = field(default_factory=dict)
     variants: tuple[OperandField, dict[str, int]] | None = None
-
-    def replicated(self, selector: OperandField, **suffixes: int) -> Commands:
-        """Each selector value gives the same operations on another register bank."""
-        if self.variants:
-            raise ValueError("variant selector already fixed")
-        return replace(self, variants=(selector, suffixes))
 
     def ports(self, name: str) -> tuple[Operand, ...]:
         return self.operands.get(name, self.form.operands)
@@ -745,7 +747,7 @@ class InstructionCatalog:
         """The instruction a mapping binds."""
         return {instruction.name: instruction for instruction in self.instructions}[name]
 
-    padding: Padding | None = None
+    padding = Padding()
 
     def channel_wait(self, command: Instruction) -> Wait:
         rule = self.issue.waits.get(command.name)
@@ -761,8 +763,7 @@ class InstructionCatalog:
         rows = [instruction.record(priority, self.bypass.get(instruction.name, ()))
                 for priority, instruction in enumerate(self.instructions)]
         self.issue.apply(rows)
-        if self.padding is not None:
-            self.padding.apply(rows)
+        self.padding.apply(rows)
         validate_modes(rows)
         if self.issue.waits:
             from .transitions import validate

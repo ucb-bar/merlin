@@ -11,7 +11,6 @@ from merlin.contracts.decoders import Context, DecoderLayer, RoutedExperts
 def test_unequal_projection_widths_and_grouping():
     layer = DecoderLayer("example", hidden=30, intermediate=45, heads=6, kv_heads=2,
                          norm_epsilon=1e-4, rope_theta=2000, context=Context(tokens=7, past=0, head_size=5))
-    assert [layer.kv_head(i) for i in range(6)] == [0, 0, 0, 1, 1, 1]
     shapes = {name: (m.m, m.k, m.n) for name in ("query", "key", "value", "output", "gate", "up", "down")
               for m in [layer.projection(name, mapping="mapping", seed=17)]}
     assert shapes == {

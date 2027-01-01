@@ -89,6 +89,8 @@ class Formula:
     def __mod__(self, other: Formula | int) -> Formula:
         return self._binary(ast.Mod(), other)
 
+    def low(self, width: int) -> Formula:
+        return bits(self, 0, width)
 
     def __lshift__(self, other: Formula | int) -> Formula:
         return self._binary(ast.LShift(), other)
@@ -228,7 +230,7 @@ class Symbols:
         return Formula.symbol(name, flag=self._flags)
 
 
-UNKNOWN = Formula(ast.Constant(None))
+UNKNOWN = Formula(ast.Constant(None), is_predicate=True)
 
 
 def implies(condition: Formula, consequence: Formula) -> Formula:

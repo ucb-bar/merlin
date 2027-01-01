@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 
 from ..formulas import Formula
@@ -32,28 +32,9 @@ class Fields:
         origin = self._layout.locate(self._operand + field)
         return Formula.symbol(self._scope + origin.encoding.name, origin=origin)
 
-
-def register_words(group: Fields) -> tuple[tuple[Formula, ...], tuple[Formula, ...]]:
-    """Read a pair of source words in the order of the declared fields."""
-    first, second = group._layout.rs1, group._layout.rs2
-    if not first or not second:
-        raise ValueError("expected two nonempty words with distinct fields")
-    return tuple(group[f.name] for f in first), tuple(group[f.name] for f in second)
-
-
-def register_pair(group: Fields) -> tuple[Formula, Formula]:
-    """Two scalar ports carried in source register order, independent of their field names."""
-    left, right = group._layout.rs1, group._layout.rs2
-    if not left or not right or len(left) != 1 or len(right) != 1 or left[0].name == right[0].name:
-        raise ValueError("expected distinct single-field source registers")
-    return group[left[0].name], group[right[0].name]
-
-
-def axis_fields(group: Fields, *names: str) -> dict[str, Formula]:
-    """Select ordered axes by their encoded names without shadowing any instruction field."""
-    if not names or len(set(names)) != len(names):
-        raise ValueError("expected distinct register fields")
-    return {name: group[name] for name in names}
+    def __iter__(self) -> Iterator[Formula]:
+        """The fields of rs1, then those of rs2, each in declaration order."""
+        return (self[f.name] for f in self._layout.fields)
 
 
 @dataclass

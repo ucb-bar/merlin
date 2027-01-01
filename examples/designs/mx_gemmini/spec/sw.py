@@ -4,8 +4,9 @@ from functools import cached_property
 
 from merlin.contracts import architecture as hw
 from merlin.contracts import controllers as ctrl
-from merlin.contracts.controllers import Bytes, Equations, Rows
+from merlin.contracts.controllers import Bytes, Rows
 from merlin.contracts.formulas import Symbols
+from merlin.contracts.isa.equations import Equations
 from merlin.contracts.isa.rocc import InstructionCatalog
 from merlin.contracts.views import Record
 
@@ -53,17 +54,16 @@ class MxGemminiSoftware(hw.SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
         isa = self.isa
         return hw.Execution.fenced(
             isa, ingress="rocc_ready_valid", source=config.STORE_ORDER, visibility=config.VISIBILITY,
-            selectors=hw.IssueSelectors(("load", "execute", "store", "vector"), source=config.ISSUE),
-            ordered=hw.StoreUpdates(output_format=mode(isa).full_update, scale_output=isa.step("CONFIG_SCALE_MEM")),
-            dispatched=hw.StoreUpdates(codebook_enabled=isa.lut_updates) if isa.lut_updates else None,
-            row_writers=VPU_WRITERS,
+            queues=("load", "execute", "store", "vector"), arbitration=config.ISSUE, row_writers=VPU_WRITERS,
+            ordered={"output_format": (mode(isa).full_update,), "scale_output": (isa.step("CONFIG_SCALE_MEM"),)},
+            dispatched={"codebook_enabled": isa.lut_updates} if isa.lut_updates else None,
         )
 
     def interface(self) -> hw.Interface:
         isa = self.isa
         codes = ctrl.TileLoad(isa["MVIN"], when=Transfers.load, context={"pixel_repeats": 1}, copy=("shrunk", "scale"))
         tables = (ctrl.TableLoad(isa["MX_LOAD_LUT"], "codebooks", FULL_TABLES),) if self.cfg.codebook_tables else ()
-        loop = MatrixLoop(isa, products=ctrl.ProductStages.resident(isa, "PRELOAD"))
+        loop = MatrixLoop(isa)
         store = loop.stores.readout(isa["MVOUT"], mirror=isa["STORE_SPAD"], local_when=Transfers.local)
         return ctrl.BlockStream(
             host=config.HOST, image=config.IMAGE,
@@ -94,8 +94,8 @@ class ArrayLoop(ctrl.Schedule):
     def stores(self) -> ctrl.InterleavedStore:
         return ctrl.InterleavedStore(
             port=Transfers.port, pitch=Transfers.port.byte_stride, requires=Transfers.unpooled,
-            formats=Packing.formats(mode(self.isa).fields), width=Bytes(v.beat), separate=Packing.separate, paired=~flag.act_quad,
-            window=ScaleWindow.walk, emit=~flag.bf16,
+            formats=Packing.formats(mode(self.isa).fields), width=Bytes(v.beat), separate=Packing.separate,
+            paired=~flag.act_quad, window=ScaleWindow.walk, emit=~flag.bf16,
             sideband=ctrl.Sideband(
                 "requantizer scales", v.scale_base, Bytes(v.walk_bytes), config.SCALE_DMA_BYTES,
                 address_bits=config.PHYSICAL_BITS, cursor_reset=ScaleWindow.current.counter_reset,
@@ -111,7 +111,7 @@ class MatrixLoop(LoopWS, ArrayLoop, command="LOOP_WS", source=config.controller(
     blocks = domain.grouped_along(v.K, elements=v.sw.scale_block, step=v.T)
     tiles = domain.paired(rows=v.ipair, columns=v.pair, columns_per_unit=2, address_limit=DMA.loop_end, fold=Packing.fold)
     constants = Equations(DMA.geometry, blocks.constants)
-    overwrites = ctrl.invalidates(*LoopWS.updates)
+    overwrites = LoopWS.updates
     local_rows = resident.footprint(
         requires=LoopWS.local, complete=Packing.full_groups, sums=("accumulator", Packing.accumulator_rows),
         output=Rows(v.c_spad_row), per_tile=Packing.bf16_rows_per_tile, write=v.stores_spad, direct=Transfers.bypass,
@@ -124,11 +124,11 @@ class MatrixLoop(LoopWS, ArrayLoop, command="LOOP_WS", source=config.controller(
         scales = SCALES.port(self.isa, self.blocks, rows=v.scale_rows)
         A = MVIN(
             v.A, transpose=v.transpose_a, scales=scales(v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded),
-            table=HALF_TABLES.at(v.A_lut, books=v.act_books, bits=v.lut_bits_a),
+            table=HALF_TABLES.at("activation codebooks", v.A_lut, books=v.act_books, bits=v.lut_bits_a),
         )
         B = MVIN2(
             v.B, transpose=v.transpose_b, trim=False, scales=scales(v.B_scale, shift=v.narrow_type, when=v.scale_managed),
-            table=HALF_TABLES.at(v.B_lut, books=v.weight_books, bits=v.lut_bits_b),
+            table=HALF_TABLES.at("weight codebooks", v.B_lut, books=v.weight_books, bits=v.lut_bits_b),
         )
         D = MVIN3(v.D, narrow=v.low_d, requires=v.bias_width_matches)
         C = self.domain.output(v.C, self.tiles)
@@ -151,7 +151,8 @@ class MatrixLoop(LoopWS, ArrayLoop, command="LOOP_WS", source=config.controller(
             product, host, when=v.stores_C, valid=self.store, local=(local, v.stores_spad, v.tsplit),
             pitches=(v.C_row_tile, v.C_col_tile), paired=v.tag_paired, split=v.tag_split,
         )
-        return self.resident.inputs(r), (fetch, multiply, writeback)
+        scales = r.bind_scales, r.bind_scale_strides
+        return self.resident.inputs(r, scales=scales, tables=r.bind_weight_codebooks), (fetch, multiply, writeback)
 
     def local_product(self) -> ctrl.ResidentProduct:
         """The same product on operands that already sit in the scratchpad, with their scales resident."""
@@ -163,10 +164,11 @@ class MatrixLoop(LoopWS, ArrayLoop, command="LOOP_WS", source=config.controller(
         )
         return ctrl.ResidentProduct(
             controller=self, settings=("local", "bounds"), planes=planes, endpoints=self.resident.endpoints,
-            when=ctrl.requires(skip_stages=LoopWS.skip_loaders, spad_only=1, transpose_a=0, transpose_b=0, full_c=0, resadd=0),
-            accumulate=launch.accumulate, destination=launch.c_spad_row, advance=launch.inc_acc_address, tiled=launch.reuse_tiled,
+            when=LoopWS.resident_launch, accumulate=launch.accumulate, destination=launch.c_spad_row,
+            advance=launch.inc_acc_address, tiled=launch.reuse_tiled,
             format=FP8_SINGLE, scale=nums.E8M0_SCALE, dma_alignment=config.SCALE_DMA_BYTES,
-            outputs={FP8_SINGLE.config_code: "tiled E4M3", FULL_PRECISION: "BF16"}, unused_addresses=self.product.side_addresses,
+            outputs={FP8_SINGLE.config_code: "tiled E4M3", FULL_PRECISION: "BF16"},
+            unused_addresses=self.product.side_addresses,
         )
 
 
@@ -176,25 +178,25 @@ class ConvolutionLoop(ArrayLoop, command="LOOP_CONV_WS", source=config.controlle
     constants = DMA.geometry
     sweep = ctrl.ChannelsLast.square(DMA, pitches=(v.in_stride, v.weight_stride, v.out_stride))
     when = sweep.nonempty
-    overwrites = ctrl.invalidates((Transfers.settings.load, sweep.configured))
+    overwrites = (Transfers.settings.load, sweep.configured),
     product_when = sweep.raster.fits_rows(v.config.ACCUMULATOR_ROWS // config.CONV_SLOTS)
 
     def schedule(self, r: ctrl.Sequencer) -> tuple[ctrl.LoopInputs, ctrl.Stage]:
         image, tile, kernel, layout = r.image, r.tile, r.kernel, r.strides
-        bias, source = ctrl.register_pair(r.inputs)
-        weights, destination = ctrl.register_pair(r.outputs)
-        X = ctrl.ImagePlane(source, (image.input_rows, kernel.input_columns), image.input_channels, layout.input_stride)
-        W = ctrl.FilterPlane(weights, tile.kernel_dim, layout.weight_stride, channelwise=v.depthwise)
+        bias, source = r.inputs
+        weights, destination = r.outputs
+        X = ctrl.ImagePlane(source, (image.input_rows, kernel.input_cols), image.input_channels, layout.input_stride)
+        W = ctrl.FilterPlane(weights, tile.kernel_size, layout.weight_stride, channelwise=v.depthwise)
         D = ctrl.Bias(bias, skip=v.no_bias)
         Y = ctrl.ImagePlane(destination, (image.output_rows, image.output_columns), image.output_channels, layout.output_stride)
         convolution = ctrl.Conv2D(
             X, W, stride=image.stride, dilation=layout.kernel_dilation, decimate=v.downsample,
-            vertical=(kernel.up_padding, kernel.down_padding), horizontal=(kernel.left_padding, kernel.right_padding),
+            vertical=(kernel.up_pad, kernel.down_pad), horizontal=(kernel.left_pad, kernel.right_pad),
         )
         product = Y.write(convolution + D)
         return self.sweep.filter_stationary(
             product, self.products, batch=image.batch, padding=image.padding, taps=v.pixels_per_row,
-            tile=(tile.batches, layout.output_rows, layout.output_columns, tile.channels),
-            reduction=(kernel.kernel_rows, kernel.kernel_columns, kernel.kernel_channels),
+            tile=(tile.batches, layout.output_rows, layout.output_cols, tile.channels),
+            reduction=(kernel.kernel_rows, kernel.kernel_cols, kernel.kernel_channels),
             commands=self.isa.issued("MVIN2", "MVIN3", "MVOUT", "CONFIG"), output=self.stores,
         )

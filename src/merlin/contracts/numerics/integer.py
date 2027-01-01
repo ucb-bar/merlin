@@ -84,10 +84,10 @@ class VectorMath:
 
 @dataclass(frozen=True)
 class ThreadMath:
-    """Independent integer lanes. Each result wraps to the declared word by default."""
+    """Independent integer lanes. Each result follows the declared policy."""
 
     word: Int
-    integer: Wrap = Wrap()
+    integer: Wrap
 
     def __post_init__(self) -> None:
         if not isinstance(self.word, Int) or not isinstance(self.integer, Wrap):

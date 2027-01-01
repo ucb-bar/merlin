@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Generic, Literal, Self, TypeVar
 
@@ -21,7 +20,14 @@ from .equations import (
 from .projections import LoadPort
 from .rocc import Sequencer
 from .sequence import Stage
-from .traversal import Bursts, Launch, ProductStages, TileGrid, TilePort
+from .traversal import (
+    Bursts,
+    Launch,
+    ProductStages,
+    TileGrid,
+    TilePort,
+    Update,
+)
 
 
 @dataclass(frozen=True)
@@ -285,7 +291,7 @@ class TiledProduct:
         local: Formula,
         enabled: tuple[Formula, ...] = (),
         requires: tuple[Formula, ...],
-        overwrites: Mapping[str, Scalar],
+        overwrites: tuple[Update, ...],
     ) -> Launch:
         layout, product = self.layout, self.equation
         grid = layout.tiles
@@ -301,7 +307,7 @@ class TiledProduct:
             inputs=LoopInputs(shape=layout.bounds),
             counts=stages.stationary(grid.domain, operand),
             when=all_of(when, *nonempty),
-            overwrites=dict(overwrites),
+            overwrites=overwrites,
             reads=footprint(*inputs, requires=guard),
             writes=footprint(*layout.regions(self.result, "out"), requires=guard),
         )

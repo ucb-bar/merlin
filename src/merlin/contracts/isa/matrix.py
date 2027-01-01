@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -17,19 +18,10 @@ from .packing import PairAxis, PitchedPlane, TableRead
 from .paired import PairedTiles, PanelFormat
 from .projections import LoadPort
 from .rocc import Sequencer
-from .rocc_binding import Fields, register_pair, register_words
 from .sequence import Stage
 from .traversal import ProductStages, TileGrid
 
 Triple = tuple[Formula, Formula, Formula]
-Port = tuple[Formula, Formula]
-
-
-def panel_pair(bases: Fields, strides: Fields) -> tuple[Port, Port]:
-    """Match each base with the stride carried in the corresponding source register."""
-    x, y = register_pair(bases)
-    dx, dy = register_pair(strides)
-    return (x, dx), (y, dy)
 
 
 def _symbols(*fields: Formula) -> None:
@@ -297,8 +289,7 @@ class MatrixTransfer:
 
     @property
     def tables(self) -> tuple[ConditionalTransfer, ...]:
-        names = "activation codebooks", "weight codebooks"
-        return tuple(x.table.request(name) for name, x in zip(names, self.inputs, strict=True) if x.table is not None)
+        return tuple(x.table.request() for x in self.inputs if x.table is not None)
 
     @property
     def side_addresses(self) -> tuple[Formula, ...]:
@@ -337,20 +328,22 @@ class ResidentPanels:
         start, end = self.endpoints
         return {str(start): left, str(end): right}
 
-    def inputs(self, r: Sequencer) -> LoopInputs:
-        """A × B + D → C. The setup ports name their role. Padding is in the first bounds word, tile counts in the second."""
-        tails, counts = register_words(r.bounds)
-        if len(tails) != 3 or len(counts) != 3:
-            raise ValueError("expected three pad fields and three tile counts")
-        a, b = panel_pair(r.operands, r.operand_strides)
-        d, c = panel_pair(r.result, r.result_stride)
-        lhs_scale, rhs_scale = panel_pair(r.bind_scales, r.bind_scale_strides)
-        lhs_table, rhs_table = register_pair(r.bind_weight_codebooks)
-        x, y, z = tails
+    def inputs(
+        self, r: Sequencer, *, scales: tuple[Iterable[Formula], Iterable[Formula]], tables: Iterable[Formula],
+    ) -> LoopInputs:
+        """A × B + D → C. `scales` gives two addresses and two strides, `tables` gives two addresses.
+
+        Padding is in the first bounds word, tile counts in the second.
+        """
+        x, y, z, i, j, k = r.bounds
+        a, b = zip(r.operands, r.operand_strides, strict=True)
+        d, c = zip(r.result, r.result_stride, strict=True)
+        lhs_scale, rhs_scale = zip(*scales, strict=True)
+        lhs_table, rhs_table = tables
         tile = self.domain.tile
         return self.domain.inputs(
-            (counts[0], counts[1], counts[2]), tails=(x % tile, y % tile, z % tile),
-            **self.bind(*register_pair(r.local)), A=a, B=b, C=c, D=d,
+            (i, j, k), tails=(x % tile, y % tile, z % tile),
+            **self.bind(*r.local), A=a, B=b, C=c, D=d,
             A_scale=lhs_scale, B_scale=rhs_scale, A_lut=lhs_table, B_lut=rhs_table,
         )
 

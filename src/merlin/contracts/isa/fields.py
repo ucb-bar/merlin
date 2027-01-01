@@ -28,6 +28,8 @@ class OperandField:
     def __post_init__(self) -> None:
         if isinstance(self.choices, list):
             object.__setattr__(self, "choices", tuple(self.choices))
+        if self.width is not None and self.maximum is not None and self.maximum >= 1 << self.width:
+            raise ValueError(f"{self.name}: {self.width} bits cannot hold {self.maximum}")
 
     def select(self, **codes: int) -> OperandField:
         """Name a dense selector in hardware order. Higher codes remain reserved."""

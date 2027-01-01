@@ -36,8 +36,9 @@ class Instructions:
 VME = OuterAccumulator.encoded(
     Instructions, mnemonic=lambda name: "sf." + name.lower().replace("_", "."),
     operand_bits=8, accumulator_bits=32, slots=(0, 1, 2, 3),
-    depth=4, operand_registers=8, issue=TileIssue.VECTOR_COLUMNS,
-    selector_slot=bits("slot", 30, 29), row_writes=RowWrites(return_stages=2),
+    depth=4, operand_registers=8, issue=TileIssue.VECTOR_COLUMNS, overflow="wrap",
+    selector_slot=bits("slot", 30, 29),
+    row_writes=RowWrites(return_stages=2, reserved_registers=None, track_last=True),
     signed=(3, 1 << 8), readout=(1, 2 << 3),
     writes_on_width_change=2,  # Spike derives LMUL using the previous SEW on the first write.
 )

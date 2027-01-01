@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping
 from dataclasses import KW_ONLY, dataclass, field, replace
 
 from ..formulas import (
@@ -18,9 +17,9 @@ from ..formulas import (
     within,
 )
 from .effects import footprint
-from .equations import Bytes, LoopInputs, Scalar, walk
+from .equations import Bytes, LoopInputs, walk
 from .spatial import FilterTile, PoolWindow, SpatialTile, WindowAxis
-from .traversal import Launch
+from .traversal import Launch, Update
 from .visits import VisitAxis
 
 Pair = tuple[Formula, Formula]
@@ -156,8 +155,8 @@ class _Extents:
 class Stencil:
     """Read pre-pool samples and write the post-pool extent."""
 
-    tile: Mapping[str, Formula]
-    reduction: Mapping[str, Formula]
+    tile: tuple[Formula, ...]
+    reduction: tuple[Formula, ...]
     before_pool: Pair
     batch: Formula
     product: ImageWrite
@@ -174,21 +173,18 @@ class Stencil:
 
     @property
     def dimensions(self) -> dict[str, Formula]:
-        return {**self.tile, **self.reduction}
+        """Each axis keeps the name of the field that holds its extent."""
+        return {n.origin.encoding.name: n for n in (*self.tile, *self.reduction) if n.origin is not None}
 
     @property
     def axes(self) -> _Extents:
         return _Extents(*map(Formula.symbol, self.dimensions))
 
     def __post_init__(self) -> None:
-        if len(self.tile) != 4 or len(self.reduction) != 3 or self.tile.keys() & self.reduction.keys():
-            raise ValueError("expected four output and three distinct reduction axes")
-        if not all(name.isidentifier() for name in self.dimensions):
-            raise ValueError("expected named stencil axes")
+        if len(self.tile) != 4 or len(self.reduction) != 3 or len(self.dimensions) != 7:
+            raise ValueError("expected four output and three reduction axes in distinct fields")
         if not 1 <= self.offset_bits <= 64 or not 1 <= self.counter_bits <= 64:
             raise ValueError("invalid counter or address width")
-        if not all(isinstance(n, Formula) for n in self.dimensions.values()):
-            raise TypeError("expected symbolic window dimensions")
 
     def pointwise_stride(self, stride: int) -> Formula:
         """An unpadded 1×1 sampling step without expansion, pooling or batch interleaving."""
@@ -238,7 +234,7 @@ class Stencil:
         pool_when: Formula,
         decimate_when: Formula,
         layout_limits: tuple[Formula, ...],
-        overwrites: Mapping[str, Scalar],
+        overwrites: tuple[Update, ...],
     ) -> Launch:
         limits = self.group_limits(lanes)
         v = self.axes
@@ -326,7 +322,7 @@ class Stencil:
             inputs=LoopInputs(shape=self.dimensions),
             counts=self.visits(lanes),
             when=all_of(when, *(Formula.symbol(name) > 0 for name in self.dimensions)),
-            overwrites=dict(overwrites),
+            overwrites=overwrites,
             reads=footprint(activation, weights, bias, requires=valid),
             writes=footprint(result, requires=valid),
         )

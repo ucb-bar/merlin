@@ -55,22 +55,21 @@ def test_variant_retains_vector_equation_without_a_mnemonic_convention():
 
     engine = bits("engine", 14, 12)
     layout = InstructionForm(0x0B, (vd.port, vs2.port, vs1.port, vm), (engine, f6))
-    group = Commands.by(layout, "funct6", DELTA=3)
 
     class Difference:
         DELTA = vd.write(vs2 - vs1)
 
     isa = InstructionCatalog()
     isa.mask = vm
-    isa.equations(Difference, group.replicated(engine, A=0))
+    isa.equations(Difference, layout.select(engine={"A": 0}, DELTA=3))
     _, sub, _ = lane_arithmetic(Axis("x", 8), "int8", policy="wrap")
     binding, = Kernel.words(isa, (sub,))
     assert binding.instruction == "DELTAA" and binding.registers == ("vs2", "vs1", "vd")
     with pytest.raises(ValueError, match="distinct"):
-        group.replicated(engine, A=0, B=0)
-    with pytest.raises(ValueError, match="free"):
-        group.replicated(f6, A=0)
-    isa.equations(Difference, group.replicated(engine, B=1))
+        layout.select(engine={"A": 0, "B": 0}, DELTA=3)
+    with pytest.raises(ValueError, match="one set of variants"):
+        layout.select(engine={"A": 0}, funct6={"B": 1}, DELTA=3)
+    isa.equations(Difference, layout.select(engine={"B": 1}, DELTA=3))
     with pytest.raises(ValueError, match="Select with Kernel.lanes"):
         Kernel.words(isa, (sub,))
 

@@ -64,9 +64,10 @@ def matrix_port(receiver: Design) -> CommandPort:
 def systems(parent: System, *, mx_gemmini: Design) -> tuple[System, ...]:
     core, = parent.cores
     port = matrix_port(mx_gemmini)
+    side = (mx_gemmini.configuration or {})["parameters"]["mesh_dim"]
     matrix = Component(
         "matrix", port.commands, (),
-        parameters=(("mesh_rows", 16), ("mesh_columns", 16)),
+        parameters=(("mesh_rows", side), ("mesh_columns", side)),
         unresolved=("Verify runtime mailbox addresses, idle observations, and each numerical mode.",),
     )
     mailbox = Mailbox(

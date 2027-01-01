@@ -63,21 +63,19 @@ def test_interleaved_storage_and_shared_exponent():
         packed.offset("activation", 0, 9, pitch=9, density=2)
     scale = BlockScale(elements=3, bias=7, minimum_absmax=0.125, nonfinite_code=15)
     assert scale.encode([0, -9, 1]) == 10
-    assert scale.decode_finite(10) == 8
     assert scale.encode([1, float("inf"), 0]) == 15
-    with pytest.raises(ValueError, match="finite"):
-        scale.decode_finite(15)
 
 
 def test_window_visits_nonzero_taps_in_an_expanded_image():
+    """An expanded image holds a sample at every second position, so a tap reaches the outputs of one parity."""
     window = WindowAxis(v.outputs, v.taps, v.pad, v.tail)
-    count = Expr(str(window.active_taps(v.expanded)), {"outputs", "taps", "pad", "expanded"})
-    for taps, pad in product(range(1, 8), range(4)):
-        expected = sum((i - pad) % 2 == 0 for i in range(taps))
-        assert count({"outputs": 1, "taps": taps, "pad": pad, "expanded": 1}) == expected
-        assert count({"outputs": 2, "taps": taps, "pad": pad, "expanded": 1}) == taps
+    counts = [Expr(str(n), {"outputs", "pad", "expanded"}) for n in window.visits(v.expanded, v.outputs)]
+    for outputs, pad, tap in product(range(1, 8), range(4), range(2)):
+        expected = sum((i - pad - tap) % 2 == 0 for i in range(outputs))
+        assert counts[tap]({"outputs": outputs, "pad": pad, "expanded": 1}) == expected
+        assert counts[tap]({"outputs": outputs, "pad": pad, "expanded": 0}) == outputs
     with pytest.raises(ValueError, match="lanes"):
-        window.equal_parity_groups(0)
+        window.visits(v.expanded, v.outputs, 0)
 
 
 def test_aligned_rows_must_fit_one_bank():

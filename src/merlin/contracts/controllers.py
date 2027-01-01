@@ -4,7 +4,6 @@ Expose geometry and effect primitives together so authors do not need to
 know which internal projection implements each declaration.
 """
 
-from .isa.access import WindowCopies
 from .isa.block_stream import (
     BlockDrain,
     BlockStream,
@@ -16,7 +15,7 @@ from .isa.contraction import (
     MatrixLayout,
     PanelLoads,
 )
-from .isa.effects import footprint, requires
+from .isa.effects import footprint
 from .isa.equations import Bytes, Equations, LoopInputs, Rows
 from .isa.host_interface import (
     BlockPort,
@@ -29,7 +28,7 @@ from .isa.host_interface import (
     TileLoad,
 )
 from .isa.launch_rows import RowUse
-from .isa.matrix import Matmul, MatrixTransfer, PanelRead, TileDMA, panel_pair
+from .isa.matrix import Matmul, MatrixTransfer, PanelRead, TileDMA
 from .isa.packing import (
     InterleavedRows,
     PackedTable,
@@ -40,11 +39,10 @@ from .isa.packing import (
 from .isa.paired import PairedTiles, PanelFormat
 from .isa.raster import ChannelsLast
 from .isa.rocc import Sequencer
-from .isa.rocc_binding import axis_fields, register_pair
 from .isa.row_interface import RowInterface
 from .isa.row_port import RowBuffer, ScalarPort
 from .isa.row_products import ScaledRows
-from .isa.sequence import Schedule, Stage, invalidates
+from .isa.sequence import Schedule, Stage
 from .isa.spatial import PoolWindow
 from .isa.stencil import Bias, Conv2D, FilterPlane, ImagePlane, Stencil
 from .isa.traversal import Launch, ProductStages, TileGrid
@@ -100,11 +98,5 @@ __all__ = [
     "TileGrid",
     "TileLoad",
     "VisitAxis",
-    "WindowCopies",
-    "axis_fields",
     "footprint",
-    "invalidates",
-    "panel_pair",
-    "register_pair",
-    "requires",
 ]

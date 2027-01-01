@@ -97,11 +97,14 @@ def test_command_scope_and_bank_overwrites(tmp_path):
 
 def test_named_payload_is_invariant_to_padding():
     design = mover()
+    mode = design.isa["instructions"][1]
+    layout = mode["payloads"][0]["registers"][1]
+    assert layout["padding"] == {"reserved_zero": 0xFC0C0C00, "ignored": 0}
+    layout["padding"] = {"reserved_zero": 0, "ignored": 0xFC0C0C00}
     fields = dict(address=40, place=4, height=2, width=3)
     canonical, clean = spec_test.words(design.isa, "FETCH.fetch", fields, perturb_unused=False)
     noisy, stress = spec_test.words(design.isa, "FETCH.fetch", fields)
     assert canonical == noisy and stress != clean
-    mode = design.isa["instructions"][1]
     for data in (clean, stress):
         name, found = decode_payload(mode, dict(zip(("rs1", "rs2"), data, strict=True)))
         assert name == "fetch" and {**found["rs1"], **found["rs2"]} == fields

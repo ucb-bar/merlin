@@ -7,7 +7,6 @@ from collections.abc import Mapping
 
 from ..formulas import Formula
 from ..views import Record
-from .automata import Automaton
 from .effect_expression import Expr
 from .encoding import decode, decode_payload
 from .fields import OperandField
@@ -135,12 +134,6 @@ def validate(isa: Record, memories: Record | None = None) -> None:
     native = {row["id"]: row for row in isa["instructions"]}
     for command, rule in rules.items():
         kind = rule.get("kind") if isinstance(rule, dict) else None
-        if kind == "machine":
-            events = Automaton(rule, layouts).edges.keys()
-            if command not in events or taken.intersection(events):
-                raise ValueError(f"{command}: machine must own its key and exclusive commands")
-            taken.update(events)
-            continue
         if kind == "launch":
             optional = {"progress", "rotation", "requires", "hold_until_fence"}
             if (set(rule) - optional != {"kind", "configured_by", "slots", "resets"}
@@ -226,17 +219,13 @@ class Controllers:
         self.current: State = {}
         self.reads: dict[str, list[str]] = {}
         self.writes: defaultdict[str, set[str]] = defaultdict(set)
-        self.machines: dict[str, Automaton] = {}
         self.partition: dict[str, Partitioning] = {}
         self.positions: dict[str, dict[str, int | None]] = {}
         self.requirements: dict[str, Expr] = {}
         self.progress: dict[str, Expr] = {}
         self.domains: dict[str, dict[str, range]] = {}
         for name, rule in self.rules.items():
-            if rule["kind"] == "machine":
-                machine = self.machines[name] = Automaton(rule, layouts)
-                self.owner.update(dict.fromkeys(machine.edges, name))
-            elif rule["kind"] == "launch":
+            if rule["kind"] == "launch":
                 self.owner.update(dict.fromkeys(rule["configured_by"], name))
                 if "requires" in rule:
                     self.requirements[name] = _requirement(rule, name, layouts)
@@ -321,9 +310,6 @@ class Controllers:
         if rule is None:
             self.live.observe(command, form, fields)
             return None
-        if rule["kind"] == "machine":
-            self.live.observe(command, form, fields)
-            return self.machines[owner].issue(command, fields)
         if rule["kind"] == "wait":
             channel = fields.get(rule["channel"])
             layout = self.layouts[command][rule["channel"]]

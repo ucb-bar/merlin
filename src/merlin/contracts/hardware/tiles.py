@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import KW_ONLY, asdict, dataclass
 from enum import StrEnum
 from typing import Literal, TypeVar
 
@@ -30,7 +30,7 @@ class TileControl:
     rows: str
     columns: str
     depth: str
-    writes_on_width_change: int = 1
+    writes_on_width_change: int
 
     def __post_init__(self) -> None:
         if type(self.writes_on_width_change) is not int or self.writes_on_width_change < 1:
@@ -42,8 +42,8 @@ class PanelReads:
     """Traversal and advertised read intent for a fixed panel, in accepted issues."""
 
     inner: Literal["lhs", "rhs"]
-    lhs_release: Literal["first", "last"] = "last"
-    rhs_release: Literal["first", "last"] = "last"
+    lhs_release: Literal["first", "last"]
+    rhs_release: Literal["first", "last"]
 
     def __post_init__(self) -> None:
         if self.inner not in ("lhs", "rhs"):
@@ -56,13 +56,13 @@ class PanelReads:
 class RowWrites:
     """Read a tile row through a chain of interleaved clusters, then a fixed return pipe.
 
-    By default the sequencer reserves every destination register at dispatch
-    and tracks each issued group until the register file write.
+    Without a number of reserved registers, the sequencer reserves every destination at dispatch.
+    A tracked group stays visible to hazard checks until the register file write.
     """
 
     return_stages: int
-    reserved_registers: int | None = None
-    track_last: bool = True
+    reserved_registers: int | None
+    track_last: bool
 
     def __post_init__(self) -> None:
         if type(self.return_stages) is not int or self.return_stages < 0 or type(self.track_last) is not bool:
@@ -122,7 +122,9 @@ class OuterAccumulator:
     depth: int = 1
     operand_registers: int = 1
     row_register_limit: int | None = None
-    issue: TileIssue = TileIssue.DECODED
+    _: KW_ONLY
+    issue: TileIssue
+    overflow: Literal["wrap"]  # of the accumulator
     encoding: TileEncoding | None = None
     panel_reads: PanelReads | None = None
     row_writes: RowWrites | None = None
@@ -146,12 +148,14 @@ class OuterAccumulator:
         control = setup = None
         setters = {"precision", "rows", "columns", "depth"}
         if signed is not None or readout is not None or writes_on_width_change is not None or setters.intersection(words):
-            if signed is None or readout is None or not setters.issubset(words):
-                raise ValueError("expected all tile setters and both precision modes")
-            control = TileControl(*_setters(names), 1 if writes_on_width_change is None else writes_on_width_change)
+            if signed is None or readout is None or writes_on_width_change is None or not setters.issubset(words):
+                raise ValueError("expected all tile setters, both precision modes and the writes of a width change")
+            control = TileControl(*_setters(names), writes_on_width_change)
             setup = TileSetters(*_setters(words), signed, readout)
         if not {"update", "read_row"}.issubset(words):
             raise ValueError("expected a signed outer product and a row read")
+        if selector_slot is not None and max(geometry["slots"]) >= 1 << selector_slot.bit_width:
+            raise ValueError("the slot selector cannot name every accumulator slot")
         encoding = TileEncoding(**words, setup=setup, selector_slot=selector_slot)
         return cls(**geometry, update=names["update"], read_row=names["read_row"],
                    zero=names.get("zero"), write_row=names.get("write_row"), broadcast=names.get("broadcast"),
@@ -160,6 +164,8 @@ class OuterAccumulator:
     def __post_init__(self) -> None:
         if not isinstance(self.issue, TileIssue):
             raise TypeError("expected a matrix issue policy")
+        if self.overflow != "wrap":
+            raise ValueError("expected an accumulator that wraps")
         limits = (self.operand_bits, self.accumulator_bits, self.depth, self.operand_registers)
         if any(type(x) is not int or x < 1 for x in limits) or self.accumulator_bits % self.operand_bits:
             raise ValueError("expected positive dimensions and integral accumulator widening")
@@ -331,16 +337,17 @@ class TileGeometry:
             raise ValueError("fixed tile requires full physical panels")
 
     def equation(self, rows: int, columns: int, depth: int) -> Equation:
-        """K-major panel pair plus the previous accumulator, modulo the result width."""
+        """K-major panel pair plus the previous accumulator, with the declared overflow."""
         self.check_extents(rows, columns, depth)
         i, j, k = Axis("i", rows), Axis("j", columns), Axis("k", depth)
         a = Tensor("a", (depth, rows), f"int{self.unit.operand_bits}")
         b = Tensor("b", (depth, columns), f"int{self.unit.operand_bits}")
         seed, out = (Tensor(name, (rows, columns), f"int{self.unit.accumulator_bits}") for name in ("seed", "out"))
-        return Equation(out[i, j], accumulate(seed[i, j], sum_over(k, a[k, i] * b[k, j])), "wrap")
+        return Equation(out[i, j], accumulate(seed[i, j], sum_over(k, a[k, i] * b[k, j])), self.unit.overflow)
 
     def record(self) -> Record:
         # Preserve the protocol of unlabelled fields when exporting nested encodings.
         protocol = asdict(self.unit, dict_factory=lambda items: dict(item for item in items if item != ("choices", ())))
+        del protocol["overflow"]  # The update equation states it.
         return {"vector_role": self.role, "engine": self.engine, "edge": self.edge,
                 "protocol": protocol, "update": self.equation(self.edge, self.edge, self.unit.depth).record()}

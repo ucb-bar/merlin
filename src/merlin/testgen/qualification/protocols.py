@@ -330,19 +330,11 @@ def controllers(isa, words):
         trace = _Trace(isa, words)
         row = checks[name] = {"status": "checked", "events": trace.events}
         try:
-            if rule["kind"] == "machine":
-                rows = trace.machine.machines[name].synthesize()
-                enabled = {r["command"] for r in rows if r["after"] is not None}
-                row.update(scope="referenced input bit patterns", events=rows,
-                           refused=sum(r["after"] is None for r in rows))
-                if missing := set(trace.machine.machines[name].edges) - enabled:
-                    raise ValueError(f"unreachable commands {sorted(missing)}")
-            else:
-                if "progress" in rule:
-                    row["progress"] = _progress(trace, name)
-                if "rotation" in rule:
-                    row["rotation"] = _rotation(trace, name, rule)
-                (_launch if rule["kind"] == "launch" else _wait)(trace, name, rule)
+            if "progress" in rule:
+                row["progress"] = _progress(trace, name)
+            if "rotation" in rule:
+                row["rotation"] = _rotation(trace, name, rule)
+            (_launch if rule["kind"] == "launch" else _wait)(trace, name, rule)
         except (ValueError, TimeoutError) as error:
             row.update(status="blocked", reason=str(error))
     return checks

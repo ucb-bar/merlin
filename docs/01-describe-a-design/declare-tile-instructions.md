@@ -22,7 +22,7 @@ VMATMUL     = C.write(A @ B)
 VMATMUL_ACC = C.write(C + A @ B)
 ```
 
-The encoding ends the table with `.replicated(engine, **engines)`.
+The table gives `engine=engines`, so every row exists once per engine.
 Bit 25 selects `atlas_isa.vmatmul_acc_mxu0` or `atlas_isa.vmatmul_acc_mxu1`.
 The two engines share register roles. Their [rounding rules](declare-mixed-precision.md) differ.
 
@@ -98,8 +98,13 @@ rounded difference followed by a table lookup.
 exp_sub = LaneSequence("subtract", then="exp")
 ```
 
-Codes 12 and 13 have arithmetic references. Direct execution still needs
-the optional units and result routing. Codes 14 and 15 are reserved.
+Codes 12 and 13 have arithmetic references, but their result routing is not
+described. The equations say so. A named selector with neither an equation nor
+a reason is an error. Codes 14 and 15 are reserved.
+
+```python
+EXPSUB = disabled("The fused result routing is not described.")
+```
 
 ## Legal and described programs
 

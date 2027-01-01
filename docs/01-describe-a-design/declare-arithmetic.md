@@ -57,7 +57,7 @@ class RvvMath(VectorMath):
 ```
 
 ```python
-WORDS = ThreadMath(word=Int(32))
+WORDS = ThreadMath(word=Int(32), integer=Wrap())
 ```
 
 [Muon](../../examples/designs/muon/spec/nums.py) uses the same declaration

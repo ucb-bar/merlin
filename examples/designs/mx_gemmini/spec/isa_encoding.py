@@ -81,6 +81,7 @@ def encoding(cfg: MxGemminiConfig, opcode: int = ROCC_OPCODE) -> type[RoCC]:
     class MeshTile(LocalAddress):
         columns = bits(32, width=side)
         rows    = bits(48, width=side)
+        # gemmini.h passes GARBAGE_ADDR for an absent mesh operand. Transfers require zero padding.
         absent  = 0xFFFFFFFF
 
     class TransferTile(LocalAddress):
@@ -206,39 +207,21 @@ def encoding(cfg: MxGemminiConfig, opcode: int = ROCC_OPCODE) -> type[RoCC]:
             )
             LOOP_CONV_WS_CONFIG_2 = Command(
                 17, port="tile", description="Set pooling, kernel and output tile extents.",
-                rs1=packed(pool_padding=8, pool_stride=8, pool_size=16, pool_output_columns=16, kernel_dim=16),
+                rs1=packed(pool_padding=8, pool_stride=8, pool_size=16, pool_output_columns=16, kernel_size=16),
                 rs2=packed(channels=16, columns=16, rows=16, batches=16),
-                exported={"kernel_dim": "kernel_size"},
             )
             LOOP_CONV_WS_CONFIG_3 = Command(
                 18, port="kernel", description="Set kernel tile extents and padding.",
-                rs1=packed(left_padding=16, kernel_channels=16, kernel_columns=16, kernel_rows=16),
-                rs2=packed(input_columns=16, pool_left_padding=8, down_padding=8, up_padding=16, right_padding=16),
-                exported={
-                    "left_padding": "left_pad", "kernel_columns": "kernel_cols",
-                    "input_columns": "input_cols", "pool_left_padding": "pool_left_pad",
-                    "down_padding": "down_pad", "up_padding": "up_pad",
-                    "right_padding": "right_pad",
-                },
+                rs1=packed(left_pad=16, kernel_channels=16, kernel_cols=16, kernel_rows=16),
+                rs2=packed(input_cols=16, pool_left_pad=8, down_pad=8, up_pad=16, right_pad=16),
             )
             LOOP_CONV_WS_CONFIG_4 = Command(
                 19, port="strides", description="Set output bounds, kernel dilation and strides.",
-                rs1=packed(
-                    kernel_dilation=10, pool_down_padding=11, pool_up_padding=11,
-                    pool_right_padding=16, output_rows=16,
-                ),
-                rs2=packed(output_columns=16, output_stride=16, weight_stride=16, input_stride=16),
-                exported={
-                    "pool_down_padding": "pool_down_pad", "pool_up_padding": "pool_up_pad",
-                    "pool_right_padding": "pool_right_pad", "output_columns": "output_cols",
-                },
+                rs1=packed(kernel_dilation=10, pool_down_pad=11, pool_up_pad=11, pool_right_pad=16, output_rows=16),
+                rs2=packed(output_cols=16, output_stride=16, weight_stride=16, input_stride=16),
             )
-            LOOP_CONV_WS_CONFIG_5 = Command.pair(
-                20, "weight_address", "output_address", port="outputs", exported=("weights", "output"),
-            )
-            LOOP_CONV_WS_CONFIG_6 = Command.pair(
-                21, "bias_address", "input_address", port="inputs", exported=("bias", "input"),
-            )
+            LOOP_CONV_WS_CONFIG_5 = Command.pair(20, "weights", "output", port="outputs")
+            LOOP_CONV_WS_CONFIG_6 = Command.pair(21, "bias", "input", port="inputs")
 
         CLKGATE_EN = Command(22, rs1=(bits("enable", 0),))
 

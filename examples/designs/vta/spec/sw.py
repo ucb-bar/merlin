@@ -57,5 +57,5 @@ class VtaSoftware(PacketArchitecture[VtaConfig, VtaISA]):
         return Compute(indexed=(
             Kernel.microcoded("tile_update", "GEMM", table, partial(multiply, product(self.cfg)), WRITEBACK),
             *(Kernel.microcoded(eq.op, "ALU", pair, partial(update, eq), ARITHMETIC, select=("function", code))
-              for code, eq in arithmetic(self.cfg).items()),
+              for code, eq in arithmetic(self.cfg)),
         ))

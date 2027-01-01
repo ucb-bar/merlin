@@ -3,9 +3,8 @@
 from dataclasses import replace
 
 from merlin.contracts.isa import lane_memory as mem
-from merlin.contracts.isa.encoding import Padding
 from merlin.contracts.isa.lane_memory import LaneFence
-from merlin.contracts.isa.lane_ops import WarpControl, WarpOp
+from merlin.contracts.isa.lane_ops import WarpControl
 from merlin.contracts.isa.rv32 import InstructionCatalog
 
 from .config import CONFIG, PORT_BITS, SHARED_BASE, SHARED_BYTES
@@ -27,7 +26,6 @@ sweep = LaneFence(("global", "shared"), flush=("global",), acquire=("global",), 
 
 class MuonISA(InstructionCatalog, encoding=MuonEncoding):
     configuration = CONFIG
-    padding = Padding()
 
     class Floating:
         FADD_S      = fd.write(fs1 + fs2, RNE)
@@ -43,16 +41,16 @@ class MuonISA(InstructionCatalog, encoding=MuonEncoding):
         SW_SHARED = shared.store(store_address, rs2, I32)
 
     class Branches:
-        BEQ   = WarpOp.EQ(rs1, rs2, offset)
-        BNE   = WarpOp.NE(rs1, rs2, offset)
-        BLT   = WarpOp.LT(rs1, rs2, offset)
-        BGE   = WarpOp.GE(rs1, rs2, offset)
-        BLTU  = WarpOp.LTU(rs1, rs2, offset)
-        BGEU  = WarpOp.GEU(rs1, rs2, offset)
+        BEQ   = warp.branch("eq", rs1, rs2, offset)
+        BNE   = warp.branch("ne", rs1, rs2, offset)
+        BLT   = warp.branch("lt", rs1, rs2, offset)
+        BGE   = warp.branch("ge", rs1, rs2, offset)
+        BLTU  = warp.branch("ltu", rs1, rs2, offset)
+        BGEU  = warp.branch("geu", rs1, rs2, offset)
 
-        AUIPC = WarpOp.PC_RELATIVE(rd, imm)
-        JAL   = WarpOp.JUMP(rd, imm)
-        JALR  = WarpOp.INDIRECT(rd, rs1, imm)
+        AUIPC = warp.pc_relative(rd, imm)
+        JAL   = warp.jump(rd, imm)
+        JALR  = warp.jump(rd, imm, base=rs1)
 
     class Warps:
         TMC    = warp.activate(rs1)
@@ -66,8 +64,9 @@ class MuonISA(InstructionCatalog, encoding=MuonEncoding):
         PRED_NOT       = warp.filter(rs1, rs2, invert=True)
 
         # Cyclotron uses tasks 0..7 as barriers. Higher IDs use dependency operands.
-        NU_SYNC_WARPS = warp.barrier(rs1, rs2, id_shift=0, slots=8)
-        READ_TMASK    = WarpOp.ACTIVE(rd)
+        # Synchronizer.scala only counts arrivals. Software fences memory before the barrier.
+        NU_SYNC_WARPS = warp.barrier(rs1, rs2, id_shift=0, contexts=1, slots=8, drains=())
+        READ_TMASK    = warp.active_mask(rd)
 
     class Fences:
         FENCE_RW     = sweep

@@ -42,12 +42,12 @@ def configuration(cfg: CrestConfig) -> Configuration:
 ### isa_encoding.py
 
 ```python
-from merlin.contracts.isa.rv32 import Commands, RV32I
+from merlin.contracts.isa.rv32 import RV32I
 
 
 class CrestEncoding:
     control = RV32I.custom(0x0B, function=(31, 7))
-    operations = Commands.by(control, "function", PEAK=1)
+    operations = control.select(PEAK=1)
 ```
 
 ### isa.py
