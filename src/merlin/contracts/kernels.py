@@ -11,11 +11,10 @@ from typing import TYPE_CHECKING
 from merlin.common.digest import canonical_sha256
 
 from .dataflow import Engine
-from .formulas import Symbols
 from .indexed import Equation
 from .isa.fields import OperandField
 from .isa.lane_ops import LaneBinding, LaneEquation, RegisterPorts
-from .isa.microcode import AddressProgram, AddressTable, MicrocodeWalk
+from .isa.microcode import AddressProgram, AddressTable, trace_packet
 from .isa.vector_ops import MapLanes, VectorBinding, vector_engine
 from .numerics.words import WordOp
 from .views import Record
@@ -77,16 +76,10 @@ class Kernel:
         return cls(name, equation, instruction.name, views[:-1], views[-1], registers=fields)
 
     @classmethod
-    def microcoded(
-        cls, name: str, instruction: str, table: AddressTable, body: Callable[[Symbols, MicrocodeWalk], None],
-        writeback: Writeback, *, select: tuple[str, int] | None = None,
-    ) -> Kernel:
-        """Read the address program of one packet from its loops. `body` gets the packet fields and the walk."""
-        walk = MicrocodeWalk(table, select)
-        body(Symbols(), walk)
-        if walk.update is None:
-            raise ValueError(f"{name}: expected one tile update")
-        equation, inputs, output, program = walk.update
+    def microcoded(cls, name: str, instruction: str, table: AddressTable, body: Callable[..., None],
+                   writeback: Writeback, *, select: tuple[str, int] | None = None) -> Kernel:
+        """Read one packet's address program from the loops of body(packet, *memories)."""
+        equation, inputs, output, program = trace_packet(table, body, select)
         return cls(name, equation, instruction, inputs, output, writeback, program)
 
     @classmethod

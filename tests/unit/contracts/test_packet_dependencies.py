@@ -124,30 +124,36 @@ def test_table_rejects_excessive_expansion_before_iteration() -> None:
         next(table.walk(b"\x12", 0, 1, Repeat(1 << 40, (0, 0))))
 
 
-def test_traced_loops_visit_the_same_tiles_as_plain_python_loops() -> None:
-    from merlin.contracts.indexed import Axis, Equation, Tensor
+def _difference():
+    from merlin.contracts.indexed import Axis, Tensor
     from merlin.contracts.isa.microcode import AddressTable
-    from merlin.contracts.kernels import Kernel, Writeback
 
-    table = AddressTable.packed(16, "big", sink=8, left=8)
     lane = Axis("lane", 3)
     sink, left = (Tensor(name, (3,), "int32") for name in ("sink", "left"))
-    equation = Equation(Tensor("out", (3,), "int32")[lane], sink[lane] - left[lane], "wrap")
+    equation = Tensor("out", (3,), "int32")[lane].write(sink[lane] - left[lane], "wrap")
+    return equation, AddressTable.packed(16, "big", sink=8, left=8)
 
-    def trace(body):
-        kernel = Kernel.microcoded("difference", "SUB", table, body, Writeback(None, "bytes", 8, False))
-        assert kernel.program is not None
-        return kernel.program
+
+def _trace(body, table):
+    from merlin.contracts.kernels import Kernel, Writeback
+
+    return Kernel.microcoded("difference", "SUB", table, body, Writeback(None, "bytes", 8, False))
+
+
+def test_traced_loops_visit_the_same_tiles_as_plain_python_loops() -> None:
+    from merlin.contracts.isa.microcode import temporal
+
+    equation, table = _difference()
 
     def nested(first, second):
-        def body(packet, walk):
-            for i in walk.repeat(getattr(packet, first)):
-                for j in walk.repeat(getattr(packet, second)):
+        def body(packet, uops, sums):
+            for i in temporal(getattr(packet, first)):
+                for j in temporal(getattr(packet, second)):
                     step = {first: i, second: j}
-                    for uop in walk.rows("uops", packet.start, packet.stop):
-                        x = walk.tile("sums", uop.sink + step["m"] * packet.sink_m + step["n"] * packet.sink_n)
-                        y = walk.tile("sums", packet.left_n * step["n"] + uop.left + step["m"] * packet.left_m)
-                        x.write(equation, x, y)
+                    for uop in temporal(uops[packet.start:packet.stop]):
+                        sink = uop.sink + step["m"] * packet.sink_m + step["n"] * packet.sink_n
+                        y = sums.load(packet.left_n * step["n"] + uop.left + step["m"] * packet.left_m)
+                        sums.store(sink, equation(sums.load(sink), y))
         return body
 
     image = bytes((1, 2, 7, 9, 4, 5))
@@ -159,41 +165,61 @@ def test_traced_loops_visit_the_same_tiles_as_plain_python_loops() -> None:
     }
     assert expected["m", "n"] != expected["n", "m"]
     for order, visits in expected.items():
-        assert list(trace(nested(*order)).walk(fields, image)) == visits
+        kernel = _trace(nested(*order), table)
+        assert (kernel.inputs, kernel.output, kernel.program.memory) == (("sums", "sums"), "sums", "uops")
+        assert list(kernel.program.walk(fields, image)) == visits
 
 
 @pytest.mark.parametrize(("change", "message"), [
     ("no stride", "one stride for each loop"), ("two columns", "one stride for each loop"), ("constant", "one stride for each loop"),
     ("outside", "one stride for each loop"), ("source written", "writes the first address column"),
-    ("operand missing", "one operand for each address column"), ("written twice", "writes the first address column"),
-    ("late loop", "enclose the micro-op loop"), ("nothing", "expected one tile update"),
+    ("other memory", "writes the first address column"), ("operand repeated", "one loaded operand for each"),
+    ("unused load", "one loaded operand for each"), ("destination immediate", "writes the first address column"),
+    ("operand missing", "expected 2 operands"), ("written twice", "expected one tile update"),
+    ("late loop", "enclose one micro-op loop"), ("second uop loop", "enclose one micro-op loop"),
+    ("step", "ascending"), ("no end", "a begin to an end"), ("nothing", "expected one tile update"),
 ])
 def test_loops_that_do_not_describe_one_update_are_refused(change: str, message: str) -> None:
-    from merlin.contracts.isa.microcode import AddressTable
-    from merlin.contracts.kernels import Kernel, Writeback
+    from merlin.contracts.isa.microcode import temporal
 
-    def body(packet, walk):
-        for i in walk.repeat(packet.m):
-            for uop in walk.rows("uops", packet.start, packet.stop):
+    equation, table = _difference()
+
+    def body(packet, uops, sums, other):
+        for i in temporal(packet.m):
+            for uop in temporal(uops[packet.start:None if change == "no end" else packet.stop:2 if change == "step" else None]):
                 if change == "late loop":
-                    next(walk.repeat(packet.n))
-                x = walk.tile("sums", uop.sink if change == "no stride" else uop.sink + i * packet.sink_m)
-                address = uop.left + i * packet.left_m
-                y = walk.tile("sums", address + {"two columns": uop.sink, "constant": 1}.get(change, i * 0)
-                              if change in ("two columns", "constant") else address)
+                    next(temporal(packet.n))
+                sink = uop.sink if change == "no stride" else uop.sink + i * packet.sink_m
+                left = uop.left + i * packet.left_m
+                x = sums.load(sink)
+                y = sums.load(left + {"two columns": uop.sink, "constant": 1}[change]
+                              if change in ("two columns", "constant") else left)
                 if change == "nothing":
                     continue
-                if change == "source written":
-                    y.write(None, x, y)
-                x.write(None, *((x,) if change == "operand missing" else (x, y)))
+                if change == "unused load":
+                    other.load(left)
+                if change == "destination immediate":
+                    x = x.or_immediate(packet.a, when=packet.b, bits=8, signed=True, reads_row=True)
+                operands = {"operand missing": (x,), "operand repeated": (x, x)}.get(change, (x, y))
+                memory = other if change == "other memory" else sums
+                memory.store(left if change == "source written" else sink, equation(*operands))
                 if change == "written twice":
-                    x.write(None, x, y)
+                    sums.store(sink, equation(x, y))
+            if change == "second uop loop":
+                next(temporal(uops[packet.start:packet.stop]))
         if change == "outside":
-            walk.tile("sums", uop.sink + i * packet.sink_m)
+            sums.load(uop.sink + i * packet.sink_m)
 
-    table = AddressTable.packed(16, "big", sink=8, left=8)
     with pytest.raises(ValueError, match=message):
-        Kernel.microcoded("difference", "SUB", table, body, Writeback(None, "bytes", 8, False))
+        _trace(body, table)
+
+
+def test_loops_run_only_inside_a_packet_body() -> None:
+    from merlin.contracts.formulas import Symbols
+    from merlin.contracts.isa.microcode import temporal
+
+    with pytest.raises(ValueError, match="of a packet"):
+        next(temporal(Symbols().count))
 
 
 def test_ordered_updates_and_reset_readout() -> None:

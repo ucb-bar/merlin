@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar, copy_context
+from dataclasses import asdict, dataclass, field, replace
+from inspect import signature
 from itertools import product
 from math import prod
 from typing import Literal
@@ -210,62 +212,51 @@ class AddressProgram:
 
 
 @dataclass(frozen=True)
-class TileRow:
-    """One operand of a micro-op. Its address is a table column plus one stride for each enclosing loop."""
+class TileValue:
+    """A loaded operand. Its address is a table column plus one stride for each enclosing loop."""
 
-    walk: MicrocodeWalk
     memory: str
     column: str
     strides: tuple[str, ...]
     broadcast: Broadcast | None = None
 
-    def or_immediate(self, value: Formula, *, when: Formula, bits: int, signed: bool, reads_row: bool) -> TileRow:
+    def or_immediate(self, value: Formula, *, when: Formula, bits: int, signed: bool, reads_row: bool) -> TileValue:
         """Use a packet immediate instead of the row. The hardware may still read the row."""
         return replace(self, broadcast=Broadcast(self.column, str(when), str(value), bits, signed, reads_row))
 
-    def write(self, equation: Equation, *operands: TileRow) -> None:
-        """Operands follow the equation's inputs. The first table column names the destination."""
-        walk, columns = self.walk, [field.name for field in self.walk.table.columns]
-        rows = {row.column: row for row in operands}
-        if (walk.update is not None or self.column != columns[0] or rows.get(self.column) != self
-                or len(rows) != len(operands) or any(row.walk is not walk for row in operands)):
-            raise ValueError("expected one update that reads and writes the first address column")
-        if sorted(rows) != sorted(columns):
-            raise ValueError("expected one operand for each address column")
-        loops = tuple((count, tuple(rows[key].strides[i] for key in columns)) for i, count in enumerate(walk.counts))
-        immediates = [row.broadcast for row in operands if row.broadcast]
-        if len(immediates) > 1:
-            raise ValueError("expected at most one immediate operand")
-        program = AddressProgram(*walk.source, loops, tuple(row.column for row in operands), walk.select,
-                                 immediates[0] if immediates else None)
-        walk.update = equation, tuple(row.memory for row in operands), self.memory, program
+
+@dataclass
+class _Trace:
+    counts: list[str] = field(default_factory=list)
+    source: tuple[str, str, str] = ("", "", "")
+    inside: bool = False
+    loads: list[TileValue] = field(default_factory=list)
+    stores: list[tuple[TileValue, tuple[Equation, tuple[TileValue, ...]]]] = field(default_factory=list)
 
 
-class MicrocodeWalk:
-    """Run a tile update once with symbolic indices. Loops nest in the order in which the hardware runs them."""
+_ACTIVE: ContextVar[_Trace | None] = ContextVar("packet loops", default=None)
 
-    def __init__(self, table: AddressTable, select: tuple[str, int] | None) -> None:
-        self.table, self.select = table, select
-        self.counts: list[str] = []
-        self.source: tuple[str, AddressTable, str, str] = ("", table, "", "")
-        self.update: tuple[Equation, tuple[str, ...], str, AddressProgram] | None = None
-        self.inside = False
 
-    def repeat(self, count: Formula) -> Iterator[Formula]:
-        if self.source[0] or self.update:
-            raise ValueError("repetition loops enclose the micro-op loop")
-        self.counts.append(str(count))
-        yield Formula.symbol(f"step{len(self.counts) - 1}")
+@dataclass(frozen=True)
+class TileMemory:
+    """A memory as the loops of one packet see it. Slicing selects micro-ops, load and store move tiles."""
 
-    def rows(self, memory: str, begin: Formula, end: Formula) -> Iterator[Formula]:
-        """Visit micro-ops [begin, end) in ascending order."""
-        if self.source[0]:
-            raise ValueError("expected one micro-op loop")
-        self.source, self.inside = (memory, self.table, str(begin), str(end)), True
-        yield Symbols().uop
-        self.inside = False
+    name: str
+    trace: _Trace
 
-    def tile(self, memory: str, address: Formula) -> TileRow:
+    def __getitem__(self, rows: slice) -> tuple[str, str, str]:
+        if rows.step is not None or not isinstance(rows.start, Formula) or not isinstance(rows.stop, Formula):
+            raise ValueError("expected micro-ops from a begin to an end field, in ascending order")
+        return self.name, str(rows.start), str(rows.stop)
+
+    def load(self, addr: Formula) -> TileValue:
+        self.trace.loads.append(self._at(addr))
+        return self.trace.loads[-1]
+
+    def store(self, addr: Formula, value: tuple[Equation, tuple[TileValue, ...]]) -> None:
+        self.trace.stores.append((self._at(addr), value))
+
+    def _at(self, address: Formula) -> TileValue:
         node, terms = address.node, []
         while isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             terms.append(ast.unparse(node.right))
@@ -274,7 +265,43 @@ class MicrocodeWalk:
         columns = [term.removeprefix("uop.") for term in terms if term.startswith("uop.")]
         products = [sorted(term.split(" * "), key=lambda x: not x.startswith("step")) for term in terms if "uop." not in term]
         steps = {pair[0]: pair[1] for pair in products if len(pair) == 2}
-        names = [f"step{i}" for i in range(len(self.counts))]
-        if not self.inside or len(columns) != 1 or len(steps) != len(products) or sorted(steps) != names:
-            raise ValueError(f"{memory}[{address}]: expected a micro-op column plus one stride for each loop")
-        return TileRow(self, memory, columns[0], tuple(steps[name] for name in names))
+        names = [f"step{i}" for i in range(len(self.trace.counts))]
+        if not self.trace.inside or len(columns) != 1 or len(steps) != len(products) or sorted(steps) != names:
+            raise ValueError(f"{self.name}[{address}]: expected a micro-op column plus one stride for each loop")
+        return TileValue(self.name, columns[0], tuple(steps[name] for name in names))
+
+
+def temporal(extent: Formula | tuple[str, str, str]) -> Iterator[Formula]:
+    """Run iterations one after another, over a packet count or a range of micro-ops. Cycles are not declared."""
+    trace = _ACTIVE.get()
+    if trace is None or trace.source[0]:
+        raise ValueError("repetition loops enclose one micro-op loop of a packet")
+    if isinstance(extent, Formula):
+        trace.counts.append(str(extent))
+        yield Formula.symbol(f"step{len(trace.counts) - 1}")
+    else:
+        trace.source, trace.inside = extent, True
+        yield Symbols().uop
+        trace.inside = False
+
+
+def trace_packet(table: AddressTable, body: Callable[..., None], select: tuple[str, int] | None,
+                 ) -> tuple[Equation, tuple[str, ...], str, AddressProgram]:
+    """Run body(packet, *memories) once with symbolic indices. Each argument after the packet names its memory."""
+    trace = _Trace()
+    context = copy_context()
+    context.run(_ACTIVE.set, trace)
+    context.run(body, Symbols(), *(TileMemory(name, trace) for name in list(signature(body).parameters)[1:]))
+    if len(trace.stores) != 1:
+        raise ValueError("expected one tile update")
+    target, (equation, operands) = trace.stores[0]
+    columns = [column.name for column in table.columns]
+    rows = {row.column: row for row in operands}
+    immediates = [row.broadcast for row in operands if row.broadcast]
+    if target.column != columns[0] or rows.get(target.column) != target:
+        raise ValueError("expected one update that reads and writes the first address column")
+    if sorted(rows) != sorted(columns) or not len(trace.loads) == len(operands) == len(columns) or len(immediates) > 1:
+        raise ValueError("expected one loaded operand for each address column and at most one immediate")
+    loops = tuple((count, tuple(rows[key].strides[i] for key in columns)) for i, count in enumerate(trace.counts))
+    program = AddressProgram(trace.source[0], table, *trace.source[1:], loops, tuple(rows), select, *immediates)
+    return equation, tuple(row.memory for row in operands), target.memory, program
