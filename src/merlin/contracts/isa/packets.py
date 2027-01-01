@@ -6,7 +6,7 @@ from typing import Literal
 
 from ..hardware.channels import ChannelTrace, Handshake
 from ..views import Record
-from .encoding import decode, encode, padding, validate_modes
+from .encoding import decode, encode, padding, unnamed, validate_modes
 from .fields import OperandField
 from .pipeline import Pipeline
 
@@ -16,7 +16,7 @@ class Packet:
     name: str
     selector: int
     fields: tuple[OperandField, ...] = ()
-    ignored: int = 0
+    ignored: int | Literal["padding"] = 0
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,7 @@ class PacketPort:
             mode: Record = {"id": packet.name, "encoding": "word", "priority": index, "width": self.width,
                                 "match": packet.selector << self.opcode.offset, "mask": mask,
                                 "operands": [f.record() for f in packet.fields]}
-            padding(mode, ignored=packet.ignored)
+            padding(mode, ignored=unnamed(mode) if packet.ignored == "padding" else packet.ignored)
             modes.append(mode)
         return modes
 

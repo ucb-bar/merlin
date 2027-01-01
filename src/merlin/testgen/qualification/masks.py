@@ -170,14 +170,20 @@ def _flow(design: Design, cpu: LaneRegisters, mode: Record) -> list[Record]:
             block.finish()
         return cases
     high = 1 << (cpu.xlen - 1)
-    for mask, offset, left, right in ((1, size, 0, 0), (1 << (width - 1), -size, high, 0),
-                                       ((1 << width) - 1, size, 0, high)):
+    full = (1 << width) - 1
+    zeros, sign = (0,) * width, (high,) * width
+    trials = [(1, size, zeros, zeros), (1 << (width - 1), -size, sign, zeros), (full, size, zeros, sign)]
+    if op.conditional and width > 1:
+        # Make the first and last comparisons disagree. Separate the target from fallthrough.
+        for first in (0, 1):
+            left = (first,) + (1 - first,) * (width - 1)
+            trials.append((full, 2 * size, left, (1,) * width))
+    for mask, offset, lhs, rhs in trials:
         cpu.registers.clear()
-        values = iter((left, right))
+        values = iter((lhs, rhs))
         for port in ports:
             if port["access"] == "read":
-                value = next(values)
-                cpu.registers[port["register_file"], args[port["field"]]] = (value,) * width
+                cpu.registers[port["register_file"], args[port["field"]]] = next(values)
         if op != WarpOp.ACTIVE:
             domain, = mode["operand_domains"]
             if not domain["minimum"] <= offset <= domain["maximum"]:
@@ -191,6 +197,8 @@ def _flow(design: Design, cpu: LaneRegisters, mode: Record) -> list[Record]:
         cases.append({"word": hex(word), "active": mask, "redirect": result.redirect,
                       "writeback": [list(cpu.registers[p["register_file"], args[p["field"]]])
                                     for p in ports if p["access"] == "write"]})
+        if op.conditional:
+            cases[-1].update(left=list(lhs), right=list(rhs))
     return cases
 
 

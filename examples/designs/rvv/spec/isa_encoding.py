@@ -25,7 +25,7 @@ nf, vm = bits("nf", 31, 29), bits("vm", 25)
 class RvvEncoding:
     vtype = StripControl(
         width=bits("vsew", 5, 3), group=bits("vlmul", 2, 0),
-        tails=bits("vta", 6), masked=bits("vma", 7),
+        tails=bits("vta", 6), masked=bits("vma", 7), alternate=bits("altfmt", 8),
         minimum_bits=8, maximum_bits=64, mask_register=0, restart=False,
     )
 
@@ -102,6 +102,12 @@ class RvvEncoding:
     STORE = InstructionForm(STORE_FP, (vs3, rs1, nf, vm), unit)
     loads  = LOAD.select(mode=0b000, operation=0, VLE8=0, VLE16=5, VLE32=6, VLE64=7)
     stores = STORE.select(mode=0b000, operation=0, VSE8=0, VSE16=5, VSE32=6, VSE64=7)
+
+    # Strided records. rs2 supplies the byte displacement between adjacent records.
+    STRIDED_LOAD  = InstructionForm(LOAD_FP,  (vd,  rs1, rs2, nf, vm), (f3, mode))
+    STRIDED_STORE = InstructionForm(STORE_FP, (vs3, rs1, rs2, nf, vm), (f3, mode))
+    strided_loads  = STRIDED_LOAD.select(mode=0b010, VLSE8=0, VLSE16=5, VLSE32=6, VLSE64=7)
+    strided_stores = STRIDED_STORE.select(mode=0b010, VSSE8=0, VSSE16=5, VSSE32=6, VSSE64=7)
 
     # Ordered indexing. funct3 selects the width of the byte offsets in vs2.
     GATHER  = InstructionForm(LOAD_FP,  (vd,  rs1, vs2, nf, vm), (f3, mode))

@@ -12,6 +12,20 @@ from merlin.contracts.isa.spatial import FilterTile, SpatialTile
 from merlin.contracts.isa.traversal import ProductStages
 
 
+def test_raster_ports_and_axes_follow_the_named_sweep():
+    v, n = Symbols(), Formula.constant
+    output = Raster(SpatialTile(v.n, v.h, v.w, v.c), (v.height, v.width), Bytes(16), pixels=n(3), channels=n(4))
+    kernel = FilterSweep(FilterTile(v.y, v.x, v.depth, v.c), (n(5), n(7), n(16)), Bytes(2), lanes=n(3))
+    sweep = RasterProduct(output, kernel, v.image, v.mask, v.seed, v.sink, n(65536), n(8192))
+    ports = {"activation": v.src, "weights": v.filter, "bias": v.add, "output": v.dst}
+    axes = (v.count, v.rows, v.columns, v.channels)
+    inputs = sweep.inputs(tile=axes, reduction=(v.a, v.b, v.k), strides={}, width=v.pitch, **ports)
+    assert list(inputs.values) == ["width", "n", "h", "w", "c", "y", "x", "depth", "image", "mask", "seed", "sink"]
+    assert str(inputs.shape["x"]) == "b" and str(inputs.addresses["mask"]) == "filter"
+    with pytest.raises(ValueError, match="distinct"):
+        sweep.inputs(tile=axes, reduction=(v.a, v.b, v.k), strides={}, depth=v.override, **ports)
+
+
 def test_pitched_raster_and_independent_group_widths():
     v, n = Symbols(), Formula.constant
     output = Raster(SpatialTile(n(2), n(3), n(7), n(11)), (n(5), n(9)), Bytes(16), pixels=n(3), channels=n(4))

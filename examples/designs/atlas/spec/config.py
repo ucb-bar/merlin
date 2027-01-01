@@ -16,7 +16,8 @@ from merlin.contracts.views import Configuration, Record
 REVISION = "0079c0541111197741a231c002e3843fa6f545b2"
 PROFILE = "atlas-native-default-0079c054"
 MATRIX_ENGINES = (0, 1)
-TILE_WIDTHS = (16, 32)
+# Both PushAccBF16 sequencers split the row at lane 16.
+TILE = 32
 REGISTERS_PER_BF16_ROW = 2
 
 # Address map seen by the host and the scalar core.
@@ -30,8 +31,9 @@ class Platform:
     system_bytes: int = 32
     system_max_transfer_bytes: int = 4096
     peripheral_block_bytes: int = 64
-    host_source_bits: int = 4
-    address_bits: int = 64
+    address_bits: int = 64          # DMA command
+    system_address_bits: int = 37   # EE290SimConfig TileLink A channel
+    system_source_bits: int = 6
     peripheral_clock: str = "core"
     system_clock: str = "core"
     monitors: bool = True
@@ -48,16 +50,16 @@ IMAGE = WordImage(
     product_policy="mxu0-e4m3-ordered-bf16-finite-v1",
     pack_policy="fp8-e4m3-scaled-e8m0-rtl-rne-flush-clamp-0-255-v1",
 )
+# ScalarRegFile hardwires x0. Neither reset nor host start clears x1–x31.
 INSTRUCTIONS = WordPort(signal="io_instr", decoder="ScalarDecoder", registers="scalar_register",
-                        reset_zero=True, csrs=("0xC10-0xC11",))
+                        reset_zero=False, csrs=("0xC10-0xC11",))
 
 
 @dataclass(frozen=True)
 class AtlasConfig:
-    tile: int = 32
+    tile: int = TILE
     mreg_banks: int = 32
     inner_product_cuts: tuple[int, ...] = (1,)  # pipeline stage cuts of the MXU1 inner-product tree
-    pe_rows_per_stage: int = 1
     dma_outstanding: int = 64
 
     matrix_registers: ClassVar[int] = 64
@@ -74,8 +76,8 @@ class AtlasConfig:
     inner_product_trackers: ClassVar[int] = 2
 
     def __post_init__(self) -> None:
-        if type(self.tile) is not int or self.tile not in TILE_WIDTHS:
-            raise ValueError("Atlas tile width must be 16 or 32")
+        if type(self.tile) is not int or self.tile != TILE:
+            raise ValueError(f"the BF16 register pair requires a tile width of {TILE}")
         # MregParams pairs registers i and i + numMregBanks in the same SRAM.
         if type(self.mreg_banks) is not int or 2 * self.mreg_banks != self.matrix_registers:
             raise ValueError("each matrix register bank holds exactly two registers")
@@ -83,8 +85,8 @@ class AtlasConfig:
         if (not isinstance(cuts, tuple) or any(type(c) is not int or not 0 <= c <= 3 for c in cuts)
                 or len(set(cuts)) != len(cuts)):
             raise ValueError("tree pipeline cuts must be distinct positions from 0 through 3")
-        if type(self.pe_rows_per_stage) is not int or self.pe_rows_per_stage < 1:
-            raise ValueError("PE rows per stage must be a positive integer")
+        if type(self.dma_outstanding) is not int or self.dma_outstanding > 1 << PLATFORM.system_source_bits:
+            raise ValueError("outstanding DMA requests exceed the TileLink source IDs")
         if self.vmem_bank_bytes < self.vmem.row_bytes or self.vmem_bank_bytes & (self.vmem_bank_bytes - 1):
             raise ValueError("a VMEM bank holds a power-of-two number of bytes and at least one line")
         self.geometry()  # Check physical bank and link dimensions at construction.
@@ -100,7 +102,7 @@ class AtlasConfig:
         return self.tile // REGISTERS_PER_BF16_ROW
 
     def geometry(self) -> Geometry:
-        g = Geometry(tile=self.tile, imem_bytes=self.imem_bytes, pe_rows_per_stage=self.pe_rows_per_stage,
+        g = Geometry(tile=self.tile, imem_bytes=self.imem_bytes, pe_rows_per_stage=1,
                      inner_product_cuts=self.inner_product_cuts)
         g.lines("vmem", self.vmem)
         g.registers("mreg", count=self.matrix_registers, banks=self.mreg_banks, rows=self.tile, row_bytes=self.tile)
@@ -116,7 +118,8 @@ def configuration(cfg: AtlasConfig) -> Configuration:
     return cfg.geometry().export(
         IMAGE.namespace, platform=asdict(PLATFORM), revision=REVISION, profile=PROFILE, xlen=XLEN,
         domains={
-            "tile": TILE_WIDTHS,
+            "tile": (TILE,),
+            "pe_rows_per_stage": Domain("derived"),
             "mreg_banks": Domain("derived"),
             "inner_product_cuts": Domain("microarchitectural"),
             "vmem_line_bytes": Domain("derived"),
@@ -174,19 +177,19 @@ def physical_storage(cfg: AtlasConfig, engines: Mapping[str, int]) -> Record:
 
 # Physical storage paths and the RTL locations establishing their layout.
 SOURCES = (
-    ("atlas/scalar/ScalarCore", 111, 174, 294),
+    ("atlas/scalar/ScalarCore", 111, 174, 294, 377, 383, 497, 524, 533),
     ("atlas/mxu/AccumulationBuffers", 79),
     ("atlas/mxu/WeightBuffers", 55),
     ("atlas/scalar/ScalingFactorRegFile", 24),
-    ("atlas/mxu/sa/SystolicArraySequencer", 568),
-    ("atlas/mxu/ipt/InnerProductTreesSequencer", 301, 605),
-    ("atlas/xlu/XLU", 149),
-    ("atlas/scalar/ScalarCore", 497, 528),
+    ("atlas/mxu/sa/PEMesh", 56),
+    ("atlas/mxu/sa/SystolicArraySequencer", 428, 568),
+    ("atlas/mxu/ipt/InnerProductTreesSequencer", 301, 461, 605),
+    ("atlas/xlu/XLU", 138, 149, 175, 188),
     ("atlas/lsu/LSU", 164, 204, 210),
     ("atlas/vector/VectorFSM", 198, 410),
     ("atlas/vector/laneBoxes/VectorLoadImm", 39, 49),
     ("diplomatic/top/AtlasCore", 172),
-    ("diplomatic/memory/DMA", 165),
+    ("diplomatic/memory/DMA", 77, 81, 82, 165, 227, 228, 319),
 )
 
 

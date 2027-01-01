@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -12,6 +13,7 @@ from ..isa.policy import form_restrictions
 from ..views import Record
 
 if TYPE_CHECKING:
+    from ..isa.lane_memory import LaneSpace
     from ..model import Design
     from .components import Component
 
@@ -38,6 +40,14 @@ class RegisterPage:
             raise ValueError("access outside canonical register page or unaligned")
         return address - self.base
 
+    def check_space(self, space: LaneSpace) -> None:
+        end = self.base + self.size
+        if (space.name != self.space or (self.prefix | (end - 1)) >= 1 << space.address_bits
+                or any(w.start < end and self.base < w.stop for w in space.windows)):
+            raise ValueError("address space does not expose the mailbox page")
+        if space.ram_bytes is not None and (self.base < space.ram_bytes or self.prefix != space.prefix):
+            raise ValueError("mailbox must share the address prefix and lie outside RAM")
+
 
 @dataclass(frozen=True)
 class CommandPort:
@@ -52,6 +62,7 @@ class CommandPort:
     headers: tuple[tuple[str, int], ...]
     stores: tuple[tuple[str, int, int, int | None], ...]
     unavailable: tuple[tuple[str, str], ...] = ()
+    field_bits: tuple[tuple[str, str, int], ...] = ()
 
     def __post_init__(self) -> None:
         names = {name for name, _ in self.headers}
@@ -65,7 +76,9 @@ class CommandPort:
         return replace(self, unavailable=tuple(sorted((*self.unavailable, *reasons.items()))))
 
     @classmethod
-    def bind(cls, receiver: Design, registers: tuple[str, ...], **pins: int) -> CommandPort:
+    def bind(cls, receiver: Design, registers: tuple[str, ...], *,
+             field_bits: Mapping[str, Mapping[str, int]] | None = None, **pins: int) -> CommandPort:
+        """Select a subset of the parent encoding. A zero-width field must be zero on the wire."""
         modes = receiver.isa["instructions"]
         blocked = dict(form_restrictions(receiver, exclude_hw_ctrl=False))
         if not registers or len(set(registers)) != len(registers):
@@ -73,6 +86,8 @@ class CommandPort:
         bits = receiver.isa["xlen"]
         words = []
         widths = set()
+        limits = dict(field_bits or {})
+        narrowed = []
         for mode in modes:
             name = mode["id"]
             forms = [p for p in mode.get("payloads", ()) if f"{name}.{p['name']}" not in blocked]
@@ -80,8 +95,18 @@ class CommandPort:
                 continue
             if any(r["register"] not in registers or r["width"] != bits for p in forms for r in p["registers"]):
                 raise ValueError(f"{name}: incompatible gateway payload registers")
+            for form in forms:
+                key = name if len(mode["payloads"]) == 1 else f"{name}.{form['name']}"
+                for field, width in limits.pop(key, {}).items():
+                    matches = [f for r in form["registers"] for f in r["fields"] if f["name"] == field]
+                    if (len(matches) != 1 or type(width) is not int or not 0 <= width < matches[0]["width"]
+                            or matches[0].get("minimum", 0) >= 1 << width):
+                        raise ValueError(f"{key}.{field}: expected a narrower field in one payload register")
+                    narrowed.append((key, field, width))
             widths.add(mode["width"])
             words.append((name, encode(modes, name, pins)))
+        if limits:
+            raise ValueError(f"unknown gateway payloads {sorted(limits)}")
         if len(widths) != 1:
             raise ValueError("gateway requires supported commands with a uniform header width")
         formats = receiver.numerics["formats"]
@@ -102,7 +127,7 @@ class CommandPort:
                         if capacity.get(store) != rows:
                             raise ValueError(f"{mode['id']}: row binding disagrees with {store} capacity")
         return cls(receiver.name, canonical_sha256(receiver.implementation()), widths.pop(), bits, registers,
-                   tuple(sorted(pins.items())), tuple(words), tuple(stores))
+                   tuple(sorted(pins.items())), tuple(words), tuple(stores), field_bits=tuple(sorted(narrowed)))
 
     @property
     def enabled(self) -> dict[str, int]:
@@ -116,7 +141,13 @@ class CommandPort:
     def matches(self, receiver: Design) -> bool:
         if receiver.name != self.target or canonical_sha256(receiver.implementation()) != self.implementation_sha256:
             return False
-        original = CommandPort.bind(receiver, self.registers, **dict(self.pins))
+        limits: dict[str, dict[str, int]] = {}
+        for key, field, width in self.field_bits:
+            limits.setdefault(key, {})[field] = width
+        try:
+            original = CommandPort.bind(receiver, self.registers, field_bits=limits, **dict(self.pins))
+        except ValueError:
+            return False
         return replace(self, unavailable=()) == original
 
     def decode(self, receiver: Design, commands: tuple[tuple[int, ...], ...]) -> list[Record]:
@@ -140,6 +171,7 @@ class CommandPort:
         blocked = dict(form_restrictions(receiver, exclude_hw_ctrl=False))
         result: list[Record] = []
         excluded = dict(self.unavailable)
+        limits = {(key, field): width for key, field, width in self.field_bits}
         for word, *operands in commands:
             if (type(word) is not int or word not in names or len(operands) != len(self.registers)
                     or any(type(o) is not int or not 0 <= o < 1 << self.payload_bits for o in operands)):
@@ -156,6 +188,13 @@ class CommandPort:
             row: Record = {"instruction": name, "form": form, "fields": fields}
             if name in excluded:
                 row["unavailable"] = excluded[name]
+            elif limits:
+                selector = name if len(modes[name]["payloads"]) == 1 else key
+                for register in fields.values():
+                    for field, value in register.items():
+                        width = limits.get((selector, field))
+                        if width is not None and not 0 <= value < 1 << width:
+                            row["unavailable"] = f"{selector}.{field}={value} exceeds {width} instance bits"
             result.append(row)
         return result
 
@@ -216,9 +255,9 @@ class Mailbox:
             if not rule or rule.direction != direction or rule.size * 8 != self.word_bits:
                 raise ValueError(f"{name}: expected an available {self.word_bits}-bit mailbox {direction}")
             space = rule.space
-            if (space.bits != pointer_bits or space.name != page.space
-                    or any(w.start < page.base + page.size and page.base < w.stop for w in space.windows)):
-                raise ValueError(f"{name}: address space does not expose the mailbox page")
+            if space.bits != pointer_bits:
+                raise ValueError(f"{name}: issuer and mailbox address widths differ")
+            page.check_space(space)
         if transfers[self.store].space.byteorder != transfers[self.load].space.byteorder:
             raise ValueError("inconsistent mailbox byte order")
         effects = dict(issuer.fences)

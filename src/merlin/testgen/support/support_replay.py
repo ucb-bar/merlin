@@ -10,8 +10,7 @@ import pytest
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
-REPORT = json.loads((ROOT / "support.json").read_text())
-CASES = [row for row in REPORT["cases"] if "directory" in row and "export_exact" in row]  # PyTorch cannot run the others.
+REPORT: dict = {}
 
 
 def _verified(case):
@@ -50,7 +49,6 @@ def _verified_image(folder, probe):
         assert hashlib.sha256((folder / "image" / name).read_bytes()).hexdigest() == expected
 
 
-@pytest.mark.parametrize("case", [r for r in REPORT["cases"] if "signed_planes" in r])
 def test_signed_planes(case, design):
     from merlin.testgen.support.registry import window_calls
     from merlin.testgen.support.signed_planes import sample_window
@@ -66,7 +64,6 @@ def test_signed_planes(case, design):
             _check(results, [tensors["out0"]])
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda c: c["overload"] + "-" + c["form"])
 def test_export(case):
     folder = _verified(case)
     with np.load(folder / "tensors.npz", allow_pickle=False) as tensors:
@@ -98,7 +95,6 @@ def _check(actual, wanted):
         assert result.tobytes() == expected.tobytes()
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda c: c["overload"] + "-" + c["form"])
 def test_execution(case, design):
     from merlin.verification import reference
 
@@ -187,10 +183,6 @@ def test_execution(case, design):
             _check(reference.evaluate(module, args), wanted)
 
 
-@pytest.mark.parametrize(
-    "obligation", [o for m in REPORT["mappings"] for o in m["obligations"]]
-    + [{"case": i} for i, row in enumerate(REPORT["cases"]) if row.get("source") == "indexed"],
-)
 def test_obligation(obligation, design):
     from merlin.compiler.discovery import discover
     from merlin.testgen.support import satisfies
@@ -232,51 +224,48 @@ def test_obligation(obligation, design):
               for g in current.get("grouped_products", ()) if g["mapping"] == case["mapping"]]
     assert satisfies(dict(case, regions=regions, groups=groups), obligation), obligation
 
-if "mixed_equivalence" in REPORT:
-    def test_mixed_products(design):
-        from merlin.testgen.support.mixed import qualify_mixed
 
-        saved = json.loads((ROOT / REPORT["mixed_equivalence"]).read_text())
-        current = qualify_mixed(design, seed=saved["seed"])
-        assert json.loads(json.dumps(current)) == saved
-        assert current["rows"] and all(row["status"] == "sampled" for row in current["rows"])
-        for tile in current["rows"]:
-            mapping, = [m for m in REPORT["mappings"] if m["mapping"] == tile["mapping"]]
-            forms = {"round_once"}
-            if tile["seeded"] and min(tile["logical_shapes"][0]) >= 3:
-                forms.add("cancellation")
-            window = REPORT["cases"][mapping["mixed_window_case"]]
-            assert window["source"] == "mixed_window" and window["mapping"] == tile["mapping"]
-            assert window["status"] == "checked" and window["product_case"] == mapping["source_cases"]["round_once"]
-            assert set(mapping["source_cases"]) == forms
-            for form in forms:
-                case = REPORT["cases"][mapping["source_cases"][form]]
-                assert case["source"] == "mixed_product" and case["mapping"] == tile["mapping"]
-                assert case["status"] == "checked" and case["form"] == form, case
+def _mixed_products(design):
+    from merlin.testgen.support.mixed import qualify_mixed
 
-
-if "warp_control" in REPORT:
-    def test_mask_evidence(design):
-        from merlin.testgen.qualification.masks import qualify_masks
-
-        saved = json.loads((ROOT / REPORT["warp_control"]).read_text())
-        assert qualify_masks(design) == saved
+    saved = json.loads((ROOT / REPORT["mixed_equivalence"]).read_text())
+    current = qualify_mixed(design, seed=saved["seed"])
+    assert json.loads(json.dumps(current)) == saved
+    assert current["rows"] and all(row["status"] == "sampled" for row in current["rows"])
+    for tile in current["rows"]:
+        mapping, = [m for m in REPORT["mappings"] if m["mapping"] == tile["mapping"]]
+        forms = {"round_once"}
+        if tile["seeded"] and min(tile["logical_shapes"][0]) >= 3:
+            forms.add("cancellation")
+        window = REPORT["cases"][mapping["mixed_window_case"]]
+        assert window["source"] == "mixed_window" and window["mapping"] == tile["mapping"]
+        assert window["status"] == "checked" and window["product_case"] == mapping["source_cases"]["round_once"]
+        assert set(mapping["source_cases"]) == forms
+        for form in forms:
+            case = REPORT["cases"][mapping["source_cases"][form]]
+            assert case["source"] == "mixed_product" and case["mapping"] == tile["mapping"]
+            assert case["status"] == "checked" and case["form"] == form, case
 
 
-if "warp_memory" in REPORT:
-    def test_memory_evidence(design):
-        from merlin.testgen.qualification.warp_memory import qualify_accesses
+def _mask_evidence(design):
+    from merlin.testgen.qualification.masks import qualify_masks
 
-        saved = json.loads((ROOT / REPORT["warp_memory"]).read_text())
-        assert qualify_accesses(design) == saved
+    saved = json.loads((ROOT / REPORT["warp_control"]).read_text())
+    assert qualify_masks(design) == saved
 
 
-if "vector_registers" in REPORT:
-    def test_vector_evidence(design):
-        from merlin.testgen.qualification.vectors import qualify_vectors
+def _memory_evidence(design):
+    from merlin.testgen.qualification.warp_memory import qualify_accesses
 
-        saved = json.loads((ROOT / REPORT["vector_registers"]).read_text())
-        assert qualify_vectors(design) == saved
+    saved = json.loads((ROOT / REPORT["warp_memory"]).read_text())
+    assert qualify_accesses(design) == saved
+
+
+def _vector_evidence(design):
+    from merlin.testgen.qualification.vectors import qualify_vectors
+
+    saved = json.loads((ROOT / REPORT["vector_registers"]).read_text())
+    assert qualify_vectors(design) == saved
 
 
 def test_register_chains(design):
@@ -289,27 +278,20 @@ def test_register_chains(design):
         assert expected == json.loads((ROOT / "register_chains.json").read_text())
 
 
-if "lane_registers" in REPORT:
-    def test_register_evidence(design):
-        from merlin.testgen.qualification.registers import qualify_registers
+def _register_evidence(design):
+    from merlin.testgen.qualification.registers import qualify_registers
 
-        saved = json.loads((ROOT / REPORT["lane_registers"]).read_text())
-        assert qualify_registers(design) == saved
-
-
-if "lane_equivalence" in REPORT:
-    def test_lane_evidence(design):
-        from merlin.testgen.support.lanes import qualify_lanes
-
-        saved = json.loads((ROOT / REPORT["lane_equivalence"]).read_text())
-        assert json.loads(json.dumps(qualify_lanes(design))) == saved
+    saved = json.loads((ROOT / REPORT["lane_registers"]).read_text())
+    assert qualify_registers(design) == saved
 
 
-DIRECT = [row for key in ("fused_equations", "stateful_equations")
-          for row in REPORT.get(key, []) if "directory" in row]
+def _lane_evidence(design):
+    from merlin.testgen.support.lanes import qualify_lanes
+
+    saved = json.loads((ROOT / REPORT["lane_equivalence"]).read_text())
+    assert json.loads(json.dumps(qualify_lanes(design))) == saved
 
 
-@pytest.mark.parametrize("row", DIRECT, ids=lambda r: r["mapping"])
 def test_direct_files(row):
     folder = ROOT / row["directory"]
     assert folder.resolve().is_relative_to(ROOT.resolve())
@@ -321,7 +303,6 @@ def test_direct_files(row):
         assert hashlib.sha256((folder / name).read_bytes()).hexdigest() == row["artifacts"][name]
 
 
-@pytest.mark.parametrize("row", DIRECT, ids=lambda r: r["mapping"])
 def test_direct_equation(row, design):
     from merlin.contracts.kernels import kernels
     from merlin.testgen.qualification.indexed import evaluate
@@ -365,3 +346,33 @@ def test_direct_equation(row, design):
             assert any(match["mapping"] == k.name for match in matches)
             _check([evaluate(k.equation, args)], [arrays["out0"]])
             _check(reference.evaluate(reference.parse(text), list(args)), [arrays["out0"]])
+
+
+def collect():
+    """Bind a generated report to the standalone tests before pytest collects them."""
+    REPORT.update(json.loads((ROOT / "support.json").read_text()))
+    # PyTorch cannot run a case without an exact export.
+    cases = [row for row in REPORT["cases"] if "directory" in row and "export_exact" in row]
+    direct = [row for key in ("fused_equations", "stateful_equations")
+              for row in REPORT.get(key, []) if "directory" in row]
+    obligations = [o for mapping in REPORT["mappings"] for o in mapping["obligations"]]
+    obligations.extend({"case": i} for i, row in enumerate(REPORT["cases"]) if row.get("source") == "indexed")
+    mark = pytest.mark.parametrize
+    mark("case", [r for r in REPORT["cases"] if "signed_planes" in r])(test_signed_planes)
+    for test in (test_export, test_execution):
+        mark("case", cases, ids=lambda c: c["overload"] + "-" + c["form"])(test)
+    mark("obligation", obligations)(test_obligation)
+    for test in (test_direct_files, test_direct_equation):
+        mark("row", direct, ids=lambda r: r["mapping"])(test)
+    optional = {
+        "mixed_equivalence": ("test_mixed_products", _mixed_products),
+        "warp_control": ("test_mask_evidence", _mask_evidence),
+        "warp_memory": ("test_memory_evidence", _memory_evidence),
+        "vector_registers": ("test_vector_evidence", _vector_evidence),
+        "lane_registers": ("test_register_evidence", _register_evidence),
+        "lane_equivalence": ("test_lane_evidence", _lane_evidence),
+    }
+    for key, (name, test) in optional.items():
+        if key in REPORT:
+            globals()[name] = test
+    return cases, direct

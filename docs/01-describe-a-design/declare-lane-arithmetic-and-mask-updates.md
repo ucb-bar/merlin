@@ -1,26 +1,36 @@
 # Declare lane arithmetic and mask updates
 
-After this page you can declare instructions that compute one value per thread, and instructions that change which threads are active.
-
-A lane is one element of a [row or one thread of a group](declare-vector-lanes-and-thread-groups.md).
+A [lane](declare-vector-lanes-and-thread-groups.md) computes one result per active thread. A mask selects the threads that run.
 
 ## Arithmetic on each lane
 
 The bundled Muon and Vortex designs declare their integer arithmetic with one call. From Muon's [`isa.py`](../../examples/designs/muon/spec/isa.py):
 
 ```python
-    def arithmetic(self) -> None:
-        enc = self.encoding
-        self.lane_arithmetic(enc, multiply=enc.multiply)
+enc = self.encoding
+self.lane_arithmetic(enc, multiply=enc.multiply)
 ```
 
-`lane_arithmetic` applies the RV32 integer equations to each **active thread**, even in a wider instruction word. Each operation becomes one scalar expression bound to the register or immediate fields of its instruction. An encoding that does not follow RV32 binds an operation directly:
+`lane_arithmetic` binds RV32 integer arithmetic to register and immediate fields, even in a wider instruction word. Other encodings can bind an operation directly.
 
 ```python
 self.issue.lanes(name, LaneEquation(WordOp.SUB, "z", "x", "y", bits=8))
 ```
 
-The three names are operands the instruction declares: destination, left and right. They must differ, and the loader refuses an equation whose register directions disagree with them. `bits` is 8, 16 or 32.
+The three operands are destination, left and right. They must differ. `bits` is 8, 16 or 32.
+
+Muon reads floating values from the same registers. In [`nums.py`](../../examples/designs/muon/spec/nums.py) the binary32 view rounds once, to nearest even by default. In `isa.py` each mnemonic selects its arithmetic.
+
+```python
+class Floating:
+    FADD_S      = fd.write(fs1 + fs2)
+    FSUB_S      = fd.write(fs1 - fs2)
+    FMUL_S      = fd.write(fs1 * fs2)
+    FMADD_S     = fd.fma(fs1, fs2, fs3)
+    FMADD_S_DYN = fd.fma(fs1, fs2, fs3, dynamic=True)
+```
+
+`self.equations(self.Floating, enc.fp, enc.fused)` checks source order. `Kernel.pointwise` in [`sw.py`](../../examples/designs/muon/spec/sw.py) uses these equations directly. A mapping that changes the operation or rounding fails validation.
 
 `merlin design support` writes `lane_registers.json`. Each instruction gets five CPU cases, one of them spelled out, and a digest of all five:
 
@@ -31,13 +41,13 @@ $ jq -c '.ADD | {status, cases, device_executed, word: .example.word, fields: .e
 
 ## Updates of the active mask
 
-An instruction that changes which threads run names a `MaskOp`. From the same file:
+The warp operations in Muon's `isa.py` bind the mask changes to their source registers.
 
 ```python
-        control("TMC", MaskOp.SET, operands=enc.one)
-        split("WARP_SPLIT", MaskOp.SPLIT)
-        control("WARP_JOIN", MaskOp.JOIN, operands=enc.join)
-        pred("PRED", MaskOp.FILTER)
+TMC        = warp.activate(rs1)
+WARP_SPLIT = warp.split(rs1)
+WARP_JOIN  = warp.join()
+PRED       = warp.filter(rs1, rs2)
 ```
 
 | `MaskOp` | Effect |
@@ -47,9 +57,11 @@ An instruction that changes which threads run names a `MaskOp`. From the same fi
 | `SPLIT`, `SPLIT_NOT` | Partition the active threads on a predicate |
 | `JOIN` | Resume the deferred path or restore the parent mask |
 
-The `Warp` of the engine supplies the policy: `first` says which path runs first, `leader` which thread supplies a scalar value, and `uniform_frame` whether a branch all threads take the same way still occupies a stack entry.
+The engine's `Warp` declares which path runs `first` after a split. Set `uniform_frame=True` if a uniform split still uses a stack entry.
 
-The generated `warp_control.json` holds worked sequences with their instruction words, masks and stack markers:
+For a conditional branch, choose `branch="any"` if a single true comparison redirects the group, or `branch="leader"` if only the leader decides. The `leader` also supplies scalar operands. Muon takes a branch if any active lane matches, while the first active lane supplies the `JALR` target.
+
+The generated `warp_control.json` records instruction words, masks and stack markers.
 
 ```sh
 $ jq -c '.WARP_SPLIT.examples[1].steps[0] | {instruction, word, active}' "$OUT/support/warp_control.json"

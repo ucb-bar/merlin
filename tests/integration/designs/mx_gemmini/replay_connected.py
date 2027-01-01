@@ -62,7 +62,7 @@ def replay(source, dest, facts):
             expected.pop("negative_checks", None)
             write_pretty_json(path / "checked-commands.json", expected | pins | {"trace_sha256": sha256_bytes(trace.stderr)})
             lift = api.lift(elf=elf, target=DESIGN, facts=facts, compile_dir=path,
-                            entry="main", out=Path(temporary) / case, html=False)
+                            entry="main", out=Path(temporary) / case, html=False, write_cursors_at_origin=True)
             print(case, len(lift["compiler"]["events"]), "events checked")
         root.rename(dest)
 

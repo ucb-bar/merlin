@@ -332,7 +332,7 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
             raise ValueError(f"{forbidden.CODE}: {problem}")
         return elf
 
-    result.commands = result.right = result.total = 0
+    result.right = result.total = 0
     for offset, inputs, expected, masks in witnesses(program, target, env, seed, index):
         directory = dest / f"witness-{offset}"
         directory.mkdir()
@@ -366,6 +366,8 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
             )
         finally:
             row["numerical"] = outcome.passed
+            if "commands" in row["trace"]:
+                result.commands = (result.commands or 0) + row["trace"]["commands"]
         if not outcome.passed:
             return f"numerical replay: {outcome.detail}"
         live = sum(row["observable"])
@@ -394,7 +396,6 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
             return check.detail
         if check.total != live or check.commands != row["trace"]["commands"]:
             return "skipped execution disagrees with the reference mask or executed command count"
-        result.commands += check.commands
         result.right += check.right
         result.total += live
     found = sum("right" in r for r in result.witnesses)
@@ -465,8 +466,7 @@ def verdict(report: Report) -> dict:
         "passed": bool(checks) and all(c["passed"] for c in checks), "summary": summary, "checks": checks,
         "seed": report.seed, "programs": report.programs, **found,
         "metrics": {"commands_by_program": {r.program: r.commands for r in report.results if r.commands is not None},
-                    "host_right_by_program": {r.program: [r.right, r.total] for r in report.results
-                                              if r.total is not None},
+                    "host_right_by_program": {r.program: [r.right, r.total] for r in report.results if r.total},
                     "max_host_fraction": report.max_host_fraction,
                     "witnesses_by_program": {r.program: r.witnesses for r in report.results}},
         "offload": [asdict(r) for r in report.results],

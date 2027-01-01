@@ -5,30 +5,22 @@ After this page you can test whether commands legal for a design are still legal
 A system can instantiate a design with less storage than the standalone design declares. Commands in range for the design can then address rows the instance does not have. `merlin design system` screens decoded packets against the selected instance. Each array below is a command header followed by its two source register values:
 
 ```sh
-$ printf '%s\n' '[[2142331,536870913,32],[69251195,4096,1126037345796096]]' > "$OUT/packets.json"
+$ printf '%s\n' '[[2142331,536805377,32],[69251195,4096,1126037345796096]]' > "$OUT/packets.json"
 $ merlin design system examples/designs/radiance/spec --gateway-packets "$OUT/packets.json" > "$OUT/system.json"
 $ jq -c '.gateway | {status, examples}' "$OUT/system.json"
 {"status":"out_of_range","examples":[{"command":"MVIN.mvin","direction":"write","index":1,
- "limit":8192,"rows":[0,8196],"store":"scratchpad"}]}
+ "limit":8192,"rows":[0,8195],"store":"scratchpad"}]}
 ```
 
-The second command writes rows up to 8,196. The standalone design has 16,384 **scratchpad rows**, this instance 8,192. The command succeeds either way, so read `gateway.status`. A command the checker cannot resolve makes it forget the settings seen so far, and the status becomes `partial`. A clean status shows the packets stay in bounds, not that live buffers stay disjoint.
+The first command sets the block stride to 8,191 rows. The second requests four rows in each of two blocks, so its last row is 8,194. The standalone design has 16,384 scratchpad rows and this instance has 8,192. Check `gateway.status` even when the CLI succeeds. An unresolved command clears the known settings and gives `partial`. Live buffers can overlap even when all addresses fit.
 
 ## Commands the instance lacks
 
-An instance can also lack commands the design has. The bundled Radiance system removes three, each with its reason, in its [`sys.py`](../../examples/designs/radiance/spec/sys.py):
-
-```python
-    port = port.without(
-        VPU_EXEC="The vector port requires a local dual-ported scratchpad.",
-        SPAD_REQUANT="The base configuration omits the scratchpad requantization sequencer.",
-        COUNTER_OP="The cluster instantiates zero performance counters.",
-    )
-```
-
-A packet that uses one of them appears under `gateway.unavailable` with its index, command and reason. The status is then `unavailable`, or `out_of_range` when a row is also out of bounds. A program that needs such a command needs another legal implementation of that step, or hardware that supports it.
+Radiance binds an earlier revision of MX-Gemmini. Its [matrix port](../../examples/designs/radiance/spec/sys.py) removes eight commands and limits individual fields. For example, increasing the stride above to 8,192 would require a fourteenth bit. The load controller sees zero. The checker reports that setting under `gateway.unavailable` with its packet index and reason. A zero-width field must be zero. An out-of-range row takes priority over an unavailable command in the overall status.
 
 ## Row guards on isolated RTL
+
+Check `gateway.launch_rows.examples[].capacity` as well. A resident 5 × 4 grid of FP4 products fits its shared operands but needs 320 private accumulator rows. The instance has 256. In the isolated [execute controller](../../tests/integration/contracts/test_resident_panels.py), tiles (0, 0) and (4, 0) both start at row zero. A 4 × 4 grid fits. Capacity alone cannot establish which rows a concurrent launch owns.
 
 The [receiver test](../../tests/integration/contracts/test_native_mailbox.py) elaborates the address and overlap expressions of the pinned receiver and checks two things on a smaller instance: where a row address wraps, and whether the overlap guard still recognizes the rows. A [placement check](../../tests/integration/contracts/test_gateway_allocations.py) then asks whether remapped buffers alias live rows, assuming each fenced batch completes before the next.
 

@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 
+from ..formulas import Formula
 from ..views import Record
 from .control import CounterAccess, QueueVacancy, TranslationFlush
 from .lane_ops import LaneEquation
@@ -76,6 +77,7 @@ class LoadPlane:
     planes: tuple[str, ...]
     selector: str
     base: str
+    address_bits: int
     width: str
     pitch: str
     rows: str
@@ -137,6 +139,12 @@ class IssueRules:
     def emits(self, launch: str, *forms: str) -> None:
         """Constrain a counted child with multiple payloads to its issued form."""
         self._add(launch, None, "emits", list(forms))
+
+    def isolate(self, command: str, *, when: Formula) -> None:
+        """Require a fence between this issue and any other command when its interlock can miss."""
+        if not isinstance(when, Formula):
+            raise TypeError("command isolation requires a field equation")
+        self._add(command, None, "isolate_when", str(when))
 
     def unavailable(self, driver: str, *commands: str) -> None:
         if not driver or not commands:

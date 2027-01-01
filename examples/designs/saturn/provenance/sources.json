@@ -13,9 +13,19 @@
       "url": "https://github.com/ucb-bar/saturn-vectors",
       "revision": "de04946ac1ce878c79a4d6e74e493c5f440908e2",
       "sha256": {
+        "src/main/scala/backend/Backend.scala": "909a6bc45210286347258cdc3fc7a3c035ae42bff4f6f321a40dad1360def54c",
+        "src/main/scala/backend/RegisterFile.scala": "ccdf5f555c7f5bbf36e28d56a781fda08bad7a22047d356ef68a5c1d840dacf5",
+        "src/main/scala/common/Bundles.scala": "ba2af0e2597f467711e59f3112c11e211fb7331a674a73d0795b50dfbe575e29",
+        "src/main/scala/common/Consts.scala": "be30095ab923b4d84444e287bcb85d119cc011ea95f962a80a73895b01dfb1e7",
+        "src/main/scala/common/Parameters.scala": "88b48291b10481543dff9455b3c43fe246b4de136445c2897de8f28d78b77b45",
+        "src/main/scala/exu/ExecutionUnit.scala": "7549d2bb2f8a9f6680d012486fdce7bed11b09b26f7c5e65c52345d8427db935",
+        "src/main/scala/exu/fp/FPFMAPipe.scala": "687ee55fa6556964a5fe153dd823ebaf3f467cde61998a5808025e3a81b79855",
         "src/main/scala/exu/int/IntegerPipe.scala": "4f8c24673fac6b181f145f00f4c0f3f339d57837377d303a52ebe9da659a344e",
+        "src/main/scala/frontend/Dispatch.scala": "8eef32d8a8e9dbe306711026d41da3c90a02e80392ac93f384a8de7af822fe4b",
         "src/main/scala/frontend/EarlyDecode.scala": "1b4b2472067a29e30d0a3dcf7a7f1cf14745967b72c0103608caf07cd72863e5",
-        "src/main/scala/frontend/PipelinedFaultCheck.scala": "06aac9539f97b05081ae89774fece1710972f0d4d9582728299c9afeacff6ba3"
+        "src/main/scala/frontend/PipelinedFaultCheck.scala": "06aac9539f97b05081ae89774fece1710972f0d4d9582728299c9afeacff6ba3",
+        "src/main/scala/insns/Instructions.scala": "ea761dc7d894d57a991fbbc91417f1559b2f56cf1aaa9fd97fbc187a76649a5d",
+        "src/main/scala/mem/AddrGen.scala": "d58764306601ca4ae3b81a17c088405d5947635605365c372fb4d4331eee6cf8"
       }
     },
     "shuttle": {

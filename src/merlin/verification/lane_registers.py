@@ -10,6 +10,7 @@ from merlin.contracts.hardware.families import read_family
 from merlin.contracts.hardware.lanes import Activity
 from merlin.contracts.indexed import Equation
 from merlin.contracts.isa.encoding import decode, encode
+from merlin.contracts.isa.exchange import Exchange
 from merlin.contracts.isa.lane_ops import LaneBinding, RegisterPorts
 from merlin.contracts.isa.policy import form_restrictions, require_form
 from merlin.contracts.kernels import kernels
@@ -77,6 +78,8 @@ class LaneRegisters:
         self.rules = dict(form_restrictions(design))
         self.bindings = {m["id"]: LaneBinding.read(m) for m in self.modes
                          if "lane_operation" in m and m.get("availability", "available") == "available"}
+        self.exchanges = {m["id"]: (RegisterPorts.read(m), Exchange.read(m)) for m in self.modes
+                          if "lane_exchange" in m and m.get("availability", "available") == "available"}
 
         modes = {m["id"]: m for m in self.modes}
         self.floating = {k.instruction: FloatingLanes(RegisterPorts.read(modes[k.instruction]), k.equation)
@@ -93,10 +96,15 @@ class LaneRegisters:
         literal = None
         fp = self.floating.get(name)
         integer = self.bindings.get(name)
+        exchange = self.exchanges.get(name)
         if fp:
             rm = fp.rounding(rounding)
             bits = 32
             ports = fp.ports
+        elif exchange and rounding is None:
+            ports, rule = exchange
+            bits = self.xlen
+            rule.check(self.warp.width, bits)
         elif integer and rounding is None:
             op = integer.rule
             literal = integer.literal(fields)
@@ -127,6 +135,7 @@ class LaneRegisters:
         inputs = [vector(key, read=True) for key in ports.sources]
         if literal is not None:
             inputs.append((literal,) * active.width)
+        exchanged = exchange[1].apply(mask, inputs) if exchange else None
         dest = address(ports.destination)
         result = list(vector(ports.destination, read=False))
         for lane in range(active.width):
@@ -138,6 +147,8 @@ class LaneRegisters:
                 raise ValueError(f"{name}: uninitialized source at active lane {lane}")
             if fp:
                 value = fp.apply(values, rm)
+            elif exchanged is not None:
+                value = exchanged[lane]
             else:
                 assert integer is not None
                 value = integer.rule.operation.evaluate(values[0], values[1], bits)

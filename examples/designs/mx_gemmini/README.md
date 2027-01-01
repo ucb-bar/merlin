@@ -21,7 +21,36 @@ python tests/integration/contracts/check_shared.py examples/designs/mx_gemmini/s
 | [config.py](spec/config.py) | The mesh, the memory geometry and the inputs of RTL fact extraction |
 | [app.py](spec/app.py) | Six decoder layers with their stages and projections, and the parameters of GPT-OSS, a network with routed experts |
 
+For `LOOP_CONV_WS`, keep the output raster within one accumulator slot.
+When it spans several rows, use a multiple of the mesh width for the
+column count. The controller advances by the unpadded width, but the
+mesh uses the low address bits to select lanes. On a 16×16 mesh, two
+successive rows of two pixels can collide in the same accumulator word.
+Merlin still reports the requested DMA traffic for these shapes.
+
+Fence after a convolution before changing operand formats or loading
+or disabling a LUT. The unroller can attach the next command's format
+to an earlier product. Repeating the format or updating strides alone
+leaves the tag unchanged.
+
+Before starting a new stream of output scales, set `counter_reset` in
+`CONFIG_SCALE_MEM` and supply positive tile counts. The scale writer
+keeps its row and column between launches. With zero rows, it can write
+past the window. Merlin reports a bound on possible writes, including
+partially filled beats. BF16 output bypasses this writer.
+
 A kernel comparison needs the BF16 reference the design selects. Scoring a whole model also needs a checkpoint, a corpus, a token policy and a perplexity bound, which the design leaves open.
+
+The [Rocket profile](provenance/rocket-vpu.json) selects two eight-lane vector units for the 16×16 mesh. To expose BF16 scalar add and multiply in a portable snapshot, run
+
+```sh
+merlin design export examples/designs/mx_gemmini/spec \
+  --profile examples/designs/mx_gemmini/provenance/rocket-vpu.json --out out/scratch/mx-vpu
+```
+
+Merlin checks the build name, source pins and resource counts. This structural profile describes the hardware. A backend still needs to demonstrate that it can lower and execute the operations.
+
+`VPU_EXEC` streams rows in increasing order. In-place updates work. A destination inside the source but above its first row can overwrite unread inputs. Two independent commands can also fill a write queue when they target the same scratchpad bank. Use separate destination banks or a fence between commands in that case.
 
 ## Generate the dialects
 

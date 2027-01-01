@@ -10,7 +10,10 @@ One RV32 core of the Vortex GPU. It runs each instruction on a group of threads 
 | Predicate | Bit 0 of a register per thread, optionally inverted |
 | Empty selection | `PRED` can fall back to a mask from a register |
 | Arithmetic | 32-bit add, subtract and multiply, wrapping, on active threads only |
+| Vote | Test bit 0 across active threads. A ballot places each result at its logical thread index |
+| Shuffle | Read an active source within the selected range, otherwise keep the calling thread’s input |
 | Barrier slots | 8 |
+| `WSYNC` | Wait for earlier instructions in this warp to retire. No cache operation or inter-warp rendezvous |
 
 A thread that is not active keeps the bits it had.
 
@@ -23,7 +26,9 @@ python -m pytest -q tests/unit/contracts/test_divergence.py
 
 The [kernel manifests](kernels/) cover the design revision and a newer source inventory. Start with `sgemm2` for a tiled product or `dotproduct` for a reduction. [Profile the same image](../../../docs/10-run-programs/run-one-binary-on-several-simulators.md#profile-an-upstream-workload) on [SimX and RTLsim](sims/) to check where cycles go. Graphics, HIP and MPI examples can require separate toolchains.
 
-Still open: only canonical operands, structured branches and distinct local blocking arrivals are declared. Spawning groups, nonblocking and **global synchronization**, IO, floating point and tensor instructions are not. Register banking and cache capacities need evidence from a build.
+`WSPAWN` starts fresh warps at the entry PC with only lane zero active. To work at full width, each warp enables its threads with `TMC`. Replay checks the active mask and the drain signals at each blocking `BAR`. It conservatively waits for a fence to retire before issuing another instruction from that warp.
+
+Warp reuse, concurrent launches, nonblocking and global synchronization, IO, floating point and tensor instructions remain open. Register banking and cache capacities need evidence from a build.
 
 | To check | Page |
 |---|---|

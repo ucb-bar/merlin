@@ -12,8 +12,22 @@ from pathlib import Path
 import pytest
 
 from merlin.tools.cca import analysis, api
-from merlin.tools.cca.registers import compare_schedules
 from merlin.tools.cca import word_image as atlas
+from merlin.tools.cca.registers import compare_schedules
+
+
+def test_branch_reads_the_callers_register(tmp_path):
+    facts = os.getenv("MERLIN_ATLAS_FACTS")
+    if not facts:
+        pytest.skip("set MERLIN_ATLAS_FACTS to the scalar decoder facts")
+    spec = Path(__file__).resolve().parents[4] / "examples/designs/atlas/spec"
+    # BEQ x1, x0, +3 words. NOP in the delay slot, EBREAK or ECALL.
+    words = tmp_path / "branch.hex"
+    words.write_text("00008363\n00000013\n00100073\n00000073\n")
+    for value, stop in ((None, "branch on an unknown value"), (0, "ecall"), (1, "ebreak")):
+        result = api.lift(target=spec, facts=Path(facts), words=words, out=tmp_path / str(value),
+                          registers={} if value is None else {"x1": value}, html=False)
+        assert result["status"]["reason"].startswith(stop)
 
 
 @pytest.mark.parametrize("width", [64, 288])

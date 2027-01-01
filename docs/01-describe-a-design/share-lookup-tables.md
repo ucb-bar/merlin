@@ -29,8 +29,7 @@ merlin design import-numerics "$SPEC" "$TABLES" --bundle "$DESIGN/provenance/tab
 
 ## Which parts of a VPU can the next design reuse?
 
-MX's `VpuMath.scala` at `573c801c` credits the Atlas lane boxes. The
-coefficient equations are the same at `6ef699ba`. Compare Atlas
+MX's `VpuMath.scala` at `6ef699ba` credits the Atlas lane boxes. Compare Atlas
 `0079c054` under `vector/laneBoxes` with the BF16 parameters in
 `sp26-fp-units` at `9a0cc09c` and its `vpuLUTs` directory.
 
@@ -40,19 +39,26 @@ coefficient equations are the same at `6ef699ba`. Compare Atlas
 | Reciprocal | `65536 / (1 + i/128)` | 128 |
 | Square root | `65536 * sqrt(1 + i/128)` | 128 |
 
-The three grids agree on all 288 coefficients. The observed Atlas tables
-include range reduction, rounding and exceptional cases. Comparing their
-65,536 words per function with an evaluation of the MX source equations
-gave exact agreement for square root and 506 reciprocal differences.
-For example, at input `0x7e81`, Atlas records `0x007e` and MX returns
-zero. For exp at −512 (`0xc400`), Atlas records one and MX returns zero.
-MX applies an explicit cutoff at −128. Its RSQRT selector feeds the square
-root into reciprocal. The intermediate square root has no standalone selector.
+All 288 coefficients agree. Range reduction, rounding and exceptional
+cases still affect the result. Running every BF16 input through the
+isolated DIM16 MX VPU in Verilator gave these differences from the
+bundled Atlas tables.
 
-These are source comparisons against the bundled reference data. The
-MX immediate-row contract covers only ADDS and MULS. Both round to BF16
+| MX selector | Atlas reference | Different words out of 65,536 |
+| --- | --- | ---: |
+| EXP | exp | 14,884 |
+| RCP | reciprocal | 506 |
+| RSQRT | square root followed by reciprocal | 0 |
+
+For exp at −512 (`0xc400`), Atlas returns one and MX returns zero.
+MX cuts off at −128. For reciprocal at `0x7e81`, Atlas returns `0x007e`
+and MX returns zero. MX exposes no standalone square root selector.
+
+The MX immediate-row contract covers ADDS and MULS. Both round to BF16
 with ties to even. Atlas VADD and VSUB take bits 31 through 16 of the FP32
-result (`AddSubSumVec.scala`). Its **multiply** rounds to nearest even.
+result (`AddSubSumVec.scala`). Its multiply rounds to nearest even.
+Across all BF16 inputs and 18 immediate values, the two designs agreed
+on all 1,179,648 products and differed on 42,582 sums.
 
 See [reduction order](../03-check-a-design-against-hardware/check-rounding-when-sums-are-split.md) for the generated continuation checks.
 

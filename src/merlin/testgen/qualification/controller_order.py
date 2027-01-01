@@ -74,6 +74,10 @@ def _launches(design, target, lift):
         registers = {key: item["value"] for key, item in event["operands"].items()}
         issued = machine.issue(step, word, registers=registers, pc=event["pc"])
         name = event["name"]
+        if issued.get("transition") == {"action": "fence"}:
+            if event["seq"] != step or name != "fence" or event.get("form") is not None:
+                raise ValueError(f"invalid fence at command {step}")
+            continue
         instruction = target.spec["names"].get(name, name)
         form = instruction + ("." + event["form"] if event.get("form") else "")
         if (event["seq"] != step or target.classify(word).name != name or issued["form"] != form

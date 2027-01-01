@@ -130,6 +130,13 @@ def test_table_consumers_must_agree_on_packing_and_state() -> None:
         table_fields([dict(table, count=["last", "dictionary", 2, "count"])], "dictionary", 8)
     terms = [[["this", "partial"], False], [["==", ["this", "size"], 5], True]]
     assert list(map(str, table_conditions(terms, fields, "size", 5))) == ["size == 5", "not partial"]
+    bounds = [
+        [["this", "count"], True],
+        [["==", ["low", ["this", "base"], 2], 0], True],
+        [["<=", ["+", ["this", "base"], ["*", ["this", "count"], 5]], 256], True],
+    ]
+    guards = table_conditions([*terms, *bounds], fields, "size", 5, count="count")
+    assert set(map(str, guards)) == {"size == 5", "not partial", "count > 0", "base % 4 == 0", "base + count * 5 <= 256"}
     with pytest.raises(ValueError, match="predicate"):
         table_conditions(terms, fields, "size", 4)
     with pytest.raises(ValueError, match="predicate"):

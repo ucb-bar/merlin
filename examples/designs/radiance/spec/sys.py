@@ -32,17 +32,38 @@ HANDOFFS = (
 )
 
 
-def systems(parent: System, *, mx_gemmini: Design) -> tuple[System, ...]:
-    core, = parent.cores
+def matrix_port(receiver: Design) -> CommandPort:
+    """WithRadianceMxGemmini at 266c593 has a 32-byte DMA port and 8192 shared rows."""
+    load = {"destination_columns": 6}
+    store = {"source_columns": 6}
+    # Zero marks absent fields. ConfigsFP also bypasses the load scaler.
+    fields = {
+        "CONFIG.load": {"block_stride": 13, "scale": 0},
+        "MVIN": load, "MVIN2": load, "MVIN3": load,
+        "MVOUT": store, "STORE_SPAD": store,
+        "PRELOAD": {"preload_tile_k": 0, "destination_tile_i": 0, "destination_tile_j": 0},
+        "LOOP_WS": {"lut_per_k_block": 0},
+        "CONFIG_SCALE_MEM": {
+            "shared_accumulator": 0, "act_codebooks_in_half": 0, "weight_codebooks_in_half": 0,
+            "weight_codebooks_per_k_block": 0, "weight_mixed_k": 0, "act_mixed_k": 0,
+        },
+        "MX_LOAD_LUT": {"half_mode": 0, "half": 0, "gated": 0},
+    }
     # The gateway carries register values separately and fixes the header register indices.
-    port = CommandPort.bind(mx_gemmini, ("rs1", "rs2"), rd=0, xs1=1, xs2=1, xd=0, rs1=1, rs2=2)
-    # WithRadianceMxGemmini uses defaultMxFPConfig with shared external memory.
-    # Scratchpad.scala requires local banks for the vector read port.
-    port = port.without(
+    port = CommandPort.bind(receiver, ("rs1", "rs2"), field_bits=fields, rd=0, xs1=1, xs2=1, xd=0, rs1=1, rs2=2)
+    absent = "No function code in the cluster receiver's GemminiISA.scala."
+    return port.without(
+        LOOP_WS_CONFIG_LUTS=absent, LOOP_WS_CONFIG_KMIX=absent, LOOP_WS_CONFIG_KMASK=absent,
+        LOOP_WS_CONFIG_KMIX_A=absent, QUEUE_FREE=absent,
         VPU_EXEC="The vector port requires a local dual-ported scratchpad.",
         SPAD_REQUANT="The base configuration omits the scratchpad requantization sequencer.",
         COUNTER_OP="The cluster instantiates zero performance counters.",
     )
+
+
+def systems(parent: System, *, mx_gemmini: Design) -> tuple[System, ...]:
+    core, = parent.cores
+    port = matrix_port(mx_gemmini)
     matrix = Component(
         "matrix", port.commands, (),
         parameters=(("mesh_rows", 16), ("mesh_columns", 16)),
@@ -57,10 +78,12 @@ def systems(parent: System, *, mx_gemmini: Design) -> tuple[System, ...]:
     cluster = Fabric(
         # WithRadianceMxGemmini shares its scratchpad with the cluster.
         memory="smem", size_bytes=128 * 1024, banks=4,
-        shared_store="scratchpad", private_bytes=(("accumulator", 32 * 1024),),
+        shared_store="scratchpad",
+        private_bytes=(("accumulator", 32 * 1024),), private_banks=(("accumulator", 1),),
         # Each external bank accepts two queued writes outside the receiver busy signal.
         posted_writes=PostedRows(depth=2),
-        issuer="simt", transport="mmio", pointer_bits=32,
+        # The profile puts GPU DRAM at 0x1_0000_0000. The issuer passes its address in two words.
+        issuer="simt", transport="mmio", pointer_bits=32, receiver_address_bits=33,
         mailbox=mailbox, collective=COLLECTIVE, handoffs=HANDOFFS,
     )
     radiance = parent.derive(

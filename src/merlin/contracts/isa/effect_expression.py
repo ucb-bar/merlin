@@ -4,10 +4,13 @@ import ast
 import operator
 from collections.abc import Callable, Mapping
 
+from .operands import forward_rows_fit as forward_rows
+
 FUNCTIONS: dict[str, Callable[..., int]] = {
     "bits": lambda v, low, width: (v >> low) & ((1 << width) - 1),
     "sext": lambda v, width: (v & ((1 << width) - 1)) - ((v >> (width - 1) & 1) << width),
     "popcount": int.bit_count,
+    "forward_rows": forward_rows,
     "min": min,
     "max": max,
 }
@@ -90,7 +93,7 @@ class Expr:
             and node.func.id in FUNCTIONS
             and not node.keywords
         ):
-            arity = {"bits": 3, "sext": 2, "popcount": 1}.get(node.func.id)
+            arity = {"bits": 3, "sext": 2, "popcount": 1, "forward_rows": 4}.get(node.func.id)
             if (len(node.args) < 2 if arity is None else len(node.args) != arity):
                 raise EffectError(f"{self.text!r}: wrong argument count for {node.func.id}")
             for arg in node.args:

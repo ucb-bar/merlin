@@ -6,20 +6,22 @@ from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import overload
 
+from ..indexed import Equation
 from ..numerics.words import WordOp
 from ..views import Record
 from .collective import LocalBarrier
 from .encoding import Padding, validate_modes
+from .exchange import Exchange, LaneRead
 from .fields import OperandField, bits
 from .issue_rules import IssueRules
 from .lane_memory import LaneAddress, LaneFence, LaneLoad, LaneTransfer
-from .lane_ops import LaneEquation, MaskOp, PortEffect, WarpOp
+from .lane_ops import LaneEquation, MaskOp, PortEffect, RegisterPorts, WarpOp
 from .operands import Registers, Tile, TileWrite, Value, behavior
 from .vector_memory import StripTransfer
 from .vector_ops import LaneWrite, MapLanes, Operation, SetLength
 
 XLEN = 32
-ParallelEffect = SetLength | MapLanes | StripTransfer | LaneTransfer | LaneFence | LocalBarrier | WarpOp
+ParallelEffect = SetLength | MapLanes | StripTransfer | LaneTransfer | LaneFence | LocalBarrier | WarpOp | Exchange | Equation
 
 
 @dataclass(frozen=True)
@@ -69,9 +71,11 @@ class RegisterOperand:
             raise ValueError("expected a readable base and signed byte displacement")
         return LaneAddress(self, offset)
 
-    def write(self, value: LaneLoad) -> PortEffect:
+    def write(self, value: LaneLoad | LaneRead) -> PortEffect:
         if self.access != "write":
-            raise ValueError("a load requires a writable destination")
+            raise ValueError("expected a writable destination")
+        if isinstance(value, LaneRead):
+            return PortEffect(value.bind(), (self, *value.sources))
         return PortEffect(value.transfer, (self, value.address.base, value.address.offset))
 
     def read_as(self, name: str) -> RegisterOperand:
@@ -352,6 +356,10 @@ class Instruction:
             row["lane_fence"] = self.parallel.record()
         elif isinstance(self.parallel, LaneTransfer):
             row["lane_transfer"] = self.parallel.record()
+        elif isinstance(self.parallel, Exchange):
+            row["lane_exchange"] = self.parallel.record()
+        elif isinstance(self.parallel, Equation):
+            row["register_equation"] = self.parallel.record()
         elif isinstance(self.parallel, StripTransfer):
             row["vector_transfer"] = self.parallel.record()
         elif self.parallel is not None:
@@ -404,7 +412,12 @@ class InstructionFamily:
         mask_op = effect if isinstance(effect, MaskOp) else None
         if isinstance(effect, ParallelEffect):
             parallel = effect
-            description = effect.description
+            if isinstance(effect, Equation):
+                args = ", ".join(t.name for t in effect.inputs)
+                dest = effect.output.tensor
+                description = f"{dest.name} = {effect.op}({args}) [{dest.dtype}, {effect.numerical_policy}]"
+            else:
+                description = effect.description
         else:
             parallel = None
             description = effect.value if isinstance(effect, MaskOp) else effect
@@ -504,6 +517,11 @@ class InstructionCatalog:
                     raise ValueError(f"{name}: expected an encoded predicate bypass bit")
                 registers = tuple(p for p in ports if isinstance(p, RegisterOperand))
                 family(name, MapLanes(value.bind(registers), bypass.name))
+            elif isinstance(value, Equation):
+                if bypass is not None:
+                    raise ValueError(f"{name}: register equations have no predicate bypass")
+                op = family(name, value)
+                RegisterPorts.read(op.record(0)).check(value)
             elif isinstance(value, PortEffect):
                 # A mask instruction may encode unused slots for an internal stack.
                 expected = ports

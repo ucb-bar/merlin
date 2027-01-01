@@ -140,12 +140,20 @@ def test_selected_mode_filters_only_incompatible_indexed_equations() -> None:
 def test_datapath_and_group_are_typed_geometry() -> None:
     (_, rtl), _ = load_systems(SPEC.parents[1] / "saturn/spec")
     unit = rtl.component("vector")
-    assert dict(unit.modes)["vector"].dlen == 128
+    mode = dict(unit.modes)["vector"]
+    assert mode.dlen == 128 and mode.bank_row(31, 1) == (3, 15)
+    assert mode.bank_row(2, 0) == (0, 1)
+    with pytest.raises(ValueError, match="interleaved banks"):
+        unit.vector_mode(interleaved_banks=3)
+    with pytest.raises(ValueError, match="unspecified"):
+        dict(unit.vector_mode(dlen=None).modes)["vector"].bank_row(0, 0)
     family = dict(unit.families)["vector"]
     simple = Component("test", ("sum",), (), families=(("lanes", family),), unresolved=("example",))
     with pytest.raises(ValueError, match="first vector selection"):
         simple.vector_mode(dlen=64)
     selected = simple.vector_mode(register_bits=128, element_bits=16, active=0, group=2, dlen=64)
+    striped = selected.vector_mode(interleaved_banks=2)
+    assert dict(striped.modes)["lanes"].bank_row(7, 1) == (1, 7)
     assert selected.vector_mode(active=4) == simple.vector_mode(
         "lanes", register_bits=128, element_bits=16, active=4, group=2, dlen=64,
     )

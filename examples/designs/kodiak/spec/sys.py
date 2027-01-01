@@ -2,7 +2,12 @@
 
 from merlin.contracts.hardware.components import Component, Core, System
 from merlin.contracts.hardware.systems import Backend
-from merlin.contracts.hardware.tiles import OuterAccumulator, PanelReads, TileIssue
+from merlin.contracts.hardware.tiles import (
+    OuterAccumulator,
+    PanelReads,
+    RowWrites,
+    TileIssue,
+)
 from merlin.contracts.isa.fields import bits
 from merlin.contracts.isa.tile_words import TileEncoding, TileWord
 
@@ -25,6 +30,7 @@ OPU = OuterAccumulator(
     issue=TileIssue.NONEMPTY_VECTOR,  # VL enables the whole panel. It does not select a row count.
     # OuterProductSequencer.scala at 6295920 clears the left group on its first issue.
     panel_reads=PanelReads(inner="rhs", lhs_release="first"),
+    row_writes=RowWrites(return_stages=2, reserved_registers=1, track_last=False),
     update="OPMACC", write_row="OPMVIN", broadcast="OPMVINBCAST", read_row="OPMVOUT",
     row_register_limit=16,  # bit 4 selects column transfers
 )

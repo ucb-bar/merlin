@@ -157,7 +157,7 @@ def packet_bounds(system: System, sources: Sequence[Design], packets: list[list[
             if rule["kind"] == "load_plane":
                 full_rows = False
                 try:
-                    transfer = PlaneTransfer.resolve(rule, values)
+                    transfer = PlaneTransfer.resolve(rule, values, address_bits=system.fabric.receiver_address_bits)
                 except ValueError as error:
                     unresolved[f"{key}: {error}"] += 1
                     machine = Machine(receiver)
@@ -231,8 +231,8 @@ def packet_bounds(system: System, sources: Sequence[Design], packets: list[list[
         from .posted import reconcile
 
         batch = canonical_sha256({"system": system.record(), "receiver": receiver.sha256, "packets": packets})
-        ranges = sorted((rows.start, rows.stop) for _, rows in destinations)
-        disjoint = all(end <= start for (_, end), (start, _) in pairwise(ranges))
+        spans = sorted((rows.start, rows.stop) for _, rows in destinations)
+        disjoint = all(end <= start for (_, end), (start, _) in pairwise(spans))
         eligible = full_rows and bool(destinations) and disjoint and status == "within_declared_rows"
         visibility = {"store": shared, "batch_sha256": batch, "idle_implies_visibility": False,
                       "status": "needs_row_trace" if eligible else "unsupported_batch"}

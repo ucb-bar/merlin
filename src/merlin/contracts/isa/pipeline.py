@@ -46,19 +46,18 @@ class Pipeline:
     signals: tuple[str, str]
     dma: TileDMA
     routes: tuple[Route, ...]
-    token_depth: int | None = None
-    queue_depth: int | None = None
+    token_depth: int
+    queue_depth: int
 
     def __post_init__(self) -> None:
-        if self.token_depth is not None and (type(self.token_depth) is not int or self.token_depth < 1):
+        if type(self.token_depth) is not int or self.token_depth < 1:
             raise ValueError("expected positive token FIFO depth")
-        if self.queue_depth is not None and (type(self.queue_depth) is not int or self.queue_depth < 1):
+        if type(self.queue_depth) is not int or self.queue_depth < 1:
             raise ValueError("expected positive command FIFO depth")
 
     def record(self) -> Record:
         return {"engines": list(self.engines), "waits": list(self.waits), "signals": list(self.signals),
-                **({"token_depth": self.token_depth} if self.token_depth is not None else {}),
-                **({"queue_depth": self.queue_depth} if self.queue_depth is not None else {}),
+                "token_depth": self.token_depth, "queue_depth": self.queue_depth,
                 "dma": {**asdict(self.dma), "padding": list(self.dma.padding)},
                 "routes": [{**asdict(r), "select": list(r.select) if r.select else None} for r in self.routes]}
 

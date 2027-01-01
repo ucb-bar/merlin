@@ -1,5 +1,7 @@
 """Check language rules against renamed packages, symbolic programs and physical holes."""
 
+import json
+from hashlib import sha256
 from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
@@ -138,11 +140,15 @@ def test_controller_bindings():
 
 
 def test_profile_provenance():
+    source = {"revision": "a"*40, "sha256": {"core.sv": "b"*64}}
+    pin = sha256((json.dumps(source, sort_keys=True, separators=(",", ":")) + "\n").encode()).hexdigest()
     rule = Profile(schema="example.v1", transport="bus", qualification="structural",
-                   revisions={"revision": "RTL"}, sources=("core.sv",))
+                   revisions={"revision": "RTL"}, sources=("core.sv",), source_pins={"selected": pin})
     profile = dict(name="selected", schema="example.v1", transport="bus", qualification="structural",
-                   geometry={}, resources={}, source={"revision": "a"*40, "sha256": {"core.sv": "b"*64}})
+                   geometry={}, resources={}, source=source)
     assert rule.select(profile).name == "selected"
+    with pytest.raises(ValueError, match="pinned build"):
+        rule.select({**profile, "name": "other"})
     with pytest.raises(ValueError, match="pinned source"):
         rule.select({**profile, "source": {"revision": "a"*40}})
 

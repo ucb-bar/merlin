@@ -1,6 +1,7 @@
 """MX-Gemmini's standalone spec: the Rocket VPU profile binding and native loop contracts."""
 
 import hashlib
+import json
 from copy import deepcopy
 from pathlib import Path
 
@@ -12,16 +13,7 @@ from merlin.contracts.model import canonical
 
 SPEC = Path(__file__).resolve().parents[3] / "examples/designs/mx_gemmini/spec"
 
-PROFILE = {
-    "schema": "mx_gemmini.target_profile.v2", "name": "MxE4M3VpuGemminiRocketConfig",
-    "transport": "rocket_rocc", "qualification": "structural_unqualified",
-    "geometry": {"mesh_rows": 16, "mesh_columns": 16, "tile_rows": 1, "tile_columns": 1},
-    "resources": {"vpu": True, "vpu_config": {"units": 2}, "scratchpad_bytes": 262144,
-                  "scratchpad_banks": 4, "accumulator_bytes": 65536},
-    "source": {"gemmini_revision": "a" * 40, "mxgen_revision": "b" * 40,
-               "sha256": {"src/main/scala/gemmini/GemminiISA.scala": "c" * 64,
-                          "src/main/scala/gemmini/vpu/Vpu.scala": "d" * 64}},
-}
+PROFILE = json.loads((SPEC.parent / "provenance/rocket-vpu.json").read_text())
 
 
 def test_rocket_vpu_profile_binds_the_scalar_vpu_mapping():
@@ -42,8 +34,14 @@ def test_rocket_vpu_profile_binds_the_scalar_vpu_mapping():
 
 @pytest.mark.parametrize(("path", "value", "message"), [
     (("resources", "scratchpad_banks"), 2, "disagree on storage"),
+    (("resources", "accumulator_banks"), 4, "disagree on storage"),
+    (("resources", "vpu_config", "lanes"), 4, "VPU resources"),
+    (("resources", "vpu_config", "units"), 1, "VPU resources"),
     (("geometry", "mesh_rows"), 8, "DIM16 Rocket VPU geometry"),
     (("source", "gemmini_revision"), "main", "pinned Gemmini and MxGen"),
+    (("source", "mxgen_revision"), "b" * 40, "pinned build"),
+    (("source", "sha256", "src/main/scala/gemmini/vpu/Vpu.scala"), "a" * 64, "pinned build"),
+    (("name",), "MxNoVpuGemminiRocketConfig", "pinned build"),
     (("schema",), "mx_gemmini.target_profile.v1", "profile v2"),
 ])
 def test_rocket_vpu_profile_rejects_mismatches(path, value, message):

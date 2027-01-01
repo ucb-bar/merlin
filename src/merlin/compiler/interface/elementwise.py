@@ -17,7 +17,7 @@ from merlin.contracts.isa.issue import Data, NoCommand, issues, registers
 from merlin.contracts.isa.operands import pooling_rows
 from merlin.contracts.numerics.arithmetic import signed
 from merlin.contracts.numerics.elementwise import (
-    BINARY, EXACT, MAX_POOL, PREDICATES, SUM, UNARY, is_nan, reference_table, table_operation,
+    BINARY, EXACT, MAX_POOL, PREDICATES, SUM, UNARY, is_nan, reference_table, table_operation, whole_tile,
 )
 from merlin.contracts.numerics.readout import local_i8_readout, scale_bits
 
@@ -391,9 +391,9 @@ def mapping(design, name, result):
              and getattr(result, "reduction", None) == arithmetic.get("reduction"),
              "elementwise body exceeds the mapping's shape or numerical limits")
     if isinstance(result, Binary):
-        _require(set(declared["instruction"]) == {"id"}, "binary lanes require a direct mapping")
-    if set(declared["instruction"]) == {"id"}:
-        _require(rows == declared["max_rows"], "direct mapping requires the complete declared tile")
+        _require(set(declared.get("instruction", {})) == {"id"}, "binary lanes require a direct mapping")
+    if whole_tile(declared):
+        _require(rows == declared["max_rows"], "mapping requires the complete declared tile")
     return declared
 
 

@@ -1,24 +1,36 @@
 """Elementwise equations for active lanes with explicit rounding policies."""
 
-from merlin.contracts.indexed import Axis, Equation, Tensor, fma, lane_arithmetic
+from dataclasses import dataclass
+
+from merlin.contracts.indexed import Access, Axis, Equation, Operation, Tensor, fma
+from merlin.contracts.isa.rv32 import RegisterOperand
 from merlin.contracts.numerics import numerical_contract
 from merlin.contracts.numerics.declarations import Float
 from merlin.contracts.numerics.integer import Int, ThreadMath
 from merlin.contracts.views import Numerics
 
-from .config import MuonConfig
+from .config import CONFIG
 
 WORDS = ThreadMath(word=Int(32))
 
 
-def floating(cfg: MuonConfig) -> tuple[Equation, Equation, Equation]:
-    return lane_arithmetic(Axis("thread", cfg.threads), "float32", policy="fp32_rne")
+def fp32(reg: RegisterOperand) -> Access:
+    """View each active thread's integer register as binary32."""
+    t = Axis("thread", CONFIG.threads)
+    return Tensor(reg.name, (t.extent,), "float32")[t]
 
 
-def multiply_add(cfg: MuonConfig, *, dynamic: bool) -> Equation:
-    t = Axis("thread", cfg.threads)
-    x, y, c, z = (Tensor(name, (cfg.threads,), "float32") for name in ("x", "y", "c", "z"))
-    return Equation(z[t], fma(x[t], y[t], c[t]), "fp32_frm" if dynamic else "fp32_rne")
+@dataclass(frozen=True)
+class Binary32:
+    """One rounding at writeback. Only fused operations can select a live mode here."""
+
+    destination: RegisterOperand
+
+    def write(self, value: Operation) -> Equation:
+        return Equation(fp32(self.destination), value, "fp32_rne")
+
+    def fma(self, a: Access, b: Access, c: Access, *, dynamic: bool = False) -> Equation:
+        return Equation(fp32(self.destination), fma(a, b, c), "fp32_frm" if dynamic else "fp32_rne")
 
 
 def numerics() -> Numerics:

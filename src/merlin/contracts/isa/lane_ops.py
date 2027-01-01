@@ -14,7 +14,9 @@ from ..views import Record
 from .fields import OperandField
 
 if TYPE_CHECKING:
+    from ..indexed import Equation
     from .collective import LocalBarrier
+    from .exchange import Exchange
     from .lane_memory import LaneTransfer
     from .rv32 import Operand, RegisterOperand
     from .vector_memory import StripTransfer
@@ -63,6 +65,13 @@ class RegisterPorts:
     destination: str
     register_file: str
     hardwired_zero: bool
+
+    def check(self, eq: Equation) -> None:
+        """Each register supplies one value to the same thread, in encoded order."""
+        if tuple(t.name for t in eq.inputs) != self.sources or eq.output.tensor.name != self.destination:
+            raise ValueError("register equation disagrees with encoded destination or source order")
+        if len(eq.axes) != 1 or any(r.projection() != eq.axes for r in (*eq.reads, eq.output)):
+            raise ValueError("expected one pointwise register equation")
 
     def allocate(self, fields: dict[str, OperandField], *, xlen: int, destination_size: int = 1,
                  source_size: int = 1, reserve: int | None = None, alias: bool = True,
@@ -221,14 +230,14 @@ class MaskOp(Enum):
 
 
 class WarpOp(Enum):
-    """A control transfer is decided by the declared active leader of the warp."""
+    """The warp declares which active lanes decide a conditional branch."""
 
-    EQ = "Branch when the leader's operands are equal."
-    NE = "Branch when the leader's operands differ."
-    LT = "Branch on signed less-than at the leader."
-    GE = "Branch on signed greater-than or equal at the leader."
-    LTU = "Branch on unsigned less-than at the leader."
-    GEU = "Branch on unsigned greater-than or equal at the leader."
+    EQ = "Branch on equality."
+    NE = "Branch on inequality."
+    LT = "Branch on signed less-than."
+    GE = "Branch on signed greater-than or equal."
+    LTU = "Branch on unsigned less-than."
+    GEU = "Branch on unsigned greater-than or equal."
     JUMP = "Jump relative to the PC and write the return address to active lanes."
     INDIRECT = "Jump relative to the leader's register and write the return address to active lanes."
     SPAWN_FIRST = "Start fresh warps 1 through count - 1 at the entry PC with lane zero active."
@@ -308,7 +317,7 @@ def displacement(mode: Record, values: dict[str, int]) -> int:
 @dataclass(frozen=True)
 class PortEffect:
     """An operation paired with the operands its equation uses, in word order."""
-    effect: str | MaskOp | WarpOp | LocalBarrier | LaneTransfer | StripTransfer | SetLength
+    effect: str | MaskOp | WarpOp | LocalBarrier | LaneTransfer | StripTransfer | SetLength | Exchange
     ports: tuple[Operand, ...]
 
 

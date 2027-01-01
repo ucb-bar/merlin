@@ -77,6 +77,8 @@ def qualify_system(system: System, sources: Sequence[Design]) -> Record:
             components[f"{name}/{unit.role}"] = row
     result: Record = {"scope": "component_cpu", "device_executed": False, "compiler_executed": False,
                       "components": components}
+    if system.unresolved:
+        result["unresolved"] = list(system.unresolved)
     if system.fabric and system.fabric.collective:
         from .masks import qualify_cluster
 

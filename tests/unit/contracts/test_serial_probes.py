@@ -53,6 +53,13 @@ def test_writeback_checks_slots_logic_dependencies_and_stalls():
     design = load_design("examples/designs/atlas/spec")
     trace = CompletionTrace(design.software["programming"]["writeback"])
     trace.issue("e", "VEXP")
+    trace.issue("t", "VTRPOSE_XLU")
+    assert not trace.accept("t", 0, 31)
+    with pytest.raises(ValueError, match="slots"):
+        trace.issue("t2", "VTRPOSE_XLU")
+    assert trace.accept("t", 0)
+    trace.issue("t2", "VTRPOSE_XLU")
+    assert trace.accept("t2", 0, 32)
     with pytest.raises(ValueError, match="logic"):
         trace.issue("e2", "VEXP2")
     trace.issue("p", "VFP8PACK")

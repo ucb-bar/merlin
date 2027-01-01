@@ -348,6 +348,8 @@ class Sequencer:
             resets.update({f"{key}.{field}": 0 for field in chosen})
         rule: Record = launch(list(active), slots=self.slots, resets=resets, progress=self.progress,
                               rotation=self.rotation)
+        if group.live_settings:
+            rule["hold_until_fence"] = group.live_settings
         if group.launch_guard is not None:
             # Issue snapshots use mnemonics. Expanded equations use the RTL signal names.
             names = {key: group.commands[key].rtl or key if key in group.commands else key for key in active}
@@ -397,7 +399,18 @@ class InstructionFamily:
         self.commands: dict[str, Command] = {}
         self._ports: dict[str, str] = {}
         self.launch_guard: Formula | None = None
+        self.live_settings: Record = {}
         self.sequenced = sequenced
+
+    def hold_until_fence(self, writer: Step, *fields: str) -> None:
+        """A launch still reads these fields after issue. Without fields, defer the writer itself."""
+        op = writer.instruction
+        if not self.sequenced or not any(op is item for item in self.catalog):
+            raise ValueError("expected a setting in this sequencer's catalog")
+        key = f"{op.name}.{writer.form}"
+        if key in self.live_settings:
+            raise ValueError(f"{key}: duplicate live setting")
+        self.live_settings[key] = {"when": dict(writer.controls), "fields": list(fields)}
 
     @property
     def ports(self) -> Mapping[str, str]:
@@ -436,7 +449,7 @@ class InstructionFamily:
         if not effect:
             raise ValueError("a setting needs an effect or a named port")
         latch.__doc__ = effect
-        self.behavior(command, name=command.name.lower(), requirement=requirement)(latch)
+        self(command, latch, requirement=requirement)
         return Fields(command, scope=command.rtl or command.name)
 
     def configured(self, command: Command) -> Formula:
@@ -464,7 +477,7 @@ class InstructionFamily:
 
         def register(function: Body) -> None:
             for command, setting in variants:
-                self.behavior(command, setting=setting)(function)
+                self(command, function, name=function.__name__, setting=setting)
 
         return register
 
@@ -483,8 +496,7 @@ class InstructionFamily:
             command = getattr(encoding, mnemonic, None)
             if not isinstance(command, Command) or command.name != mnemonic:
                 raise ValueError(f"no command named {mnemonic} in this encoding")
-            form: BehaviorOptions = {"name": mnemonic.lower(), **options}
-            self.behavior(command, **form)(function)
+            self(command, function, **options)
 
         return register
 
@@ -503,12 +515,21 @@ class InstructionFamily:
     @overload
     def __call__(self, mnemonic: str | Command, effect: str, **options: Unpack[CommandOptions]) -> Instruction: ...
 
-    def __call__(self, mnemonic: str | Command, effect: str | None = None,
-                 **options: Unpack[CommandOptions]) -> Instruction | Decorator:
-        """Declare a command. With an effect it has fields only; else a function below it says what it does.
+    @overload
+    def __call__(self, mnemonic: Command, effect: Body, **options: Unpack[BehaviorOptions]) -> None: ...
 
-        Without operands it has several forms, told apart by a selector field, which the result adds.
+    def __call__(self, mnemonic: str | Command, effect: str | Body | None = None,
+                 **options: Unpack[CommandOptions]) -> Instruction | Decorator | None:
+        """Bind a shared body, describe fields only, or return a decorator for a new body.
+
+        A command without a fixed layout collects the forms selected by its payload.
         """
+        body = None
+        if callable(effect):
+            if not isinstance(mnemonic, Command) or not mnemonic.name or mnemonic.registers is None:
+                raise ValueError("a shared behavior needs a named command with a fixed layout")
+            options.setdefault("name", mnemonic.name.lower())
+            body, effect = effect, None
         funct = options.get("funct")
         operands = options.get("operands")
         hw_ctrl = options.get("hw_ctrl")
@@ -553,8 +574,9 @@ class InstructionFamily:
                 if not key:
                     raise ValueError(f"{mnemonic}: unnamed successor")
                 successors.append(key)
-            return instruction(operands, name=options.get("name"), requirement=options.get("requirement"),
-                               bank=options.get("bank"), setting=options.get("setting"), then=tuple(successors))
+            register = instruction(operands, name=options.get("name"), requirement=options.get("requirement"),
+                                   bank=options.get("bank"), setting=options.get("setting"), then=tuple(successors))
+            return register(body) if body is not None else register
         return instruction
 
 

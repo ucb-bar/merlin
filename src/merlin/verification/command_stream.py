@@ -10,6 +10,10 @@ from dataclasses import dataclass
 from itertools import product
 from math import gcd, prod
 
+from merlin.contracts.hardware.bank_ports import RowWriters
+from merlin.contracts.isa.effect_expression import forward_rows
+from merlin.contracts.isa.fields import payload_domain
+from merlin.contracts.isa.live_settings import LiveSettings
 from merlin.contracts.isa.operands import (
     commands,
     is_setting,
@@ -208,6 +212,10 @@ class Machine:
 
     def __init__(self, design: Design, inputs: Sequence[Record] = (), output: Record | None = None) -> None:
         self.stream = stream_rules(design.isa)
+        self.live = LiveSettings.from_isa(design.isa)
+        writers = design.software["programming"].get("row_writers")
+        self.writers = RowWriters.read(writers) if writers is not None else None
+        self.pending_writes: dict[tuple[range, range], int] = {}
         self.planes, self.flags = {}, set()
         self.unavailable = {k: f["unavailable_drivers"] for k, _, _, f in commands(design.isa)
                             if "unavailable_drivers" in f}
@@ -217,6 +225,8 @@ class Machine:
         self.pending_planes, self.loaded_planes, self.active_planes = {}, set(), set()
         self.commands = {k: (name, form) for k, name, _, form in commands(design.isa) if "cases" in form}
         self.fixed = {row["id"]: row.get("fixed", {}) for row in design.isa["instructions"]}
+        if self.writers:
+            self.bank_rows = self.writers.bank_rows(design.software["memories"], set(self.fixed))
         self.bits = {name: f["bits"] for name, f in design.numerics["formats"].items()}
         self.movers, self.stores = design.software["transfers"], {}
         for name, m in design.software["memories"].items():
@@ -261,6 +271,8 @@ class Machine:
             return self.last[command][rest[-1]]
         if op == "all":
             return all(self.value(field, this) == value for field, value in rest)
+        if op == "forward_rows":
+            return forward_rows(*(self.value(n, this) for n in rest))
         a, *b = (self.value(n, this) for n in rest)
         return {"*": lambda: a * b[0], "//": lambda: a // b[0],
                 "+": lambda: a + b[0], "<<": lambda: a << b[0], "low": lambda: a & (1 << b[0]) - 1,
@@ -272,10 +284,18 @@ class Machine:
 
     def issue(self, at, command, this):
         if command is None:  # the host waits for everything issued so far
+            self.live.fence()
             self.landing.clear()
+            self.pending_writes.clear()
             return
         if self.driver in self.unavailable.get(command, ()):
             raise Refuted(f"{command} unavailable on selected driver")
+        if self.live.enabled and command != HOST_STORE:
+            name, _, form = command.partition(".")
+            try:
+                self.live.observe(name, form or None, this)
+            except ValueError as error:
+                raise Refuted(str(error)) from error
         if self.stream and (conflict := read_conflict(self.stream.get(command.partition(".")[0], {}), this)):
             raise Refuted(f"{command}: {conflict}")
         if command in self.issue_effects:
@@ -317,7 +337,9 @@ class Machine:
             return
         try:
             effects = self.effects(command, this)
-            self.follow(command.partition(".")[0], self._touch(effects))
+            touch = self._touch(effects)
+            self.check_writers(at, command, touch)
+            self.follow(command.partition(".")[0], touch)
             pending = [] if len(effects) > 1 else None
             self._pending = pending
             try:
@@ -512,6 +534,12 @@ class Machine:
             if (m <= 0 or n <= 0 or n % block.get("column_step", block["elements"]) or m % block["row_step"]
                     or groups % block["multiple"] or groups > block["limit"]):
                 raise Refuted("illegal block geometry")
+            at = case["writes"][1]["at"]
+            if not isinstance(at, list) or at[0] != "this":
+                raise Abstained("unknown block scale address field")
+            base, addresses = value(at), payload_domain(form, at[1])
+            if base not in addresses or base + groups > addresses.stop:
+                raise Refuted("block scales exceed the output address range or alignment")
             self.block_shape = m, n
             self.codebook = None
             if block.get("mode_flag") in self.flags and not block.get("codebook"):
@@ -559,10 +587,31 @@ class Machine:
             place.through = Place(self, {**dict.fromkeys(tile), "memory": tile["through"], "at": 0}, value)
         return place
 
-    def touch(self, command: str, this: dict[str, int]) -> Touch:
+    def check_writers(self, at: int, command: str, touch: Touch) -> None:
+        """Track possible concurrent writes until a host wait proves completion."""
+        writers = self.writers
+        if not writers or command.partition(".")[0] != writers.command:
+            return
+        if len(touch.reads) != 1 or len(touch.writes) != 1:
+            raise Abstained(f"{command}: unknown queue access pattern")
+        source, dest = touch.reads[0], touch.writes[0]
+        for place in (source, dest):
+            if (place.name != writers.memory or place.bands or place.transposed or place.stride not in (None, 1)
+                    or not place.rows or place.columns not in (None, place.width)):
+                raise Abstained(f"{command}: write queues require contiguous rows")
+        access = (range(source.first, source.first + source.rows), range(dest.first, dest.first + dest.rows))
+        for previous, issued in self.pending_writes.items():
+            if writers.contend(self.bank_rows, previous, access):
+                raise Abstained(f"{command}: commands {issued} and {at} may overflow a write queue on the same bank")
+        self.pending_writes[access] = at
+
+    def touch(self, command: str, this: dict[str, int], *, at: int | None = None) -> Touch:
         """Where a command reads and writes, without running it."""
         try:
-            return self._touch(self.effects(command, this), skip_null=True)
+            touch = self._touch(self.effects(command, this), skip_null=True)
+            if at is not None:
+                self.check_writers(at, command, touch)
+            return touch
         except (Refuted, Abstained) as error:
             return Touch(problem=error)
 

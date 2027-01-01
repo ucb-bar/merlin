@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 from typing import Literal, TypeVar
 
@@ -12,6 +12,7 @@ from ..views import Record
 from .effect_expression import Expr
 from .effects import footprint
 from .equations import Address, Bytes, Rows, Transfer
+from .fields import payload_domain
 from .operands import results
 from .rocc import Form, InstructionCatalog
 from .rocc_binding import Fields
@@ -167,6 +168,7 @@ class BlockOutputs:
     multiple: int
     limit: int
     variants: tuple[Record, ...] = ()
+    scale_addresses: range | None = None
 
     @classmethod
     def derive(cls, variants: list[Record]) -> BlockOutputs:
@@ -204,7 +206,7 @@ class BlockOutputs:
         result = cls.derive(variants)
         if result.elements != elements:
             raise ValueError("requantization and hardware scale groups differ")
-        return result
+        return replace(result, scale_addresses=payload_domain(form, str(result.scales)))
 
     def local(self, memory: str, *, group: Formula, width: Formula, input_bytes: Formula) -> Record:
         """Infer simple mode relationships, then prove them against the complete case table."""
@@ -302,6 +304,8 @@ class BlockOutputs:
         if type(beat) is not int or beat < 1:
             raise ValueError("expected a positive beat width")
         bound = ceil_div(self.rows * self.columns // group, beat) * beat
+        if self.scale_addresses is not None and self.scale_addresses.step != beat:
+            raise ValueError("scale address alignment disagrees with the output port")
         return self.byte_scales(group, alignment=beat, partial_bytes=Bytes(bound))
 
     def byte_scales(self, group: Formula, *, alignment: int, partial_bytes: Bytes) -> Record:
@@ -313,9 +317,12 @@ class BlockOutputs:
         base = Address(self.scales)
         exact = Transfer("scales [group][row]", base, Bytes(self.rows), Rows(groups), Bytes(self.rows))
         partial = Transfer("scale DMA byte bound", base, partial_bytes)
+        fits = self.scales % alignment == 0
+        if (addresses := self.scale_addresses) is not None:
+            fits = all_of(fits, self.scales >= addresses.start, self.scales + partial_bytes.value <= addresses.stop)
         return footprint(
             exact.record(when=all_of(self.columns % group == 0, count % self.multiple == 0)),
             partial.record(when=any_of(self.columns % group != 0, count % self.multiple != 0)),
             when=all_of(self.rows != 0, self.columns >= group),
-            requires=self.scales % alignment == 0,
+            requires=fits,
         )

@@ -31,10 +31,11 @@ def test_connected_elf_projection(tmp_path, case, count, end):
     target = MX / "spec"
     out = tmp_path / "output"
     lifted = api.lift(target=target, facts=facts, elf=directory / "declared-layout.elf", compile_dir=directory,
-                      entry="main", out=out, html=False)
+                      entry="main", out=out, html=False, write_cursors_at_origin=True)
     assert not lifted["status"]["assumptions"]
     assert len(lifted["compiler"]["events"]) == count + 11
     candidate = api.analyze(out, tmp_path / "analysis")["candidate"]
+    assert candidate["path"]["write_cursors_at_origin"] == ["CONFIG_SCALE_MEM.counter_reset"]
     assert candidate["schedule"]["coverage"]["unknown_operands"] == 0
     outputs = candidate["compiler"]["trace_outputs"]
     assert len(outputs) == 5

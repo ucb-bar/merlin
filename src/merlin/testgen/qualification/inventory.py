@@ -57,7 +57,7 @@ def inspect_package(root: Path, *, qualify: bool = False) -> Record:
                     "evidence": [field for field in (
                         "equations", "numerical_candidates", "scalar", "issue_effect", "transition",
                         "reduction_modes", "lane_operation", "mask_control", "warp_operation", "load_port", "partial_update",
-                        "vector_operation", "vector_transfer", "lane_transfer", "local_barrier", "lane_fence",
+                        "vector_operation", "vector_transfer", "lane_transfer", "lane_exchange", "local_barrier", "lane_fence",
                     ) if row.get(field)],
                 }
                 for key, row in forms.items()

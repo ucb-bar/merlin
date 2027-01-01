@@ -37,7 +37,10 @@ def test_cluster_rendezvous_does_not_publish():
     assert block.arrive(1, 0, 0, 0).released == {0, 1}
     assert transfer(block, 0, "LW", [0x10000]) == (37,)
     assert transfer(block, 1, "LW", [0x10000]) == (0,)
-    block.issue(0, encode(design.isa["instructions"], "FENCE_RW", {}), 4)
+    fence = encode(design.isa["instructions"], "FENCE_RW", {})
+    with pytest.raises(ValueError, match="unaligned"):
+        block.issue(0, fence, 4)
+    block.issue(0, fence, 8)
     port = block.fences[0]
     batch = port.start(0, empty={"global": True, "shared": True})
     with pytest.raises(ValueError, match="precedes"):
@@ -54,7 +57,7 @@ def test_cluster_rendezvous_does_not_publish():
     # makes the bytes public and gives no proof that the reader discarded them.
     assert block.data["global", 0x10000] == 37
     assert transfer(block, 1, "LW", [0x10000]) == (0,)
-    block.issue(1, encode(design.isa["instructions"], "FENCE_RW", {}), 4)
+    block.issue(1, fence, 8)
     port = block.fences[1]
     batch = port.start(1, empty={"global": True, "shared": True})
     assert batch.acquire == ("global",)

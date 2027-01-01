@@ -58,6 +58,7 @@ class LinePort:
     capacity: Formula
     bank_rows: Formula
     byte_mask: Formula
+    dma_alias: int | None = None
 
     def transfer(self, memory: str, catalog: Record) -> VectorTransfer:
         def address(command: Instruction, role: str) -> tuple[str, SignedOperand]:
@@ -158,6 +159,9 @@ class WordStream:
         ):
             if isa[op.name] is not op:
                 raise ValueError(f"{op.name} belongs to a different catalog")
+        (mover,) = target.movers
+        if mover.load != mover.store:
+            raise ValueError("a shared DMA channel requires symmetric transfer limits")
         dma = AlignedDMA.channel(
             commands,
             wait=channel.wait.name,
@@ -166,6 +170,9 @@ class WordStream:
             address_bits=channel.address_bits,
             row_bytes=str(lines.row_bytes),
             beat_bytes=str(channel.beat_bytes),
+            max_bytes=mover.load.max_row_bytes,
+            capacity=str(lines.capacity),
+            local_alias=lines.dma_alias,
         )
         matrix = self.array.commands(
             commands,

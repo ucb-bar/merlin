@@ -9,7 +9,7 @@ from merlin.contracts.authored import component_binding
 from merlin.contracts.isa.command_binding import checked_binding
 from merlin.contracts.isa.effect_memory import constants
 from merlin.contracts.isa.execution import loop_env, remember
-from merlin.contracts.isa.launch_rows import reused_rows
+from merlin.contracts.isa.launch_rows import project_rows
 from merlin.contracts.isa.semantics import describe, partial_settings
 from merlin.contracts.isa.transitions import Controllers, InvalidSettings, NoProgress
 from merlin.contracts.model import Design
@@ -50,7 +50,7 @@ def project(receiver: Design, decoded: Sequence[Record]) -> Iterator[tuple[int, 
         if name in doc["roles"].get("config", ()) and layout.setting_error(packet["form"], operands, set()):
             return
         try:
-            transition = controllers.issue(index, instruction, fields)
+            transition = controllers.issue(index, instruction, fields, form=packet["form"])
         except (InvalidSettings, NoProgress):
             return
         if transition and transition["action"] == "launch":
@@ -60,8 +60,7 @@ def project(receiver: Design, decoded: Sequence[Record]) -> Iterator[tuple[int, 
             bank = {"values": transition["values"], "relative": set()}
             env, _ = loop_env(loop, bank, {**fixed, **latest, **operands}, set())
             if loop.local_rows:
-                uses = [row.evaluate(env, set()) for row in loop.local_rows]
-                yield index, {"index": index, "slot": transition["slot"], "uses": uses, "reused_rows": reused_rows(uses)}
+                yield index, {"index": index, "slot": transition["slot"], **project_rows(loop.local_rows, env, set())}
             for group, condition in loop.overwrites:
                 if condition(env) != 0:
                     for key in latest:
@@ -96,6 +95,16 @@ def screen(projections: dict[int, Record], limits: Record, shared: str | None,
             batch.append(move)
             move = next(moves, None)
         bad = missing = False
+        for demand in launch.get("capacity", ()):
+            if demand["status"] == "inactive":
+                continue
+            store = demand["store"]
+            if store not in limits or "required_rows" not in demand:
+                missing = True
+                continue
+            demand["limit"] = limits[store]["rows"]
+            demand["in_bounds"] = demand["status"] == "resolved" and demand["required_rows"] <= demand["limit"]
+            bad |= not demand["in_bounds"]
         for use in launch["uses"]:
             status = use["status"]
             if status == "inactive":

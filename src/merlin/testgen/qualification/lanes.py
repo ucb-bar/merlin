@@ -59,6 +59,13 @@ def probes(family: LaneFamily, mode: VectorMode | None = None) -> Record:
             trace.finish()
             observe("reconverged", trace.activity)
     elif mode is not None:
+        if mode.interleaved_banks and mode.dlen:
+            beats = mode.register_bits // mode.dlen
+            bank, row = mode.bank_row(mode.engine.registers - 1, beats - 1)
+            if (bank + 1) * (row + 1) != mode.engine.registers * beats:
+                raise ValueError("physical rows disagree with vector register capacity")
+            result["scope"] = "logical participation and register layout"
+            result["register_file"] = {"banks": bank + 1, "rows_per_bank": row + 1, "row_bits": mode.dlen}
         for n in sorted({0, 1, width - 1, width}):
             observe(f"length_{n}", mode.activity(n))
     return result

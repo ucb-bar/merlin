@@ -34,6 +34,7 @@ class VortexEncoding(RV32Arithmetic):
         WSPAWN    = 1,
         WARP_JOIN = 3,
         BAR       = 4,
+        WSYNC     = 7,
     )
 
     # Inversion occupies the unused rs2 slot for split and the rd slot for predication.
@@ -41,3 +42,7 @@ class VortexEncoding(RV32Arithmetic):
     PREDICATE = InstructionForm(CUSTOM_0, (rs1, rs2), (f3, f7, bits("invert", 11, 7)))
     split = SPLIT.select(funct3=2, funct7=0, WARP_SPLIT=0, WARP_SPLIT_NOT=1)
     pred = PREDICATE.select(funct3=5, funct7=0, PRED=0, PRED_NOT=1)
+
+    # A vote reads only rs1. Its canonical word leaves the unused rs2 field zero.
+    vote = WARP.select(funct7=1, VOTE_ALL=0, VOTE_ANY=1, VOTE_UNI=2, VOTE_BAL=3)
+    shuffle = WARP.select(funct7=1, SHFL_UP=4, SHFL_DOWN=5, SHFL_BFLY=6, SHFL_IDX=7)

@@ -20,11 +20,16 @@ class VtaSoftware(PacketArchitecture[VtaConfig, VtaISA]):
         cfg = self.cfg
         elements = cfg.batch * cfg.block
         weights = cfg.block ** 2
+
+        # hls.tcl splits wide tiles across the row. All slices take one row address.
+        def byte_tiles(name: str, capacity: int, lanes: int) -> Memory:
+            return Memory(name, capacity, lanes, lanes, "byte", banks=1)
+
         return Storage((
-            Memory("input", cfg.input_bytes, elements, elements, "byte"),
-            Memory("weight", cfg.weight_bytes, weights, weights, "byte"),
+            byte_tiles("input", cfg.input_bytes, elements),
+            byte_tiles("weight", cfg.weight_bytes, weights),
             Memory("acc", cfg.acc_bytes, 4 * elements, elements, "word"),
-            Memory("output", cfg.acc_bytes // 4, elements, elements, "byte"),
+            byte_tiles("output", cfg.acc_bytes // 4, elements),
             Memory("microcode", cfg.uop_bytes, 4, 1, "word"),
         ))
 

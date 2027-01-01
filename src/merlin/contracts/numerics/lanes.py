@@ -36,17 +36,19 @@ class LaneOps:
                 rules[rule] = command
         return cls(isa, operations, rules)
 
-    def mappings(self, *rules: str, width: int, rows: int, **anchors: str) -> dict[str, Record]:
-        """Expose direct operations by rule name and explicit instruction anchors for composites."""
-        if len(set(rules)) != len(rules) or set(rules).intersection(anchors):
+    def mappings(self, *rules: str, width: int, rows: int, composites: tuple[str, ...] = ()) -> dict[str, Record]:
+        """Only single-instruction equations can supply an opcode or a register handoff."""
+        names = (*rules, *composites)
+        if len(set(names)) != len(names) or self.rules.keys() & set(composites):
             raise ValueError("duplicate lane mapping")
         if not all(type(n) is int and n > 0 for n in (width, rows)):
             raise ValueError("expected positive lane dimensions")
-        selected = {name: self.rules[name] for name in rules}
-        return {
-            name: {"semantics": name, "columns": width, "max_rows": rows, "instruction": {"id": self.isa[op].name}}
-            for name, op in (selected | anchors).items()
-        }
+        mappings: dict[str, Record] = {name: {"semantics": name, "columns": width, "max_rows": rows} for name in names}
+        for name in rules:
+            mappings[name]["instruction"] = {"id": self.isa[self.rules[name]].name}
+        for name in composites:
+            mappings[name]["implementation"] = "composite"
+        return mappings
 
     def references(self, equations: Iterable[Callable[..., None]]) -> dict[str, Record]:
         """Bind the arithmetic vocabulary of numerics.rows to operation identities."""

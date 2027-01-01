@@ -20,7 +20,9 @@ from merlin.contracts.isa.rocc import (
 
 from .config import (
     ADDRESS_BITS,
+    PHYSICAL_BITS,
     ROCC_OPCODE,
+    SCALE_DMA_BYTES,
     SCALE_WORD_BYTES,
     XLEN,
     MxGemminiConfig,
@@ -356,7 +358,7 @@ class MxGemminiEncoding(ConfiguredEncoding):
             # MxGeom.scala and SpadRequant.scala require complete beats of one or two scale blocks.
             lanes_per_beat = 2 * cfg.accumulator_entries
             self.requantize = SourceRegisters(
-                rs1=addresses,
+                rs1=limit(addresses, "scale_dram", step=SCALE_DMA_BYTES, maximum=(1 << PHYSICAL_BITS) - 1),
                 rs2=(
                     OperandField("m", offset=0, width=16, step=SCALE_WORD_BYTES),
                     OperandField("n", offset=16, width=16, step=lanes_per_beat),

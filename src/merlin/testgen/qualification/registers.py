@@ -3,6 +3,7 @@
 from merlin.common.digest import canonical_sha256
 from merlin.contracts.hardware.lanes import Activity
 from merlin.contracts.isa.encoding import encode
+from merlin.contracts.isa.exchange import Vote
 from merlin.contracts.isa.fields import OperandField
 from merlin.contracts.isa.lane_ops import RegisterPorts
 from merlin.contracts.isa.policy import require_form
@@ -136,10 +137,54 @@ def _floating(cpu: LaneRegisters, mode: Record, masks: tuple[int, int, int]) -> 
     return cases
 
 
+def _exchange(cpu: LaneRegisters, mode: Record, masks: tuple[int, ...]) -> list[Record]:
+    """Compare votes with the chosen predicate set and unit-distance shuffles with lane IDs."""
+    ports, exchange = cpu.exchanges[mode["id"]]
+    layout, op = exchange.layout, exchange.operation
+    fields = {f["name"]: OperandField(**f) for f in mode["operands"]}
+    assignment = ports.allocate(fields, xlen=cpu.xlen)
+    dst = ports.destination
+    n = cpu.warp.width
+    cases = []
+    for case, mask in enumerate(masks):
+        args = assignment.copy()
+        if case in (1, 2):
+            alias = args[ports.sources[case - 1 if len(ports.sources) == 2 else 0]]
+            if alias in fields[dst].domain(xlen=cpu.xlen):
+                args[dst] = alias
+        if isinstance(layout, Vote):
+            truth = (mask, 0, mask & -mask, mask >> 1 & mask, mask & 1)[case]
+            inputs = [[(truth >> i & 1) << layout.bit for i in range(n)]]
+            vote = {"all": truth == mask, "any": truth != 0, "uniform": truth in (0, mask), "ballot": truth}
+            values = [int(vote[op])] * n
+        else:
+            delta = int(n > 1 and case != 4)
+            selector = (delta << layout.delta) | ((n - 1) << layout.clamp)
+            inputs = [list(range(n)), [selector] * n]
+            values = []
+            for i in range(n):
+                src = {"up": i - delta, "down": i + delta, "xor": i ^ delta, "index": delta}[op]
+                values.append(src if 0 <= src < n and mask >> src & 1 else i)
+        cpu.registers.clear()
+        dest = (ports.register_file, args[dst])
+        cpu.registers[dest] = (7,) * n
+        for key, data in zip(ports.sources, inputs, strict=True):
+            cpu.registers[ports.register_file, args[key]] = tuple(data)
+        before = cpu.registers[dest]
+        expected = tuple(v if mask >> i & 1 else before[i] for i, v in enumerate(values))
+        word = encode(cpu.modes, mode["id"], args)
+        update = cpu.step(word, mask)
+        if update.instruction != mode["id"] or update.values != expected:
+            raise ValueError(f"unexpected exchange result at word {word:#x}")
+        cases.append({"word": hex(word), "fields": args, "active": hex(mask),
+                      "inputs": inputs, "before": list(before), "after": list(expected)})
+    return cases
+
+
 def qualify_registers(design: Design) -> dict[str, Record]:
     """Bounded CPU differential. The traced expression and the interpreter share the math."""
     fp = {k.instruction for k in kernels(design) if k.registers and k.equation.output.tensor.dtype == "float32"}
-    modes = [m for m in design.isa["instructions"] if "lane_operation" in m or m["id"] in fp]
+    modes = [m for m in design.isa["instructions"] if "lane_operation" in m or "lane_exchange" in m or m["id"] in fp]
     if not modes:
         return {}
     rows: dict[str, Record] = {}
@@ -158,6 +203,11 @@ def qualify_registers(design: Design) -> dict[str, Record]:
         rows[name] = row
         try:
             require_form(cpu.rules, name)
+            if name in cpu.exchanges:
+                cases = _exchange(cpu, mode, (full, even, full, 1 << (n - 1), full))
+                row.update(status="checked_cpu", example=cases[0], cases=len(cases),
+                           cases_sha256=canonical_sha256(cases), equation=mode["lane_exchange"])
+                continue
             if name in fp:
                 cases = _floating(cpu, mode, (full, even, 1 << (n - 1)))
                 row.update(status="checked_cpu", example=cases[0], cases=len(cases),

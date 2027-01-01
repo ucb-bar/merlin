@@ -7,14 +7,15 @@ from merlin.contracts.isa.command_binding import checked_binding
 from merlin.contracts.isa.effect_memory import Expr, Footprint, Region, constants
 
 
-@pytest.mark.parametrize("target,command,size", [
-    ("gemmini", "STORE_CMD", 32), ("mx_gemmini", "STORE_CMD", 32), ("muon", "SW", 4),
+@pytest.mark.parametrize("target,command,size,port_bits", [
+    ("gemmini", "STORE_CMD", 32, None), ("mx_gemmini", "STORE_CMD", 32, None), ("muon", "SW", 4, 31),
 ])
-def test_actual_bound_store_at_end_of_address_space(target, command, size):
+def test_actual_bound_store_at_end_of_address_space(target, command, size, port_bits):
     package = Assembly(f"examples.designs.{target}.spec")
     design = package._design()
     doc, *_, writes = checked_binding(design, package.command_binding(), package._aliases())
-    limit = 1 << doc.get("host_address_bits", design.isa["xlen"])
+    host_limit = 1 << doc.get("host_address_bits", design.isa["xlen"])
+    limit = 1 << port_bits if port_bits else host_limit
     store = writes[command]
     inputs = {
         **dict.fromkeys(store.names, 0), **constants(design),
@@ -23,6 +24,11 @@ def test_actual_bound_store_at_end_of_address_space(target, command, size):
     }
     address = "host_address" if "host_address" in store.names else "rs1"
     assert store.evaluate(inputs | {address: limit - size}, limit - 1)["ranges"] == [[limit - size, limit]]
+    if port_bits:
+        # The last word in the 32-bit register space aliases the last word on the 31-bit tile port.
+        top = store.evaluate(inputs | {address: host_limit - size}, host_limit - 1)
+        assert top["ranges"] == [[limit - size, limit]]
+        assert store.evaluate(inputs | {address: limit}, host_limit - 1)["ranges"] == [[0, size]]
     reason = store.evaluate(inputs | {address: limit - size // 2}, limit - 1)["unbounded"]
     if address == "rs1":
         assert f"lane_address % {size} == 0" in reason

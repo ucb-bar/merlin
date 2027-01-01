@@ -53,7 +53,7 @@ def test_declared_interfaces_and_guards(target, tmp_path):
     if target == "atlas":
         events = report["controllers"]["DMA_WAIT_ANY"]["events"]
         assert [(t["channel"], t["issues"]) for e in events if (t := e["transition"])["action"] == "complete"] == [
-            (0, [0, 1, 6, 7]), (0, []), (1, [3, 4])]
+            (0, [0]), (1, [4]), (0, [2]), (0, [9]), (0, [11]), (0, []), (1, [6])]
         config = next(e for e in events if e["transition"]["action"] == "configure")
         with pytest.raises(ValueError, match="missing register value"):
             Controllers(design.isa).issue_word(0, config["word"])

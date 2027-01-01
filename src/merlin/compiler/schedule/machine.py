@@ -312,6 +312,7 @@ class Sync:
     producer_requirements: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
     constants: tuple[tuple[str, int], ...] = ()
     scope_domains: tuple[tuple[str, int, int, int], ...] = ()
+    ring_slots: int | None = None
 
     def __post_init__(self) -> None:
         if not self.instr:
@@ -320,6 +321,11 @@ class Sync:
             raise MachError(f"Sync {self.instr!r}: orders {self.orders!r} not in {list(SYNC_ORDERS)}")
         if self.depth is not None and (type(self.depth) is not int or self.depth < 0):
             raise MachError(f"Sync {self.instr!r}: depth must be non-negative, got {self.depth}")
+        if self.ring_slots is not None and (
+            type(self.ring_slots) is not int or self.ring_slots < 1 or not self.producers or not self.scope
+            or not self.discharges_dependence or self.depth not in (None, 0)
+        ):
+            raise MachError(f"{self.instr}: an issue ring requires positive slots and a scoped completion wait")
 
         if len(dict(self.constants)) != len(self.constants):
             raise MachError(f"{self.instr}: duplicate completion constants")
@@ -578,7 +584,7 @@ class Machine:
             "hierarchy": [asdict(l) for l in self.hierarchy.levels],
             "latencies": [asdict(l) for l in self.latencies],
             "syncs": [{key: value for key, value in asdict(sync).items()
-                       if (key != "producers" or value is not None)
+                       if (key not in ("producers", "ring_slots") or value is not None)
                        and (key not in ("producer_requirements", "constants", "scope_domains") or value)}
                       for sync in self.syncs],
             "delay_instruction": self.delay_instruction,

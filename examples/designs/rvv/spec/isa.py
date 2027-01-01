@@ -1,9 +1,7 @@
 """RVV operations in decode order. Arithmetic reads vs2 first, then vs1."""
 
-from dataclasses import replace
-
 from merlin.contracts.isa.lane_ops import PortEffect
-from merlin.contracts.isa.rv32 import InstructionCatalog
+from merlin.contracts.isa.rv32 import InstructionCatalog, RegisterOperand
 from merlin.contracts.isa.vector_memory import StripTransfer
 from merlin.contracts.isa.vector_ops import FloatOp, Lane, set_length
 from merlin.contracts.numerics.words import WordOp
@@ -79,32 +77,44 @@ class RvvISA(InstructionCatalog):
         )
 
         class Memory:
-            # Load, store, ordered gather and ordered scatter.
-            VLE8,  VSE8,  VLOXEI8,  VSOXEI8  = transfers(8)
-            VLE16, VSE16, VLOXEI16, VSOXEI16 = transfers(16)
-            VLE32, VSE32, VLOXEI32, VSOXEI32 = transfers(32)
-            VLE64, VSE64, VLOXEI64, VSOXEI64 = transfers(64)
+            # rs1 points to the first record. Each field has its own register group.
+            # Ordered gather and scatter encode the offset width. SEW sets the data width.
+            VLE8,     VSE8     = records(8)
+            VLSE8,    VSSE8    = records(8, stride=rs2)
+            VLOXEI8,  VSOXEI8  = records(8, offsets=fields.vs2)
 
-        self.equations(Memory, enc.loads, enc.stores, enc.gather, enc.scatter)
+            VLE16,    VSE16    = records(16)
+            VLSE16,   VSSE16   = records(16, stride=rs2)
+            VLOXEI16, VSOXEI16 = records(16, offsets=fields.vs2)
+
+            VLE32,    VSE32    = records(32)
+            VLSE32,   VSSE32   = records(32, stride=rs2)
+            VLOXEI32, VSOXEI32 = records(32, offsets=fields.vs2)
+
+            VLE64,    VSE64    = records(64)
+            VLSE64,   VSSE64   = records(64, stride=rs2)
+            VLOXEI64, VSOXEI64 = records(64, offsets=fields.vs2)
+
+        self.equations(Memory, enc.loads, enc.stores, enc.strided_loads, enc.strided_stores, enc.gather, enc.scatter)
 
 
-def transfers(bits: int) -> tuple[PortEffect, PortEffect, PortEffect, PortEffect]:
-    """Unit stride fixes data width. Ordered indexing fixes offset width and takes data width from vtype."""
-    unit = StripTransfer(
+def records(bits: int, *, stride: RegisterOperand | None = None,
+            offsets: RegisterOperand | None = None) -> tuple[PortEffect, PortEffect]:
+    transfer = StripTransfer(
         bits, segments_minus_one=nf.name, bypass=vm.name, max_registers=8,
         alignment=bits // 8, restart=True, byteorder="little",
+        byte_stride=stride.name if stride else None, ordered_index=offsets.name if offsets else None,
     )
-    ordered = replace(unit, ordered_index=fields.vs2.name)
-    load    = PortEffect(unit,    (fields.vd,  rs1, nf, vm))
-    store   = PortEffect(unit,    (fields.vs3, rs1, nf, vm))
-    gather  = PortEffect(ordered, (fields.vd,  rs1, fields.vs2, nf, vm))
-    scatter = PortEffect(ordered, (fields.vs3, rs1, fields.vs2, nf, vm))
-    return load, store, gather, scatter
+    address = tuple(port for port in (rs1, stride, offsets) if port is not None)
+    load = PortEffect(transfer, (fields.vd, *address, nf, vm))
+    store = PortEffect(transfer, (fields.vs3, *address, nf, vm))
+    return load, store
 
 
 CATALOG = RvvISA()
 ISA = CATALOG.build()
 UNRESOLVED = (
-    "Fault-only-first, unordered memory and floating exception flags require separate observations.",
+    "Fault-only-first, unordered indexing and overlapping strided stores are outside this profile.",
+    "Floating flags describe architectural results. Check the implementation's status path separately.",
     "This profile requires a zero restart index for arithmetic. Optional type encodings need a separate profile.",
 )

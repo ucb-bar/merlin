@@ -41,18 +41,22 @@ class Configuration:
     VSETVL   = set_length(rd, rs1, rs2)
 ```
 
-RVV groups the four memory operations by width. A unit-stride instruction
-fixes the data width. An ordered instruction fixes the width of the offsets
-in `vs2` and reads the data width from `vtype`.
+Each load and store pair moves records starting at `rs1`. For packed and
+strided records, 32 is the field width in bits. Ordered indexing uses
+32-bit unsigned offsets and reads the field width from `vtype`.
 
 ```python
 class Memory:
-    # Load, store, ordered gather and ordered scatter.
-    VLE8,  VSE8,  VLOXEI8,  VSOXEI8  = transfers(8)
-    VLE16, VSE16, VLOXEI16, VSOXEI16 = transfers(16)
-    VLE32, VSE32, VLOXEI32, VSOXEI32 = transfers(32)
-    VLE64, VSE64, VLOXEI64, VSOXEI64 = transfers(64)
+    VLE32,    VSE32    = records(32)
+    VLSE32,   VSSE32   = records(32, stride=rs2)
+    VLOXEI32, VSOXEI32 = records(32, offsets=fields.vs2)
 ```
+
+The scalar stride is measured in bytes. With two 32-bit fields and a
+stride of 12, each record occupies eight bytes followed by a four-byte gap.
+A negative stride walks backwards. Replay rejects overlapping strided
+stores because there is no defined last writer. An ordered scatter can
+write the same address several times in lane order.
 
 [Vortex](../../examples/designs/vortex/spec/isa.py) uses the same convention for
 memory operations. The type on each load determines the extension rule.

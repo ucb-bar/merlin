@@ -7,8 +7,27 @@ from merlin.contracts.isa.dma_effects import AlignedDMA
 from merlin.contracts.isa.fields import bits
 from merlin.contracts.isa.operands import Tile, Value, last
 from merlin.contracts.isa.rv32 import RV32I, Commands, InstructionCatalog
-from merlin.contracts.isa.transitions import wait
+from merlin.contracts.isa.transitions import channel_rings, wait
 from merlin.contracts.isa.word_stream import TaggedChannel
+
+
+def test_a_wait_frees_its_own_slot_even_when_completions_reorder():
+    rule = wait(["SEND", "SAVE"], channel="tag", ring_slots=2)
+    rings = channel_rings({"JOIN": rule})
+
+    def send(op, tag):
+        rings[op].observe(op, {"tag": tag})
+
+    send("SEND", 3)
+    with pytest.raises(ValueError, match="channel 3"):
+        send("SAVE", 3)
+    send("SAVE", 2)
+    send("JOIN", 2)
+    send("JOIN", 2)
+    with pytest.raises(ValueError, match="slot 0"):
+        send("SEND", 1)
+    send("JOIN", 3)
+    send("SAVE", 1)
 
 
 def test_wait_derives_directions_and_upper_address_setting():
@@ -48,7 +67,7 @@ def test_wait_derives_directions_and_upper_address_setting():
         return AlignedDMA.channel(
             instructions, wait=channel.wait.name, rule=isa.controllers[channel.wait.name],
             line_slice=(2, 10), row_bytes="line", beat_bytes=str(channel.beat_bytes),
-            address_bits=channel.address_bits,
+            address_bits=channel.address_bits, max_bytes=128, capacity="1024",
         )
 
     dma = bind()

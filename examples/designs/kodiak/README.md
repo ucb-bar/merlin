@@ -9,7 +9,9 @@
 
 The core names are logical labels. The OPU has four commands, `OPMACC`, `OPMVIN`, `OPMVINBCAST` and `OPMVOUT`, and its operands come from vector registers. A nonempty vector length enables the whole panel and does not select a row count.
 
-Status: the matrix declaration is provisional. It declares only slot 1 and full rows. Decode, the column erratum and write arbitration are not checked on the deployed revision.
+The declaration covers slot 1 and full rows on the pinned BME family implementation. In that sequencer `OPMACC` releases a left operand group after its first use. `OPMVOUT` writes a row in eight groups. It reserves only the first register at dispatch and omits the last group from the pending writes. A consumer cannot rely on those signals alone to know when the row is ready.
+
+The deployed revision, column transfers and full-core write arbitration remain unverified.
 
 Its compiler, `kodiak`, extends the `rvv` compiler.
 

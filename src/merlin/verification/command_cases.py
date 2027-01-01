@@ -940,4 +940,6 @@ def _text(node):
         return ".".join(map(str, node[node[0] == "this":]))
     if node[0] == "all":
         return " and ".join(f"{_text(field)}={value}" for field, value in node[1:])
+    if node[0] == "forward_rows":
+        return f"forward_rows({', '.join(map(_text, node[1:]))})"
     return f"{_text(node[1])} {node[0]} {_text(node[2])}"

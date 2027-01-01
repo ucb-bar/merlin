@@ -21,6 +21,7 @@ class VortexSoftware(LaneArchitecture[VortexConfig, VortexISA]):
 
     def lanes(self) -> Lanes:
         cfg = self.cfg
+        assert cfg.shared_bytes is not None and cfg.lanes is not None
         shared = SharedPool(cfg.shared_bytes, alignment=cfg.shared_alignment)
         block = BlockLimits(cfg.warps, cfg.barrier_slots, max_participants=cfg.warps, shared=shared)
         warp = Warp(
@@ -28,4 +29,4 @@ class VortexSoftware(LaneArchitecture[VortexConfig, VortexISA]):
             simd=SIMD(cfg.lanes), selection=LanePredicate(bit=0, fallback=True),
             first="smaller", leader="last",
         )
-        return Lanes("threads", warp, bits=WORDS.word.bits, words=WORDS.threads(warp.width), feedback=True)
+        return Lanes.threads(warp, WORDS, feedback=True)

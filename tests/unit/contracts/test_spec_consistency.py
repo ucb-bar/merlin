@@ -15,15 +15,25 @@ from merlin.contracts.structure import component_specs
 
 @pytest.mark.parametrize(("make", "reason"), [
     (lambda: AtlasConfig(mreg_banks=64), "two registers"),
+    (lambda: AtlasConfig(tile=16), "tile width"),
+    (lambda: AtlasConfig(dma_outstanding=128), "source IDs"),
     (lambda: AtlasConfig(inner_product_cuts=(1, 1)), "pipeline cuts"),
     (lambda: AtlasConfig(inner_product_cuts=(4,)), "pipeline cuts"),
     (lambda: RvvConfig(vl=0), "vl"),
     (lambda: RvvConfig(sew=24), "active slice"),
     (lambda: MuonConfig(threads=True), "threads"),
+    (lambda: MuonConfig(threads=14), "floating-point packets"),
+    (lambda: MuonConfig(physical_registers=128, registers=64), "8-bit instruction"),
+    (lambda: MuonConfig(register_banks_per_copy=3), "collector banks"),
     (lambda: VortexConfig(barrier_slots=0), "barrier_slots"),
+    (lambda: VortexConfig(barrier_slots=3), "slot count"),
+    (lambda: VortexConfig(lanes=8), "SIMD packets"),
+    (lambda: VortexConfig(shared_bytes=16388), "bank rows"),
     (lambda: VtaConfig(batch=0), "batch"),
     (lambda: VtaConfig(weight_bytes=257), "power-of-two"),
     (lambda: VtaConfig(input_bytes=1 << 25), "micro-op width"),
+    (lambda: VtaConfig(input_bytes=1 << 14), "weight index offset"),
+    (lambda: VtaConfig(block=4), "bus beat"),
 ])
 def test_invalid_dimensions_fail_before_encoding(make, reason):
     with pytest.raises(ValueError, match=reason):
@@ -125,7 +135,7 @@ def test_review_inventory_profiles_execution_families_and_composition():
 
     roots = Path("examples/designs")
     v = inspect_package(roots / "rvv/spec", qualify=True)
-    assert v["component"]["evidence_counts"]["vector_transfer"] == 16
+    assert v["component"]["evidence_counts"]["vector_transfer"] == 24
     assert v["component"]["guards"]["witnesses_sha256"] is None
     instance = v["systems"]["rvv"]["qualification"]["components"]["vector/vector"]
     assert all(c["status"] == "blocked" for c in instance["register_chains"].values())

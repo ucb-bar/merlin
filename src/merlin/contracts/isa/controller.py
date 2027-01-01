@@ -212,10 +212,16 @@ def immediate_rows(cases: list[dict], *, memories: dict, row_width: str, selecto
     for case in cases:
         if case["op"] not in operations:
             raise ValueError("unsupported immediate operation")
+        source, scalar = case["reads"]
+        dest, = case["writes"]
         tests, guarded = [], False
+        capacity = None
         for expr, truth in case["when"]:
             if expr == ["this", disabled] and truth is False:
                 guarded = True
+            elif (len(expr) == 5 and expr[:4] == ["forward_rows", source["at"], dest["at"], source["rows"]]
+                  and type(expr[4]) is int and expr[4] > 0 and truth is True and capacity is None):
+                capacity = expr[4]
             elif (len(expr) == 3 and expr[0] == "==" and expr[1] == ["this", selector]
                   and type(expr[2]) is int and type(truth) is bool):
                 tests.append((expr[2], truth))
@@ -225,14 +231,15 @@ def immediate_rows(cases: list[dict], *, memories: dict, row_width: str, selecto
         if not guarded or code in choices or (code, False) in tests:
             raise ValueError("ambiguous or missing immediate guard")
         choices.append(code)
-        source, scalar = case["reads"]
-        dest, = case["writes"]
         if source["format"] != dest["format"] or source["rows"] != dest["rows"]:
             raise ValueError("inconsistent immediate row transfer")
-        signatures.append((region(source), region(dest), field(scalar)))
+        signatures.append((region(source), region(dest), field(scalar), capacity))
     if not choices:
         raise ValueError("missing immediate operation")
-    read, write, immediate = _unique(signatures, "immediate row operands")
+    read, write, immediate, capacity = _unique(signatures, "immediate row operands")
     condition = " or ".join(f"{selector} == {code}" for code in choices)
-    effect = dict(requires=f"not {disabled} and ({condition})", reads=[read], writes=[write])
+    requires = f"not {disabled} and ({condition})"
+    if capacity is not None:
+        requires += f" and forward_rows({read['row']}, {write['row']}, {read['rows']}, {capacity})"
+    effect = dict(requires=requires, reads=[read], writes=[write])
     return effect, {selector: choices, disabled: [0]}, immediate

@@ -9,7 +9,12 @@ import pytest
 from merlin.contracts.authored import load_systems
 from merlin.contracts.hardware.components import Component, Core
 from merlin.contracts.hardware.lanes import ScalableVector
-from merlin.contracts.hardware.tiles import OuterAccumulator, PanelReads, TileControl
+from merlin.contracts.hardware.tiles import (
+    OuterAccumulator,
+    PanelReads,
+    RowWrites,
+    TileControl,
+)
 from merlin.testgen.qualification.systems import qualify_system
 from merlin.testgen.qualification.tiles import qualify_tiles, replay_tile
 from merlin.verification.tiles import TileTrace
@@ -54,10 +59,13 @@ def test_panel_groups_follow_the_declared_axis_and_aliases():
 
 
 def test_group_read_claim_has_separate_alias_probe():
-    cases = qualify_tiles(geometry("kodiak"))["read_intent"]["cases"]
+    report = qualify_tiles(geometry("kodiak"))
+    cases = report["read_intent"]["cases"]
     assert [(c["sources"], c["unprotected_issues"]) for c in cases] == [
         ([0, 0], []), ([0, 1], [1, 3])
     ]
+    assert report["row_writeback"]["unreserved_groups"] == list(range(2, 8))
+    assert report["row_writeback"]["untracked_groups"] == [7]
 
 
 def test_independent_narrow_instance_no_family_name():
@@ -69,6 +77,12 @@ def test_independent_narrow_instance_no_family_name():
     )
     tile = unit.bind("registers", "narrow", replace(mode, active=4))
     assert tile.edge == 16 and tile.operands(5, 2) == (5, 7)
+    piped = replace(unit, row_writes=RowWrites(return_stages=1))
+    with pytest.raises(ValueError, match="datapath"):
+        piped.bind("registers", "narrow", tile.vector)
+    groups = piped.bind("registers", "narrow", replace(tile.vector, dlen=64)).write_groups(4, 3, 5)
+    assert [(g.register, g.group, g.latency) for g in groups] == [(4, 0, 2), (4, 1, 2), (5, 0, 2)]
+    assert all(g.reserved and g.tracked for g in groups)
     a = np.array([[-128, 127, 0], [0, -127, 10], [5, 4, 3]], dtype=np.int8)
     b = np.array([[120], [-128], [-1]], dtype=np.int8)
     actual, case = replay_tile(tile, 5, a, b, None)
@@ -144,6 +158,14 @@ def test_clamped_type_transition_and_discard():
     assert trace.read(0, 0, 16) == (0, 0)
     assert trace.read(3, 0, 16) == (-384, 384)
     assert trace.vectors.read(16, trace.output)[2:] == (None,) * 30
+    trace.configure(trace.inputs, rows=1, columns=1, depth=1, writes=2)
+    trace.zero(3)
+    trace.update(3, 0, 8)
+    trace.configure(trace.output, **dims, writes=2)
+    assert trace.read(3, 0, 16) == (-128, 384)
+    trace.configure(trace.output, rows=1, columns=3, depth=1)
+    with pytest.raises(ValueError, match="missing accumulator"):
+        trace.read(3, 0, 16)
     trace.discard()
     trace.configure(trace.output, **dims, writes=2)
     with pytest.raises(ValueError, match="missing accumulator"):
@@ -204,6 +226,32 @@ def test_shared_vector_state_is_checked_again_at_each_issue():
     cpu.step(setup)
     assert trace.read(1, 63, 0) == tuple(range(64))
     assert len(trace.events) == 2
+
+
+def test_tile_setters_change_the_next_vector_operation_and_vector_setters_end_tile_mode():
+    from merlin.contracts import load_design
+    from merlin.contracts.isa.encoding import encode
+    from merlin.verification.tiles import VectorIssueError
+    from merlin.verification.vector_registers import VectorRegisters
+
+    tile = geometry("iris")
+    unit = replace(tile.unit, control=replace(tile.unit.control, columns="set_width"))
+    cpu = VectorRegisters(load_design("examples/designs/rvv/spec"), register_bits=tile.vector.register_bits)
+    trace = TileTrace(replace(tile, unit=unit), cpu.vectors)
+    setup = unit.encoding.setup
+    precision = setup.precision.encode(result=0, mode=1, format=2)
+    columns = setup.columns.encode(result=5, request=3)
+    cpu.step(encode(cpu.modes, "VSETIVLI", {"rd": 5, "avl": 1, "vtype": 0}))
+    trace.configure_words(((precision, {1: 1, 2: 16}),) * 2 + ((columns, {3: 3}),))
+    assert cpu.setting.instruction == "set_width" and cpu.setting.encoded == 0xD2
+    assert cpu.scalars[5] == 3 and 0 not in cpu.scalars
+    for reg in (8, 16):
+        cpu.vectors.write(reg, trace.output, [255] * tile.edge)
+    add = encode(cpu.modes, "VADD_VV", {"vd": 24, "vs2": 8, "vs1": 16, "vm": 1})
+    assert cpu.step(add).values[:3] == (510, 510, 510)
+    cpu.step(encode(cpu.modes, "VSETIVLI", {"rd": 5, "avl": 3, "vtype": 0xD2}))
+    with pytest.raises(VectorIssueError, match="mode"):
+        trace.read(0, 0, 0)
 
 
 def test_signed_setup_and_canonical_tile_words():

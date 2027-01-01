@@ -24,6 +24,15 @@ from .fields import OperandField
 from .projections import RowDMA
 
 
+def _check_width(bits: int | None) -> None:
+    if bits is not None and (type(bits) is not int or not 0 < bits <= 64):
+        raise ValueError("expected a positive address width up to 64 bits")
+
+
+def _fits(address: Formula, size: Scalar, beat: int, bits: int) -> Formula:
+    return all_of(address % beat == 0, address + size <= 1 << bits)
+
+
 @dataclass(frozen=True)
 class PitchedPlane:
     """Zero pitch means contiguous rows. A zero count transfers one row."""
@@ -31,11 +40,13 @@ class PitchedPlane:
     address: OperandField
     pitch: OperandField
     count: OperandField
+    address_bits: int | None = None
 
     def __post_init__(self) -> None:
         fields = (self.address, self.pitch, self.count)
         if len({f.name for f in fields}) != 3 or any(f.bit_width <= 0 for f in fields):
             raise ValueError("expected distinct fixed-width plane fields")
+        _check_width(self.address_bits)
 
     def rows(self, value: Formula) -> Formula:
         return maximum(self.count.truncate(value), 1)
@@ -46,6 +57,10 @@ class PitchedPlane:
     ) -> ConditionalTransfer:
         pitch = self.pitch.truncate(stride)
         distance = Bytes(pitch + (pitch == 0) * width.value)
+        if self.address_bits is not None:
+            end = base + (rows - 1) * distance.value + width.value
+            fits = all_of(self.address.fits(base), self.pitch.fits(stride), end <= 1 << self.address_bits)
+            requires = fits if requires is None else all_of(requires, fits)
         transfer = Transfer(name, Address(self.address.truncate(base)), width, Rows(rows), distance)
         return transfer.when(when, requires=requires)
 
@@ -88,12 +103,14 @@ class PackedTable:
     count_bits: int
     null_disables: bool
     capacity: Bytes | None = None
+    address_bits: int | None = None
 
     def __post_init__(self) -> None:
         if self.capacity is not None and not isinstance(self.capacity, Bytes):
             raise TypeError("table capacity must be in bytes")
         if type(self.null_disables) is not bool:
             raise TypeError("expected explicit null-address behavior")
+        _check_width(self.address_bits)
         if any(type(x) is not int or x <= 0 for x in (self.entries, self.beat_bytes, self.count_bits)):
             raise ValueError("expected a positive table size, beat size and count width")
 
@@ -114,6 +131,8 @@ class PackedTable:
             beats = ceil_div(count * (self.entries // 8) * width, self.beat_bytes)
         size = beats * self.beat_bytes
         fits = beats < 1 << self.count_bits
+        if self.address_bits is not None:
+            fits = all_of(fits, _fits(address, size, self.beat_bytes, self.address_bits))
         if self.capacity is not None:
             fits = all_of(fits, size <= self.capacity.value)
         return Transfer(name, Address(address), Bytes(size)), fits
@@ -179,22 +198,29 @@ class TileWrite:
 
 @dataclass(frozen=True)
 class Sideband:
-    """Auxiliary data emitted in whole bus beats alongside a payload."""
+    """Auxiliary bus beats. A retained write cursor needs a reset to bound a new stream."""
 
     name: str
     base: Formula
     length: Bytes
     beat_bytes: int
+    address_bits: int | None = None
+    cursor_reset: Formula | None = None
 
     def __post_init__(self) -> None:
+        _check_width(self.address_bits)
         if type(self.beat_bytes) is not int or self.beat_bytes < 1:
             raise ValueError("expected a positive sideband beat")
         if not isinstance(self.length, Bytes) or not isinstance(self.base, Formula):
             raise TypeError("expected a symbolic base and byte count")
 
     def write(self, when: Formula) -> Record:
-        count = ceil_div(self.length.value, self.beat_bytes)
-        return walk(self.name, self.base, width=Bytes(count * self.beat_bytes), when=when)
+        size = ceil_div(self.length.value, self.beat_bytes) * self.beat_bytes
+        fits = None if self.address_bits is None else _fits(self.base, size, self.beat_bytes, self.address_bits)
+        region = walk(self.name, self.base, width=Bytes(size), when=when, requires=fits)
+        if self.cursor_reset is not None:
+            region["cursor_reset"] = self.cursor_reset
+        return region
 
 
 @dataclass(frozen=True)

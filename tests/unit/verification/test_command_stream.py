@@ -262,9 +262,38 @@ def test_mx_gemmini_vector_programs():
         return Counter({(("apply", "adds", ("apply", "muls", ("x", i, j), ("constant", 3)), ("constant", 5)),): 1})
 
     check(DESIGNS["mx_gemmini"], mx_gemmini(), [x], y, required)
+    stream = mx_gemmini()
+    mul, add = (fields for _, command, fields in stream if command == "VPU_EXEC.vpu_exec")
+    mul["dst"] = add["src1"] = 0
+    check(DESIGNS["mx_gemmini"], stream, [x], y, required)
+    mul["dst"] = add["src1"] = 16
+    with pytest.raises(Abstained, match="not described"):
+        check(DESIGNS["mx_gemmini"], stream, [x], y, required)
     for wrong in (mx_gemmini(operations=((3, 5), (4, 3))), mx_gemmini(rows=32)):
         with pytest.raises(Refuted):
             check(DESIGNS["mx_gemmini"], wrong, [x], y, required)
+
+
+def test_concurrent_row_writers_share_a_bank_until_a_fence():
+    design = DESIGNS["mx_gemmini"]
+    _, name, fields = mx_gemmini()[6]
+    first = (0, name, fields | {"src1": 4096, "dst": 1024})
+    second = (2, name, fields | {"src1": 64, "dst": 0})
+    with pytest.raises(Abstained, match="write queue"):
+        check_limits(design, [first, second])
+    check_limits(design, [first, (1, None, {}), second])
+    check_limits(design, [first, (2, name, fields | {"src1": 64, "dst": 8192})])
+
+
+def test_vector_range_ending_at_capacity_loses_the_interlock():
+    design = DESIGNS["mx_gemmini"]
+    _, name, fields = mx_gemmini()[6]
+    # The second operation reads the first one's result. The exclusive end wraps to zero.
+    first = (0, name, fields | {"dst": 16320})
+    second = (2, name, fields | {"src1": 16320})
+    with pytest.raises(Refuted, match="fence required"):
+        check_limits(design, [first, second])
+    check_limits(design, [first, (1, None, {}), second])
 
 
 # ---- the specs and the rule that Merlin names no target ---------------------------------------

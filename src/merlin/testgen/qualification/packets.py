@@ -102,22 +102,29 @@ class _Storage:
         self.writers: dict[tuple[str, int], int] = defaultdict(int)
         self.remaining = 1 << 20
 
-    def access(self, i: int, cmd: Command, name: str, row: int, value: bytes | None = None) -> bytes:
+    def visit(self, i: int, cmd: Command, name: str, row: int, *, write: bool) -> None:
+        """Check the physical port even when the arithmetic discards the result."""
         key = name, row
         self.remaining -= 1
         if self.remaining < 0 or not 0 <= row < self.capacity[name]:
             raise ValueError("local address or visit budget exceeded")
-        conflicts = self.writers[key] | (self.readers[key] if value is not None else 0)
+        conflicts = self.writers[key] | (self.readers[key] if write else 0)
         if conflicts & ~(cmd.ancestors | (1 << i)):
             raise ValueError(f"unordered access to {name}[{row}] by packet {i}")
+        if write:
+            self.writers[key], self.readers[key] = 1 << i, 0
+        else:
+            self.readers[key] |= 1 << i
+
+    def access(self, i: int, cmd: Command, name: str, row: int, value: bytes | None = None) -> bytes:
+        self.visit(i, cmd, name, row, write=value is not None)
+        key = name, row
         if value is None:
             if key not in self.data:
                 raise ValueError(f"uninitialized {name}[{row}]")
-            self.readers[key] |= 1 << i
             return self.data[key]
         if len(value) != self.width[name]:
             raise ValueError("tile does not occupy exactly one local row")
-        self.writers[key], self.readers[key] = 1 << i, 0
         self.data[key] = value
         return value
 
@@ -173,11 +180,14 @@ class _Storage:
             dtype = np.dtype(tensor.dtype).newbyteorder(self.order)
             return np.frombuffer(raw, dtype=dtype).astype(tensor.dtype).reshape(tensor.shape)
 
+        def discard(slot: int, address: int) -> None:
+            self.visit(i, cmd, kernel.inputs[slot], address, write=False)
+
         for row in rows:
             self.remaining -= cost
             if self.remaining < 0:
                 raise ValueError("packet arithmetic exceeds witness budget")
-            state, result = tile_update(kernel, fields, row, read)
+            state, result = tile_update(kernel, fields, row, read, discard=discard)
             for name, data in ((kernel.output, state), (rule.readout, result)):
                 self.access(i, cmd, name, row[0], data.astype(data.dtype.newbyteorder(self.order)).tobytes())
 

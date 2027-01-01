@@ -181,6 +181,7 @@ def test_block_state_consumers_and_conversion_paths():
     assert report["controllers"]["LOOP_WS"]["slots"] == 2
     assert report["effects"]["MVIN2"]["local"] == "unresolved"
     assert report["effects"]["CONFIG"]["local"] == "no_local_access"
+    assert {op for op, effect in report["effects"].items() if "isolate_when" in effect} == {"VPU_EXEC", "SPAD_REQUANT"}
     assert {
         (row["operation"], row["destination"]) for row in report["paths"] if "SPAD_REQUANT" in row["instructions"]
     } == {("block_codes", "scratchpad"), ("block_scales", "host")}

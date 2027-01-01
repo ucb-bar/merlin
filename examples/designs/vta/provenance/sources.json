@@ -10,6 +10,8 @@
         "include/vta/hw_spec.h": "f21aa4988aa1fb92e63cd04b5dda5d9b30e4f4e789239398c4754b814116c2a5",
         "include/vta/hw_spec_const.h": "69d2e995cfb24e2a036d0a7366b64ab9b2ca6b5b0a4495fcb7764cbf154db71c",
         "hardware/xilinx/src/vta.cc": "e1b962dd2468190b997aef7067b16ec5752daf5a113ec337ea245960c03127a4",
+        "hardware/xilinx/scripts/hls.tcl": "7d63ac47561006cbfaa2d3121006e1db762ba6b1322dd8407f73d9581409b902",
+        "hardware/xilinx/scripts/vivado.tcl": "d62cd679ba86d2f742c012676c8ffe59a4d2d1eadb976e4ece19f6bac61683ea",
         "src/sim/sim_driver.cc": "fe006021e91e630d90863f9dad3aa7d86553fcaeb310ae6ebb1cc62220c5cdbd",
         "config/pkg_config.py": "36f38492c6a901b34e7fb16df7c655cf177cc7cab5a7a019a45b8959cbaaa034",
         "hardware/xilinx/src/vta.h": "a3a8c018e72635344a725d4bd1346d0058216aa0a00f47921c254d944ea8a931"

@@ -116,7 +116,9 @@ class Fabric:
     mailbox: Mailbox | None = None
     shared_store: str | None = None
     private_bytes: tuple[tuple[str, int], ...] = ()
+    private_banks: tuple[tuple[str, int], ...] = ()
     posted_writes: PostedRows | None = None
+    receiver_address_bits: int | None = None
 
     def __post_init__(self) -> None:
         if (not self.memory.isidentifier() or not self.transport.isidentifier() or not self.handoffs
@@ -129,8 +131,15 @@ class Fabric:
                 or len(dict(self.private_bytes)) != len(self.private_bytes)
                 or any(not k.isidentifier() or type(v) is not int or v < 1 for k, v in self.private_bytes)):
             raise ValueError("expected disjoint named private and shared receiver memories")
+        if (len(dict(self.private_banks)) != len(self.private_banks)
+                or any(k not in dict(self.private_bytes) or type(n) is not int or n < 1 for k, n in self.private_banks)):
+            raise ValueError("expected a unique positive bank count for each named private store")
         if self.posted_writes is not None and (not isinstance(self.posted_writes, PostedRows) or not self.shared_store):
             raise ValueError("posted writes require a shared receiver row store")
+        if self.receiver_address_bits is not None and (
+                not self.mailbox or type(self.receiver_address_bits) is not int
+                or not 0 < self.receiver_address_bits <= self.mailbox.port.payload_bits):
+            raise ValueError("expected a receiver address width within the mailbox payload")
         if len({(h.source, h.destination) for h in self.handoffs}) != len(self.handoffs):
             raise ValueError("ambiguous handoff")
 
@@ -138,6 +147,7 @@ class Fabric:
     def receiver_storage(self) -> Record:
         """Use the receiver row format while replacing capacity at the physical instance."""
         limits = dict(self.private_bytes)
+        partitions = dict(self.private_banks)
         if self.shared_store:
             limits[self.shared_store] = self.size_bytes
         if not self.mailbox:
@@ -148,9 +158,10 @@ class Fabric:
             shared = name == self.shared_store
             if shared and banks is not None and banks != self.banks:
                 raise ValueError(f"{name}: shared store and fabric bank counts differ")
-            if size % row_bytes or size // row_bytes % ((self.banks if shared else banks) or 1):
+            count = self.banks if shared else partitions.get(name, banks)
+            if size % row_bytes or size // row_bytes % (count or 1):
                 raise ValueError(f"{name}: capacity must contain whole rows in every bank")
-            stores[name] = {"bytes": size, "standalone_bytes": capacity, "row_bytes": row_bytes,
+            stores[name] = {"bytes": size, "standalone_bytes": capacity, "row_bytes": row_bytes, "banks": count,
                             "rows": size // row_bytes, "shared_with": self.memory if shared else None}
         if limits:
             raise ValueError(f"unknown receiver storage {sorted(limits)}")

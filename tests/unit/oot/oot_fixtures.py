@@ -105,7 +105,7 @@ def make_compiler(repo: Path, *, cheat: str | None = None) -> Path:
     return repo
 
 
-def fill(repo: Path, *, cheat: str | None = None) -> None:
+def fill(repo: Path, *, cheat: str | None = None, emit_matmul: bool = True) -> None:
     for level in ("tile", "isa"):
         (repo / "dialect" / level / "__init__.py").write_text(
             DIALECT.format(cls=f"{level.title()}Op", name=f"gemmini_{level}")
@@ -114,7 +114,7 @@ def fill(repo: Path, *, cheat: str | None = None) -> None:
         kind = cheat if cheat == "fixed" or CHEAT_AT.get(cheat) == target else "normal"
         body = BODIES[kind].format(op=op)
         text = CONVERSION.format(pass_name=pass_name, produces=f"gemmini_{target}", body=body)
-        if target == "llvm":
+        if target == "llvm" and emit_matmul:
             text += EMIT.replace("{product}", PRODUCTS["wrong" if cheat == "wrong" else "normal"])
         (repo / "conversion" / directory / "__init__.py").write_text(text)
 

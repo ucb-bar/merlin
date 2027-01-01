@@ -17,12 +17,17 @@ PARENT = "rvv"
 def systems(parent: System) -> tuple[System, ...]:
     vector = parent.component("vector")
     comparison = vector.vector_mode(register_bits=512, element_bits=8, active=8)
-    ee290 = comparison.vector_mode(register_bits=256, dlen=128)
+    ee290 = comparison.vector_mode(register_bits=256, dlen=128, interleaved_banks=4)
     return (
         parent.derive("saturn", cores=(Core("vector", (comparison,)),)),
         parent.derive("saturn_ee290", cores=(Core("vector", (ee290,)),)),
     )
 ```
+
+EE290 stripes consecutive datapath words across four banks. The two
+halves of register 0 occupy banks 0 and 1. Register 1 occupies banks 2
+and 3, and register 2 starts the next row in bank 0. This describes the
+storage layout. Arbitration and latency are separate hardware facts.
 
 [Iris](../../examples/designs/iris/spec/sys.py) inherits the active slice.
 Its compute and DMA harts share VLEN but have different datapath widths.

@@ -2,7 +2,12 @@
 
 from merlin.contracts.hardware.components import Component, Core, System
 from merlin.contracts.hardware.systems import Backend
-from merlin.contracts.hardware.tiles import OuterAccumulator, TileControl
+from merlin.contracts.hardware.tiles import (
+    OuterAccumulator,
+    RowWrites,
+    TileControl,
+    TileIssue,
+)
 from merlin.contracts.isa.fields import bits
 from merlin.contracts.isa.tile_words import TileEncoding, TileSetters, TileWord
 
@@ -22,6 +27,7 @@ words = TileEncoding(
     setup=setup,
     update=TileWord(0xF20000F7, (slot, bits("lhs", 24, 20), bits("rhs", 19, 15))),
     zero=TileWord(0x43E06057, (slot,)),
+    write_row=TileWord(0x5E006057, (bits("index", 19, 15), bits("vector", 24, 20))),
     read_row=TileWord(0x43F06057, (bits("vector", 11, 7), bits("index", 19, 15))),
     selector_slot=bits("slot", 30, 29),
     discard=TileWord(0x43C06057),
@@ -30,12 +36,14 @@ words = TileEncoding(
 VME = OuterAccumulator(
     encoding=words,
     operand_bits=8, accumulator_bits=32, slots=(0, 1, 2, 3),
-    depth=4, operand_registers=8,
+    depth=4, operand_registers=8, issue=TileIssue.VECTOR_COLUMNS,
+    row_writes=RowWrites(return_stages=2),
     control=TileControl(
         precision="sf.msetmtype", rows="sf.msettm", columns="sf.msettn", depth="sf.msettk",
-        writes_on_width_change=2,
+        writes_on_width_change=2,  # The reference simulator derives LMUL using the previous SEW on the first write.
     ),
-    zero="sf.vtzero.t", update="sf.mm.s.s", read_row="sf.vtmv.v.t", discard="sf.vtdiscard",
+    zero="sf.vtzero.t", update="sf.mm.s.s", discard="sf.vtdiscard",
+    write_row="sf.vtmv.t.v", read_row="sf.vtmv.v.t",
 )
 
 
@@ -44,7 +52,8 @@ def systems(parent: System) -> tuple[System, ...]:
     compute = vector.vector_mode(register_bits=256, dlen=128)
     dma = compute.vector_mode(dlen=256)
     vme = Component.outer("matrix", compute, VME, unresolved=(
-        "Verify encoding, type transitions and tile state against RTL. Floating-point formats remain open.",
+        "FP8 is excluded. The array accumulates each product in FP32 and Spike rounds a grouped dot to odd.",
+        "Full-core issue, column transfers and timing remain open.",
     ))
     cores = (*Core("hart", (compute, vme)).replicate(2), Core("hart2", (dma,)))
     return (parent.derive("iris", cores=cores, add=(Backend("iris", "matrix", extends="rvv"),)),)

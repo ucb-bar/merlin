@@ -1361,7 +1361,9 @@ def arm_types(text):
     ({"numerics": ("pack_scaled", {"function": "absent"})}, "reads one 16-bit lane"),
     ({"numerics": ("pack_scaled", {"operations": ["add"]})}, "one distinct unary table operation"),
     ({"software": ("peak_exponent", {"result_shape": [1, 1]})}, "mapping fields"),
-    ({"software": ("pack_scaled", {"instruction": {"id": "VNONE"}})}, "one explicit instruction"),
+    ({"software": ("pack_fp8", {"instruction": {"id": "VNONE"}})}, "one explicit instruction"),
+    ({"software": ("pack_fp8", {"instruction": {"id": "VREDMAX_BF16"}})}, "disagrees"),
+    ({"software": ("pack_scaled", {"instruction": {"id": "VFP8PACK"}})}, "mapping fields"),
 ])
 def test_malformed_live_pack_lanes_fail_at_design_load(change, error):
     design = load_design(ATLAS)

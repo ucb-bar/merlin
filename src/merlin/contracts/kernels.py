@@ -76,6 +76,17 @@ class Kernel:
         return cls(name, equation, instruction.name, views[:-1], views[-1], registers=fields)
 
     @classmethod
+    def pointwise(cls, catalog: InstructionCatalog, **names: str) -> tuple[Kernel, ...]:
+        """Project named register equations in decode order, keeping the mnemonic by default."""
+        result = []
+        for op in catalog.instructions:
+            if isinstance(op.parallel, Equation):
+                result.append(cls.lanes(names.pop(op.name, op.name.lower()), op.parallel, op))
+        if names:
+            raise ValueError(f"no register equation for {sorted(names)}")
+        return tuple(result)
+
+    @classmethod
     def words(cls, catalog: InstructionCatalog, equations: tuple[Equation, ...], *,
               prefix: str = "", suffix: str = "") -> tuple[Kernel, ...]:
         """Bind active integer lanes by their operation, never by mnemonic spelling."""
@@ -235,7 +246,10 @@ def _check_registers(design: Design, kernel: Kernel, mode: Record) -> None:
         if (not control.minimum_bits <= bits <= control.maximum_bits or bits & (bits - 1)
                 or not isinstance(vector.rule, MapLanes) or not fields[vector.rule.bypass].accepts(1, xlen=1)):
             raise ValueError(f"{kernel.name}: no unmasked vector mapping for the selected element width")
-    elif "lane_operation" not in mode and eq.output.tensor.dtype != "float32":
+    elif "register_equation" in mode:
+        if eq != Equation.from_record(mode["register_equation"]):
+            raise ValueError(f"{kernel.name}: tensor mapping disagrees with the register equation")
+    elif "lane_operation" not in mode:
         raise ValueError(f"{kernel.name}: missing register equation")
     for engine in engines:
         family = flow.get("families", {}).get(engine, {})
@@ -267,7 +281,7 @@ def validate_kernels(design: Design) -> None:
             raise ValueError(f"{kernel.name}: unavailable instruction form {kernel.instruction}")
         if not {*kernel.inputs, kernel.output} <= spaces:
             raise ValueError(f"{kernel.name}: unknown storage")
-        if ("lane_operation" in form or "vector_operation" in form) and not kernel.registers:
+        if {"lane_operation", "vector_operation", "register_equation"}.intersection(form) and not kernel.registers:
             raise ValueError(f"{kernel.name}: use Kernel.lanes for a register equation")
         if "lane_operation" in form:
             _check_lane_mapping(design, kernel, form)

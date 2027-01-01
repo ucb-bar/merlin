@@ -215,15 +215,19 @@ def test_atlas_pinned_vpu_and_accumulator_effects(tmp_path):
     assert vpu["effects"]["local_reads"][0]["rows"] == mxu0["effects"]["local_writes"][0]["rows"]
     assert vpu["effects"]["local_reads"][1]["rows"] == mxu1["effects"]["local_writes"][0]["rows"]
     assert vpu["effects"]["local_reads"][0]["operand_fact"] == "operand.io_instr.18_13"
-    incomplete_effects = [e["effects"] for e in lifted["events"] if e["name"] == "VMATMUL_ACC_MXU0"]
-    assert incomplete_effects and all(e["scope"] == "operand_only" for e in incomplete_effects)
+    products = [e["effects"] for e in lifted["events"] if e["name"] == "VMATMUL_ACC_MXU0"]
+    assert products
     altered = FactSet.read(facts / "facts.json")
     if any(f.id == "register_array.AtlasCore.mxu0.wbuf.weightSlot0" for f in altered.facts):
-        assert all("unmodeled_register_files" not in e for e in incomplete_effects)
-        assert [r["rows"] for e in incomplete_effects for r in e["local_reads"]
+        assert all("unmodeled_register_files" not in e and "scope" not in e for e in products)
+        assert [r["rows"] for e in products for r in e["local_reads"]
                 if r["memory"] == "mxu0_weights"] == [[0, 32], [32, 64]]
+        for effect in products:
+            write, = effect["local_writes"]
+            assert write["memory"] == "mxu0_accumulator" and write in effect["local_reads"]
     else:
-        assert all(e["unmodeled_register_files"] == ["mxu_weight_slot"] for e in incomplete_effects)
+        assert all(e["scope"] == "operand_only" and e["unmodeled_register_files"] == ["mxu_weight_slot"]
+                   for e in products)
     assert compare(lifted, lifted)["opportunities"] == []
 
     # The exact same unknown hardware field must fail admission before analysis uses storage footprints.
@@ -250,7 +254,12 @@ def test_declared_storage_rejects_rtl_with_a_different_bank_count():
     facts = FactSet.read(directory / "facts.json")
     spec = DESIGNS / "gemmini/spec"
     load_command_binding(spec, facts)
-    facts.get("storage.ScratchpadBank.mem").value["banks"] *= 2
+    bank = facts.get("storage.ScratchpadBank.mem").value
+    bank["banks"] *= 2
+    with pytest.raises(CommandBindingError, match="inconsistent row and bank geometry"):
+        load_command_binding(spec, facts)
+    # A consistent capacity for twice as many banks still disagrees with the spec.
+    bank["total_bytes"] *= 2
     with pytest.raises(CommandBindingError, match="memory scratchpad.*banks"):
         load_command_binding(spec, facts)
 

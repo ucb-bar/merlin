@@ -73,7 +73,7 @@ def _instruction_effects(instructions: list[Record], programming: Record, roles:
     for op in instructions:
         name = op["id"]
         effect = effects.setdefault(name, {})
-        for key in ("lane_operation", "lane_transfer", "mask_control", "warp_operation", "local_barrier",
+        for key in ("lane_operation", "lane_exchange", "lane_transfer", "mask_control", "warp_operation", "local_barrier",
                     "lane_fence", "vector_operation", "vector_transfer", "scalar"):
             if key in op:
                 roles.setdefault(name, key)
@@ -81,6 +81,8 @@ def _instruction_effects(instructions: list[Record], programming: Record, roles:
         if "vector_transfer" in op:
             effect["direction"] = "store" if TransferBinding.read(op).store else "load"
         forms = op.get("payloads") or [op]
+        if len(forms) == 1 and "isolate_when" in forms[0]:
+            effect["isolate_when"] = forms[0]["isolate_when"]
         restricted = {
             form.get("name", name): form["availability"] for form in forms
             if form.get("availability", "available") != "available"
@@ -187,7 +189,7 @@ def describe_architecture(design: Design, binding: Record, aliases: dict[str, st
         "state_consumers": {key: sorted(consumers[key]) for key in sorted(consumers)},
         **{k: programming[k] for k in (
             "issue_order", "issue_selectors", "store_updates", "hazard_policy", "wait_instructions",
-            "retirement", "completion",
+            "retirement", "completion", "row_writers",
         ) if k in programming},
         "banks": banks,
         "controllers": {

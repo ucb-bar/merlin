@@ -139,10 +139,11 @@ class AtlasISA(InstructionCatalog):
 
         @dma_control.instruction(encoding.wait)
         def DMA_WAIT_ANY(channel: Value) -> None:
-            "Wait for all earlier transfers on the selected channel to complete."
+            "Wait for the channel's transfer. An idle channel returns immediately."
 
+        # DMA.scala advances enqueueIdx on every launch. Wait before reusing either the tag or its slot.
         self.issue.controller("DMA_WAIT_ANY", wait(
-            ["DMA_LOAD_ANY", "DMA_STORE_ANY"], channel="channel",
+            ["DMA_LOAD_ANY", "DMA_STORE_ANY"], channel="channel", ring_slots=self.configuration.dma_channels,
             initial={"DMA_CONFIG_ANY.host_base_register": 0},
         ))
 
@@ -205,7 +206,7 @@ class AtlasISA(InstructionCatalog):
             VMIN_BF16 = dst.write(lanes("minimum", lhs, rhs), "Lane minimum.")
             VMAX_BF16 = dst.write(lanes("maximum", lhs, rhs), "Lane maximum.")
 
-            VREDSUM_BF16 = dst.write(lanes("column_sum", src), "Sum down columns in FP32, truncate to BF16.")
+            VREDSUM_BF16 = dst.write(lanes("column_sum", src), "Add rows to +0 in FP32, then truncate to BF16.")
             VREDMIN_BF16 = dst.write(lanes("column_min", src), "Column minimum.")
             VREDMAX_BF16 = dst.write(lanes("column_max", src), "Column maximum.")
 
@@ -241,7 +242,7 @@ class AtlasISA(InstructionCatalog):
         self.vector_operations = self.tile_equations(
             Vector, enc.binary, enc.unary, enc.pack, enc.unpack, enc.fill_pair, enc.fill_single, numerics=DIRECT,
         )
-        self.tile_equations(Permutations, self.encoding.transpose, numerics=DIRECT)
+        self.permutations = self.tile_equations(Permutations, self.encoding.transpose, numerics=DIRECT)
 
 
 def convert(operation: str, source: Tile, scale: Value | int) -> Result:

@@ -124,6 +124,7 @@ def render(lifted: dict) -> str:
     head = _table([[f"<code>{_e(k)}</code>", _e(v)] for k, v in [
         ("program", lifted["program"]["path"]), ("entry", lifted["program"]["entry"]),
         ("given registers", lifted["program"]["registers"] or "none"), ("design", lifted["target"]["design"]),
+        ("write cursors given at origin", ", ".join(lifted["program"].get("write_cursors_at_origin", ())) or "none"),
         ("described by", _described(lifted["target"].get("spec"))),
         ("machine", lifted["target"]["machine"]), ("stopped", f"{st['reason']} at {_hex(st['pc'])}" + (f" with argument {_hex(st['argument'])}" if "argument" in st else "")),
         ("unknown because", "; ".join(st.get("unknown", ())) or "n/a"),
@@ -375,6 +376,8 @@ def show_summary(lifted: dict) -> str:
     lines = [f"{lifted['program']['path']} from {lifted['program']['entry']}: {st['reason']} after {st['steps']} "
              f"instructions, {st['commands']} commands", "roles: " + ", ".join(f"{k} {v}" for k, v in s["by_role"].items())]
     lines.append(hardware_loops_line(lifted))
+    if cursors := lifted["program"].get("write_cursors_at_origin"):
+        lines.append("write cursors given at origin: " + ", ".join(cursors))
     lines += [f"  {op['command']} #{op['index']} at {_hex(op['pc'])}: {_values(op['shape'])}; "
               + (_effect(op["writes"]) if op["writes"] else "no write footprint")
               + ("; unknown: " + ", ".join(op["unknown"]) if op["unknown"] else "")

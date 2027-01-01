@@ -148,6 +148,24 @@ def test_archived_launches(rtl, fmt, count, mode):
             assert len(actual) == 2048
 
 
+@pytest.mark.parametrize("quad,config,m,n", [(1, 0x1E804, 4, 4), (0, 0x1C004, 8, 8)])
+def test_private_capacity_even_when_shared_operands_fit(rtl, quad, config, m, n):
+    sources = []
+    (system,), _ = load_systems(DESIGN / "spec", components=sources)
+    for rows in (m, m + m // 4):
+        setup = (quad, 8 << 32 | n << 16 | rows, 0, 8192, 0, 0x40000000238)
+        commands = [(0, config, 1 << 48), (9, 0, setup[1]), (24, 0, 8192), (8, *setup[-2:])]
+        packets = [[fn << 25 | 0x20B07B, x, y] for fn, x, y in commands]
+        report = packet_bounds(system, sources, packets)
+        launch, = report["launch_rows"]["examples"]
+        assert all(use["in_bounds"] for use in launch["uses"])
+        sums, = launch["capacity"]
+        assert sums["limit"] == 256 and sums["required_rows"] == (256 if rows == m else 320)
+        first = [r.second % 256 for r in replay(rtl, setup) if r.execute and r.op == 6 and r.k == 0]
+        assert len(first) == rows * n
+        assert (len(set(first)) != len(first)) == (rows > m) == (report["status"] == "out_of_range")
+
+
 def test_overlap_at_the_predicate_boundary(rtl):
     """Change the base by one tile. The early path now releases stores ahead of conflicting reads."""
     sources = []

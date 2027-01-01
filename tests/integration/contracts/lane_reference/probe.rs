@@ -131,10 +131,17 @@ fn main() {
         let ib = MicroOp { inst: d, tmask: mask };
         let issued = ExecuteUnit::collect(&ib, &rf);
         if run_branch {
-            match ExecuteUnit::branch(&issued, mask.trailing_zeros() as usize) {
-                Some(pc) => println!(" {:x}", pc),
-                None => println!(" -"),
+            // Cyclotron selects the first result. The hardware reduces all active comparisons.
+            for lane in 0..16 {
+                if mask & (1 << lane) == 0 {
+                    continue;
+                }
+                match ExecuteUnit::branch(&issued, lane) {
+                    Some(pc) => print!("{:x} ", pc),
+                    None => print!("- "),
+                }
             }
+            println!();
             continue;
         }
         let output = ExecuteUnit::collect_lanes(|lane| ExecuteUnit::alu(&issued, lane), mask, &mut rf);

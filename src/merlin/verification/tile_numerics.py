@@ -187,7 +187,13 @@ def evaluate(numerics, spec, args, shape):
                 raise Abstained("balanced reduction requires a power of two")
             y = np.broadcast_to(_reduce(x, 0, x.shape[1], maximum=False), x.shape)
         elif op == "column_sum_f32_sequential":
-            y = np.broadcast_to(_bits(np.add.accumulate(_wide(x), axis=0)[-1], truncate=True), x.shape)
+            if rule["rounding"] not in ("truncate", "nearest_even"):
+                raise Abstained("unrecognized column sum rounding")
+            # Starting with the first row would preserve an all-negative-zero column.
+            total = np.zeros(x.shape[1:], dtype=np.float32)
+            for row in _wide(x):
+                total += row
+            y = np.broadcast_to(_bits(total, truncate=rule["rounding"] == "truncate"), x.shape)
         elif op in ("row_max_total_broadcast", "row_min_total_broadcast",
                     "column_max_total_broadcast", "column_min_total_broadcast"):
             axis = 0 if op.startswith("column") else 1

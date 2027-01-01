@@ -1,4 +1,4 @@
-"""Dependency projection of hardware/xilinx/src/vta.cc. Token depth follows vta.h."""
+"""The Xilinx fetch, load, compute and store pipeline wired by vivado.tcl."""
 
 from merlin.contracts.isa.packets import InstructionCatalog
 from merlin.contracts.isa.pipeline import Pipeline, Route, TileDMA
@@ -14,7 +14,7 @@ class VtaISA(InstructionCatalog):
 
     pipeline = Pipeline(
         engines=("load", "compute", "store"),
-        token_depth=CONFIG.stream_depth, queue_depth=CONFIG.stream_depth,
+        queue_depth=CONFIG.queue_depth, token_depth=CONFIG.token_depth,
         waits=("pop_prev", "pop_next"), signals=("push_prev", "push_next"),
         dma=TileDMA(
             local="sram", external="dram", columns="columns", rows="rows", stride="stride",

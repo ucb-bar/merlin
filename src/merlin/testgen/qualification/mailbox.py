@@ -23,7 +23,7 @@ from .warp_memory import access_word
 
 def sample_frames(box: Mailbox, issuer: Design, receiver: Design, *, core: int = 0) -> tuple[tuple[Accepted, ...], list[str]]:
     """Use lane zero. Inject busy followed by idle, without simulating the receiver."""
-    cpu, memory = LaneRegisters(issuer), WarpMemory(issuer)
+    cpu, memory = LaneRegisters(issuer), WarpMemory(issuer, mailbox=box)
     modes = {row["id"]: row for row in cpu.modes}
     headers = box.port.enabled
     excluded = dict(form_restrictions(receiver, exclude_hw_ctrl=False))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ..formulas import Formula, all_of, any_of, ceil_div, maximum, minimum, negate
@@ -13,6 +14,7 @@ from .equations import (
     BeatAxis,
     Bytes,
     Equations,
+    LoopInputs,
     PairedRows,
     Rows,
     Transfer,
@@ -176,8 +178,27 @@ class RasterProduct:
 
     @property
     def nonempty(self) -> Formula:
+        return all_of(*(n > 0 for n in self.axes))
+
+    @property
+    def axes(self) -> tuple[Formula, ...]:
+        """NHWC output coordinates followed by the filter's three reduction axes."""
         t, f = self.raster.tile, self.filters.tile
-        return all_of(*(n > 0 for n in (t.batches, t.rows, t.columns, t.channels, f.rows, f.columns, f.inputs)))
+        return t.batches, t.rows, t.columns, t.channels, f.rows, f.columns, f.inputs
+
+    def inputs(
+        self, *, tile: tuple[Formula, Formula, Formula, Formula], reduction: tuple[Formula, Formula, Formula],
+        activation: Formula, weights: Formula, bias: Formula, output: Formula,
+        strides: Mapping[str, Formula], **geometry: Formula,
+    ) -> LoopInputs:
+        """Bind setup fields to the axes and addresses already named by this sweep."""
+        axes = tuple(map(str, self.axes))
+        if len(tile) != 4 or len(reduction) != 3 or len(set(axes)) != 7 or geometry.keys() & set(axes):
+            raise ValueError("expected four output and three distinct reduction axes")
+        shape = dict(zip(axes, (*tile, *reduction), strict=True))
+        ports = self.activation, self.weights, self.bias, self.output
+        addresses = dict(zip(map(str, ports), (activation, weights, bias, output), strict=True))
+        return LoopInputs(shape={**geometry, **shape}, addresses=addresses, strides=strides)
 
     def stationary(
         self,

@@ -138,12 +138,21 @@ class BitLayout:
         return tuple(result)
 
 
-def packed(*names: str, width: int | None = None, offset: int = 0, **widths: int) -> tuple[OperandField, ...]:
-    """Adjacent fields from low to high bits: equal-width names, then named widths."""
+def packed(*names: str, width: int | None = None, offset: int = 0,
+           word_bits: int | None = None, **widths: int) -> tuple[OperandField, ...]:
+    """Pack low to high. A fixed word size moves any straddling field to the next word."""
+    if word_bits is not None and (type(word_bits) is not int or word_bits <= 0):
+        raise ValueError("expected a positive word size")
     fields = []
     for name, size in [*((name, width) for name in names), *widths.items()]:
         if size is None:
             raise ValueError("provide a width for each packed field")
+        if word_bits is not None:
+            if size > word_bits:
+                raise ValueError(f"{name} exceeds the word size")
+            remaining = word_bits - offset % word_bits
+            if size > remaining:
+                offset += remaining
         fields.append(OperandField(name, offset, size))
         offset += size
     return tuple(fields)
@@ -169,3 +178,9 @@ class Flags:
     def decode(self, *, prefix: str = "") -> dict[str, Formula]:
         operand = Formula.symbol(self.field.name)
         return {prefix + name: extract(operand, i, 1) for i, name in enumerate(self.names)}
+
+
+def payload_domain(form: Record, name: str) -> range:
+    """Recover a field's legal aligned values from an exported command form."""
+    (field,) = (f for r in form["registers"] for f in r["fields"] if f["name"] == name)
+    return OperandField(**field).domain(xlen=field["width"])

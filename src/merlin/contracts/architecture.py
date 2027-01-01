@@ -10,9 +10,10 @@ from functools import cached_property
 from typing import Generic, Protocol, TypeVar, final
 
 from .dataflow import Dataflow, Engine, dataflow
-from .hardware.bank_ports import BankPort
+from .hardware.bank_ports import BankPort, RowWriters
 from .hardware.completion import WritebackPool
 from .hardware.configuration import DMA, BankedMemory
+from .hardware.divergence import Warp
 from .hardware.families import LaneFamily, MatrixProduct
 from .hardware.lanes import SIMD, Vector
 from .hardware.ports import RowPorts
@@ -28,6 +29,7 @@ from .isa.lane_memory import AccessBinding
 from .isa.pipeline import Pipeline
 from .kernels import Kernel
 from .numerics.declarations import BinaryFloat
+from .numerics.integer import ThreadMath
 from .numerics.lanes import LaneOps
 from .programming import (
     PRODUCT_INDEXING,
@@ -161,21 +163,18 @@ class VectorUnit:
         equations: Iterable[Callable[..., None]],
         internal: tuple[str, ...] = (),
         auxiliary: tuple[str, ...] = (),
-        **composites: rv32.Instruction,
+        composites: tuple[str, ...] = (),
     ) -> VectorUnit:
         """Export all direct mathematical rules except explicitly internal operations."""
         if set(internal) - ops.rules.keys() or set(ops.rules) - math.keys():
             raise ValueError("unknown vector rule or missing arithmetic")
-        for name, instruction in composites.items():
-            if name not in math or ops.isa[instruction.name] is not instruction:
-                raise ValueError(f"unbound composite {name}")
+        if set(composites) - math.keys():
+            raise ValueError("missing composite arithmetic")
         rules = [name for name in math if name in ops.rules and name not in internal]
-        mappings = ops.mappings(
-            *rules, width=width, rows=rows, **{k: v.name for k, v in composites.items()}
-        )
+        mappings = ops.mappings(*rules, width=width, rows=rows, composites=composites)
         if set(auxiliary) - mappings.keys():
             raise ValueError("unknown auxiliary mapping")
-        return cls(mappings, ops.references(equations), auxiliary, Vector(width, simd))
+        return cls(mappings, ops.references(equations), (*auxiliary, *composites), Vector(width, simd))
 
     def engine(self, name: str) -> Engine:
         return Engine(
@@ -352,6 +351,7 @@ class Execution:
     def fenced(
         cls, isa: rocc.InstructionCatalog, *, ingress: str, visibility: str, source: str,
         ordered: StoreUpdates, dispatched: StoreUpdates | None = None, selectors: IssueSelectors | None = None,
+        row_writers: RowWriters | None = None,
     ) -> Execution:
         """Order state with the stores that read it. Dispatch-time changes bypass that ordering."""
         if not source.strip():
@@ -365,6 +365,8 @@ class Execution:
             description += f" Host updates to {', '.join(immediate)} take effect at dispatch, outside that order."
         protocol = fenced_queues(ingress=ingress, store_state=description, host_visibility=visibility)
         protocol["store_updates"] = {"source": source, "ordered": updates, "dispatched": immediate}
+        if row_writers is not None:
+            protocol["row_writers"] = asdict(row_writers)
         if selectors is None:
             return cls(protocol)
         resources = selectors.resources
@@ -713,6 +715,16 @@ class Lanes:
     prefix: str = ""
     suffix: str = ""
     extra: tuple[Kernel, ...] = ()
+
+    @classmethod
+    def threads(
+        cls, warp: Warp, math: ThreadMath, *, feedback: bool, name: str = "threads",
+        suffix: str = "", extra: tuple[Kernel, ...] = (),
+    ) -> Lanes:
+        """One word per logical thread, even when a warp spans several SIMD passes."""
+        if not isinstance(warp, Warp) or not isinstance(math, ThreadMath):
+            raise TypeError("expected a warp and its word arithmetic")
+        return cls(name, warp, math.word.bits, math.threads(warp.width), feedback, suffix=suffix, extra=extra)
 
     def __post_init__(self) -> None:
         if not isinstance(self.family, LaneFamily) or type(self.feedback) is not bool:

@@ -144,7 +144,7 @@ class Component:
             if not isinstance(mode, VectorMode) or families.get(name) != mode.engine:
                 raise ValueError(f"{name}: mode requires a matching scalable vector engine")
         if families and any(isinstance(f, ScalableVector) for f in families.values()):
-            reserved = {"active", "register_bits", "element_bits", "group", "dlen"}
+            reserved = {"active", "register_bits", "element_bits", "group", "dlen", "interleaved_banks"}
             if reserved.intersection(dict(self.parameters)):
                 raise ValueError("declare vector geometry with vector_mode")
         if any(not k.isidentifier() or type(v) is not int for k, v in self.parameters):
@@ -153,6 +153,7 @@ class Component:
     def vector_mode(
         self, engine: str | None = None, *, register_bits: int | None = None, element_bits: int | None = None,
         active: int | None = None, group: int | Fraction | None = None, dlen: int | None | EllipsisType = ...,
+        interleaved_banks: int | None | EllipsisType = ...,
     ) -> Component:
         """Inherit omitted dimensions from the selected engine. Explicit dlen=None leaves its datapath open."""
         vectors = {k: f for k, f in self.families if isinstance(f, ScalableVector)}
@@ -166,6 +167,8 @@ class Component:
         prior = modes.get(engine)
         if dlen is ...:
             dlen = prior.dlen if prior else None
+        if interleaved_banks is ...:
+            interleaved_banks = prior.interleaved_banks if prior and dlen is not None else None
         if prior:
             register_bits = prior.register_bits if register_bits is None else register_bits
             element_bits = prior.element_bits if element_bits is None else element_bits
@@ -177,7 +180,7 @@ class Component:
             raise ValueError("expected an integer active length")
         modes[engine] = vectors[engine].mode(
             register_bits=register_bits, element_bits=element_bits, group=1 if group is None else group,
-            active=active, dlen=dlen,
+            active=active, dlen=dlen, interleaved_banks=interleaved_banks,
         )
         return replace(self, modes=tuple(modes.items()))
 
@@ -206,7 +209,8 @@ class Component:
                 "families": {k: describe(v) for k, v in self.families},
                 "vector_modes": {k: {"register_bits": v.register_bits, "element_bits": v.element_bits,
                                      "group": [v.group.numerator, v.group.denominator], "capacity": v.capacity,
-                                     "active": v.active, "dlen": v.dlen}
+                                     "active": v.active, "dlen": v.dlen,
+                                     **({"interleaved_banks": v.interleaved_banks} if v.interleaved_banks else {})}
                                  for k, v in self.modes},
                 "parameters": dict(self.parameters), "requires": sorted(self.requires),
                 "implementation_sha256": self._snapshot, "unresolved": requirements(self.unresolved)}
@@ -263,11 +267,13 @@ class System:
     coordinator: str | None = None
     fabric: Fabric | None = None
     lineage: tuple[str, ...] = ()
+    unresolved: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if (not self.name or not self.cores or any(c.name == "shared" for c in self.cores)
                 or len({c.name for c in self.cores}) != len(self.cores)):
             raise ValueError("expected a system with distinct core names")
+        requirements(self.unresolved)
 
         if self.shared:
             Core("shared", self.shared)
@@ -286,10 +292,11 @@ class System:
 
     def derive(self, name: str, *, cores: tuple[Core, ...], add: tuple[Backend, ...] = (),
                shared: tuple[Component, ...] = (), fabric: Fabric | None = None,
-               coordinator: str | None = None) -> System:
+               coordinator: str | None = None, unresolved: tuple[str, ...] = ()) -> System:
         child = replace(self, name=name, cores=cores, backends=self.backends + add,
                         shared=self.shared + shared, fabric=self.fabric if fabric is None else fabric,
                         coordinator=self.coordinator if coordinator is None else coordinator,
+                        unresolved=self.unresolved + unresolved,
                         lineage=(*self.lineage, self.name))
         child.check_parent(self)
         return child
@@ -305,6 +312,8 @@ class System:
         """Changing instance geometry is permitted. Dropping a parent's interface is not."""
         if self.lineage != (*parent.lineage, parent.name) or self.name in self.lineage:
             raise ValueError(f"expected a system derived from {parent.name}")
+        if not set(parent.unresolved) <= set(self.unresolved):
+            raise ValueError("missing inherited system limitations")
         if not set(parent.backends) <= set(self.backends) or any(c not in self.shared for c in parent.shared):
             raise ValueError("missing inherited backend or shared component")
         originals = [c for core in parent.cores for c in core.components]
@@ -331,6 +340,8 @@ class System:
         row: Record = {"name": self.name, "cores": {core.name: core.record() for core in self.cores}}
         if self.lineage:
             row["inherits"] = list(self.lineage)
+        if self.unresolved:
+            row["unresolved"] = requirements(self.unresolved)
         if self.shared:
             row["shared"] = Core("shared", self.shared).record()
         if self.backends:
@@ -342,7 +353,7 @@ class System:
     def compare(self, base: System) -> Record:
         """Report all same-role witnesses. Never combine dependencies from different cores."""
         before, after = base.record(), self.record()
-        changes = [key for key in ("compilers", "fabric", "shared") if before.get(key) != after.get(key)]
+        changes = [key for key in ("compilers", "fabric", "shared", "unresolved") if before.get(key) != after.get(key)]
         work: list[Record] = []
         locations = dict(after["cores"])
         if self.shared:
@@ -360,7 +371,7 @@ class System:
                     invalidated = sorted(key for key in parents if previous.get(key) != components.get(key))
                     if {"commands", "requires", "callback"}.intersection(changed):
                         action = "replace_interface"
-                    elif (invalidated or set(changed) - {"parameters", "vector_modes"}
+                    elif ("unresolved" in changes or invalidated or set(changed) - {"parameters", "vector_modes"}
                           or row["implementation_sha256"] is None or _mode_signatures(old) != _mode_signatures(row)):
                         action = "review_contract"
                     elif changed:

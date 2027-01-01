@@ -7,7 +7,7 @@
     {
       "name": "tsim",
       "driver": null,
-      "about": "The device register counts launch through finish. This checks the Chisel implementation. Merlin's Xilinx implementation has a different queue depth and reset behavior.",
+      "about": "The device register counts launch through finish. Chisel and Xilinx both queue 512 commands per engine. Chisel uses 8-bit dependency counters and 2,048 micro-ops. A reset suppresses its GEMM output write.",
       "sources": [
         {
           "name": "tvm",

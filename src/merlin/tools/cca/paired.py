@@ -67,14 +67,14 @@ def _residency(*, publication, before, after, target, facts, before_trace, after
     from .block_object import verify_arm
 
     reference = api.lift(elf=publication / "declared-layout.elf", target=target, facts=facts, compile_dir=publication,
-                         entry="main", out=out / "reference", html=False)
+                         entry="main", out=out / "reference", html=False, write_cursors_at_origin=True)
     design = load_design(Path(reference["target"]["spec"]["path"]))
 
     def check_arm(folder, trace, kind, label):
         from .block_scaled import analyze
 
         lift = api.lift(elf=folder / "pair.elf", target=target, facts=facts, out=out / label, html=False,
-                        entry="main")
+                        entry="main", write_cursors_at_origin=True)
         status = lift["status"]
         _check(status["reason"] == "returned from the entry" and not status["assumptions"]
                and not status["truncated"] and not status["external_calls"]
@@ -94,6 +94,7 @@ def _residency(*, publication, before, after, target, facts, before_trace, after
            and all(a["witness"][k] == b["witness"][k] for k in
                    ("producer", "scale_bytes", "scratchpad_rows", "scale_half", "shape")), "matched residency pair")
     return _publish(out, "storage.resident_requantization", admission="physical command projection and completion checks",
+                    write_cursors_at_origin=reference["program"].get("write_cursors_at_origin", []),
                     contract=reference["compiler"]["contract"], before=a, after=b,
                     emitted_effect={"reload_bytes_removed": a["witness"]["scale_bytes"], "fences_removed": 1},
                     numerics={"golden_bytes_per_arm": sum(v["bytes"] for v in a["outputs"].values())},

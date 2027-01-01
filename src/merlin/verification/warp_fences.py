@@ -77,7 +77,7 @@ class FenceQueue:
             return (), (), (), "fetch"
         if rule.invalidate_fetch and not (rule.flush or rule.acquire):
             return rule.drains, (), (), "fetch"
-        return rule.drains, rule.flush, rule.acquire, "data"
+        return rule.wait_inputs, rule.flush, rule.acquire, "data"
 
     def start(self, wid: int, *, empty: Mapping[str, bool]) -> Flush | None:
         """Validate the observed drain. A drain-only instruction owes no cache response."""

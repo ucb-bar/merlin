@@ -118,6 +118,8 @@ def register(commands) -> None:
     p.set_defaults(func=_assemble)
 
     p = commands.add_parser("lift", help="recover accelerator commands and their operands from a program")
+    p.add_argument("--write-cursors-at-origin", action="store_true",
+                   help="supply a known initial origin for all streaming write cursors at entry")
     given = p.add_mutually_exclusive_group(required=True)
     given.add_argument("--elf", type=Path, help="linked RISC-V executable, or relocatable object (with --entry)")
     given.add_argument("--words", type=Path, help="one hexadecimal instruction word per line")
@@ -353,6 +355,7 @@ def _lift(args) -> int:
 
     try:
         lifted = api.lift(target=args.target, facts=args.facts, out=args.out, elf=args.elf, words=args.words,
+                          write_cursors_at_origin=args.write_cursors_at_origin,
                           source=args.source, entry=args.entry, registers=dict(args.set), budget=args.budget,
                           max_events=args.max_events, assume_branches=dict(args.assume_branch), place=dict(args.place),
                           buffers=dict(args.buffer), compile_dir=args.compile_dir, compile_input=args.compile_input,
@@ -364,6 +367,8 @@ def _lift(args) -> int:
     st = lifted["status"]
     print(f"{st['commands']} commands in {st['steps']} instructions; stopped: {st['reason']}")
     print(api.report.hardware_loops_line(lifted))
+    if cursors := lifted["program"].get("write_cursors_at_origin"):
+        print("Write cursors given at origin: " + ", ".join(cursors))
     if compiler := lifted.get("compiler"):
         print(f"Bound {compiler['routine']} ({compiler['scope']}) with {len(compiler.get('events', []))} mapped events")
     for a in st["assumptions"]:
@@ -668,9 +673,12 @@ def _check(args) -> int:
     r = api.check(target=args.target, facts=args.facts, elf=args.elf, words=args.words, source=args.source,
                   design=args.design, entry=args.entry, registers=dict(args.set), budget=args.budget,
                   assume_branches=dict(args.assume_branch), place=dict(args.place), buffers=dict(args.buffer))
+    status = 1 if r["findings"] else 2 if r["unresolved"] else 0
     if args.json:
         print(json.dumps(r, indent=1))
-        return 1 if r["findings"] else 0
+        return status
+    for f in r["unresolved"]:
+        print(f"0x{f['pc']:x}  {f['class']:<28} {f['instruction']:<28} unresolved: {f['reason']}")
     for f in r["findings"]:
         ran = f"executed {f['executed']}x" if f["executed"] else "in the code, not reached by the lift"
         print(f"0x{f['pc']:x}  {f['class']:<28} {f['instruction']:<28} {ran}: forbidden by {f['rule']}")
@@ -678,4 +686,4 @@ def _check(args) -> int:
     print(f"{len(r['findings'])} forbidden command(s) in {r['program']} under {r['design']} "
           f"({len(r['forbidden'])} instruction(s) forbidden); the lift saw {lift['commands']} command(s) and "
           f"stopped: {lift['reason']}; {lift['code_words']} code word(s) swept")
-    return 1 if r["findings"] else 0
+    return status

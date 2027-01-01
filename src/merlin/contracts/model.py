@@ -10,7 +10,7 @@ from dataclasses import dataclass, field as dataclass_field
 from .applications import validate_acceptance, validate_workloads
 from .hardware.configuration import check_constants, check_selection
 from .hardware.facts import TRANSFER_DIRECTIONS, TRANSFER_LIMITS, check_storage_ids
-from .hardware.bank_ports import BankPort
+from .hardware.bank_ports import BankPort, RowWriters
 from .hardware.ports import RowPorts
 from .hardware.read_packets import GreedyReads
 from .isa.encoding import validate_modes
@@ -426,17 +426,29 @@ class Design:
                         mapping = self.software.get("elementwise_mappings", {}).get(name, {})
                         if "columns" in mapping and mapping["columns"] != family["elements"]:
                             raise ValueError(f"{engine}: logical vector width disagrees with {name}")
-        if barriers := [m for m in self.isa["instructions"] if "local_barrier" in m]:
+        barriers = [m for m in self.isa["instructions"] if "local_barrier" in m]
+        exchanges = [m for m in self.isa["instructions"] if "lane_exchange" in m]
+        if exchanges or barriers or any("warp_operation" in m for m in self.isa["instructions"]):
             from .hardware.divergence import Warp
             from .hardware.families import read_family
             from .isa.collective import LocalBarrier
+            from .isa.exchange import Exchange
+            from .isa.lane_ops import WarpOp
 
             families = self.software.get("dataflow", {}).get("families", {})
             warps = [w for item in families.values() if isinstance(w := read_family(item), Warp)]
-            if len(warps) != 1 or (limits := warps[0].block) is None or warps[0].leader is None:
-                raise ValueError("local barrier requires a unique warp, block limits and a leader")
-            for mode in barriers:
-                LocalBarrier.read(mode).check(limits, self.isa["xlen"])
+            controls = (WarpOp.read(m) for m in self.isa["instructions"] if "warp_operation" in m)
+            if any(op.conditional for op in controls) and (len(warps) != 1 or warps[0].branch is None):
+                raise ValueError("conditional transfers require a unique warp with a branch policy")
+            if exchanges and len(warps) != 1:
+                raise ValueError("lane exchanges require a unique warp")
+            for mode in exchanges:
+                Exchange.read(mode).check(warps[0].width, self.isa["xlen"])
+            if barriers:
+                if len(warps) != 1 or (limits := warps[0].block) is None or warps[0].leader is None:
+                    raise ValueError("local barrier requires a unique warp, block limits and a leader")
+                for mode in barriers:
+                    LocalBarrier.read(mode).check(limits, self.isa["xlen"])
         seen = set()
         generators = self.application.get("reference_kernels", {})
         if not isinstance(generators, dict):
@@ -485,6 +497,16 @@ class Design:
         programming = self.software["programming"]
         if "bank_port" in programming:
             BankPort.read(programming["bank_port"]).check(self.software["memories"], set(instructions))
+        if "row_writers" in programming:
+            writers = RowWriters.read(programming["row_writers"])
+            writers.bank_rows(self.software["memories"], set(instructions))
+            command = instructions[writers.command]
+            for form in command.get("payloads") or [command]:
+                if not form.get("cases") or any(
+                    len(case["writes"]) != 1 or case["writes"][0]["memory"] != writers.memory
+                    for case in form["cases"]
+                ):
+                    raise ValueError("row writers require a command that writes the declared memory")
         ports = RowPorts.read(self.isa, programming) if "row_ports" in programming else None
         timing = self.software.get("timing")
         if timing is None:

@@ -124,6 +124,8 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
             store_read=1, operand_read=0, result_write=1, shared_accumulator_read=True,
         )
         tile_bytes = cfg.tile * cfg.tile * (nums.BF16.bits // 8)
+        # XLU accepts the next transpose only after the last destination row.
+        transpose = WritebackPool("xlu", 1, self.isa.permutations, default_writes=(cfg.tile,))
         return Execution.tagged(
             self.isa, period=1, ingress="host_run_csr", wait=self.isa["DMA_WAIT_ANY"], ready="dma.transfer",
             halt=Halt(byte_offset=8, mask=1, read="host.csr_read"),
@@ -135,17 +137,17 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
             slot_bytes=tile_bytes, imem_bytes=cfg.imem_bytes,
             frame_bytes=cfg.frame_bytes, frame_guard_bytes=cfg.frame_guard_bytes,
             bank_port=self.bank_port(), row_ports=ports,
-            writeback=(self.vector_slots(),), separate_ports=("i32",), headroom=nums.SCALED_PACK_HEADROOM,
+            writeback=(self.vector_slots(), transpose), separate_ports=("i32",), headroom=nums.SCALED_PACK_HEADROOM,
         )
 
     def interface(self) -> Interface:
         cfg, isa = self.cfg, self.isa
-        dma = TaggedChannel.from_wait(isa, beat_bytes=v.sw.system_bytes, address_bits=PLATFORM.address_bits)
+        dma = TaggedChannel.from_wait(isa, beat_bytes=v.sw.system_bytes, address_bits=PLATFORM.system_address_bits)
         return WordStream(
             port=config.INSTRUCTIONS, image=config.IMAGE, capacity=cfg.imem_bytes, tile=cfg.tile,
             dma=dma, lines=self.line_port(), registers=REGISTERS, scalar="scalar_register", fence=isa["FENCE"],
             array=ARRAY, selector=MXU.engine.name, engines=MXU.engines, variants=MXU.command,
-            conversions=("seed_fp8", "narrow_fp8"), permutations=(isa["VTRPOSE_XLU"],),
+            conversions=("seed_fp8", "narrow_fp8"), permutations=tuple(isa[name] for name in isa.permutations),
             vector=VECTOR_WORDS,
             storage=config.physical_storage(cfg, MXU.engines), sources=config.EFFECT_SOURCES,
         )
@@ -155,26 +157,27 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
         line = v.sw.vmem_line_bytes
         return LinePort(
             load=isa["VLOAD"], store=isa["VSTORE"], row_bytes=line, rows=v.sw.tile,
-            line_slice=cfg.vmem.row_slice(unit_bytes=WORD_BYTES), byte_mask=v.config.VMEM_BYTE_MASK,
+            # DMA accepts VMEM word offsets both with and without the mapped base.
+            line_slice=cfg.vmem.row_slice(unit_bytes=WORD_BYTES), dma_alias=config.VMEM_BASE,
+            byte_mask=v.config.VMEM_BYTE_MASK,
             capacity=v.config.VMEM_LINES, bank_rows=v.sw.vmem_bank_bytes // line,
         )
 
     def vector(self) -> VectorUnit:
         cfg, isa = self.cfg, self.isa
-        lanes = LaneOps.select(isa, isa.vector_operations)
+        lanes = LaneOps.select(isa, (*isa.vector_operations, *isa.permutations))
         return VectorUnit.lanes(
             lanes, width=cfg.tile, rows=cfg.tile, simd=SIMD(cfg.bf16_lanes),
             math=nums.ELEMENTWISE, equations=nums.ROW_EQUATIONS,
-            internal=("exp2", "cube", "log2"), auxiliary=("transpose", "power_of_two"),
-            transpose=isa["VTRPOSE_XLU"], peak_exponent=isa["VREDMAX_BF16"],
-            pack_scaled=isa[lanes.rules["pack_fp8"]], power_of_two=isa["VREDMAX_BF16"],
+            internal=("exp2", "cube", "log2"), auxiliary=("transpose",),
+            composites=("peak_exponent", "pack_scaled", "power_of_two"),
         )
 
     def bank_port(self) -> BankPort:
         cfg = self.cfg
         # In the issue model a DMA books one bank cycle. Its data stays live until completion.
         return BankPort.contiguous(
-            "vmem", cfg.vmem, wrap_scalar=True,
+            "vmem", cfg.vmem, wrap_scalar=True, align_scalar_down=True,
             VLOAD=Occupancy(after=1, cycles=cfg.tile),
             VSTORE=Occupancy(after=VECTOR_TRANSFER_OVERHEAD_CYCLES, cycles=cfg.tile),
             **{op.name: Occupancy(after=1) for op in (*self.isa.loads, *self.isa.stores)},
@@ -200,7 +203,7 @@ class AtlasSoftware(Architecture[AtlasConfig, AtlasISA]):
 
 def systolic_timing(cfg: AtlasConfig) -> IssueTiming:
     """MXU0. Activations travel across the columns while sums travel down the PE stages."""
-    last_stage = (cfg.tile - 1) // cfg.pe_rows_per_stage
+    last_stage = cfg.tile - 1  # PEMesh registers every vertical hop.
     first_result = PRODUCT_START_CYCLES + last_stage + cfg.tile - 1
     return IssueTiming(
         rows=cfg.tile, first_result_cycles=first_result, weight_read_cycles=cfg.tile + last_stage,

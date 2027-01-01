@@ -6,7 +6,7 @@ from examples.designs.vta.spec.isa import VtaISA
 from examples.designs.vta.spec.isa_encoding import VtaEncoding
 from merlin.contracts.hardware.channels import Channel, ChannelTrace, Handshake
 from merlin.contracts.isa.encoding import ReservedBitsError
-from merlin.contracts.isa.fields import bits
+from merlin.contracts.isa.fields import bits, packed
 from merlin.contracts.isa.packets import Packet, PacketPort
 
 
@@ -22,6 +22,16 @@ def test_packet_domain_and_framing() -> None:
             port.unpack(raw)
     with pytest.raises(ValueError, match="ambiguous"):
         PacketPort(8, "little", bits("op", 1, 0), (Packet("a", 0), Packet("b", 0)))
+
+
+def test_word_packing_moves_only_fields_that_cross_the_boundary() -> None:
+    fields = packed(offset=2, word_bits=8, source=3, length=4, count=4)
+    port = PacketPort(16, "big", bits("op", 1, 0), (Packet("fill", 2, fields, ignored="padding"),))
+    values = {"source": 3, "length": 9, "count": 8}
+    assert port.pack("fill", values) == b"\x89\x0e"
+    assert port.unpack(b"\x89\xee") == ("fill", values)
+    with pytest.raises(ValueError, match="word size"):
+        packed(word_bits=8, length=9)
 
 
 def test_vta_memory_packet_and_dependencies() -> None:

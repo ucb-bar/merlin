@@ -81,7 +81,7 @@ def test_other_engine_field_order_and_width_constraints():
 
 def test_live_vector_fields_order_and_arithmetic_width():
     modes = RvvISA().build()
-    assert len(modes) == 53
+    assert len(modes) == 61
     for mode in modes:
         if "vector_transfer" in mode:
             TransferBinding.read(mode)

@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 from merlin.contracts.hardware.families import BlockScaledArray, SystolicArray
+from merlin.contracts.hardware.windows import ResultPanels
 from merlin.contracts.isa.operands import Registers
 from merlin.contracts.isa.rocc import (
     Command,
@@ -104,6 +105,10 @@ def test_latched_product_uses_its_own_operand_constraints():
         mapping(array, "out")
     packed = BlockScaledArray(tile=3, block=8, packing=(2, 1))
     assert packed.packed("sum").tile == (6, 3, 8)
+    folded = replace(packed, panels=ResultPanels(rows=6, columns=5, rows_per_word=2, full_column_groups=True))
+    assert folded.packed("sum", group=2).tile == (6, 30, 8)
+    with pytest.raises(ValueError, match="group size"):
+        folded.packed("sum", group=0)
     with pytest.raises(ValueError, match="packing"):
         BlockScaledArray(tile=3, block=8, packing=(0, 1))
     assert product.load_weights.controls == {"add": "merge", "wide": 1}

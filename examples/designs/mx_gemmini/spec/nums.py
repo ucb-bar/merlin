@@ -13,6 +13,7 @@ from merlin.contracts.formulas import (
     ceil_div,
     maximum,
     negate,
+    select,
 )
 from merlin.contracts.isa.equations import Equations
 from merlin.contracts.isa.rocc_binding import Fields
@@ -152,7 +153,7 @@ class Code:
     @property
     def table_bits(self) -> Formula:
         indexed = all_of(self.format == FP6_LUT.config_code, self.lookup)
-        return FP6.bits * indexed + FP8.bits * (1 - indexed)
+        return select(indexed, FP6.bits, FP8.bits)
 
     def primary_fp8(self, *conditions: Formula) -> Formula:
         """FP8 output can contain sub-byte indices if the codebook remains enabled."""
@@ -167,8 +168,13 @@ def bf16_rows_per_tile(dim: Formula, packed_a: Formula, packed_b: Formula) -> Fo
 
 def scale_rows(tiles_i: Formula, packed_a: Formula) -> Formula:
     """Packed activations take one row each. Other activations share rows in pairs."""
-    paired = ceil_div(tiles_i, 2)
-    return (1 - packed_a) * paired + packed_a * tiles_i
+    return select(packed_a, tiles_i, ceil_div(tiles_i, 2))
+
+
+def output_pitch(*, full: Formula, bf16: Formula, packed: Formula) -> Formula:
+    """Full accumulator readout overrides the configured output format."""
+    v = Symbols()
+    return select(v.full_c, full, select(v.bf16, bf16, packed))
 
 
 class Packing:
@@ -207,21 +213,12 @@ class Packing:
     dim = v.DIM
     bf16_rows_per_tile = bf16_rows_per_tile(dim, v.narrow_act, v.narrow_type)
 
-    # Byte offsets for advancing one tile along I or J. Full C overrides the
-    # format selection. Otherwise exactly one of BF16 and packed codes contributes.
-    full_row = v.full_c * 2 * dim * v.C_stride
-    full_col = v.full_c * dim * dim // 2
-
-    bf16_row = v.bf16 * 4 * dim * v.C_stride
-    bf16_col = v.bf16 * 4 * dim
-
-    packed_row = (1 - v.bf16) * v.quad_nd * dim
-    packed_col = (1 - v.bf16) * dim // 8
-
+    # Byte offsets for advancing one output tile along I or J.
+    row = dim * v.C_stride
     pitches = Equations(
-        quad_nd=v.pair * v.J + (1 - v.pair) * 2 * v.J,
-        C_row_tile=full_row + (1 - v.full_c) * (bf16_row + packed_row),
-        C_col_tile=full_col + (1 - v.full_c) * (bf16_col + packed_col),
+        quad_nd=select(v.pair, v.J, 2 * v.J),
+        C_row_tile=output_pitch(full=2 * row, bf16=4 * row, packed=v.quad_nd * dim),
+        C_col_tile=output_pitch(full=dim * dim // 2, bf16=4 * dim, packed=dim // 8),
         tag_paired=any_of(all_of(v.weight_quad, negate(v.act_quad)), v.shared),
         tag_split=any_of(v.act_quad, v.weight_quad, v.shared),
         P=(1 + v.tag_paired) * v.S,
@@ -234,7 +231,7 @@ class Packing:
         activation_rows = (v.I * cls.dim) << v.narrow_act
         weight_columns = (v.J * cls.dim) << v.narrow_type
         books = maximum(weight_columns >> v.G, 1)
-        repeats = v.lut_per_k_block * groups + (1 - v.lut_per_k_block)
+        repeats = select(v.lut_per_k_block, groups, 1)
         return Equations(
             lut_bits_a=cls.activation.table_bits, lut_bits_b=cls.weight.table_bits,
             act_books=activation_rows >> v.G,
@@ -246,9 +243,12 @@ class Packing:
     scale_groups = v.scale_tiles_j * (1 + v.weight_quad) * lanes // v.sw.scale_block
     grouped_bytes = scale_groups * v.walk_rows * 2 * lanes
     packed_bytes = v.scale_tiles_j // 2 * v.scale_tiles_i * lanes
+    # The row counter wraps at tiles_I - 1. With zero rows and live
+    # columns, the writer can advance past the entire declared window.
+    empty_rows = all_of(v.scale_tiles_i == 0, v.scale_tiles_j != 0)
     scales = Equations(
         walk_rows=scale_rows(v.scale_tiles_i, v.act_quad),
-        walk_bytes=maximum(grouped_bytes, packed_bytes),
+        walk_bytes=select(empty_rows, UNKNOWN, maximum(grouped_bytes, packed_bytes)),
     )
 
 

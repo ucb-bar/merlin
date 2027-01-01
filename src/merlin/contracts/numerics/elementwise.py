@@ -160,6 +160,11 @@ def _check_function(design, name, row):
         raise ValueError(f"{name}: a lane function holds at most {NODES} different expressions")
 
 
+def whole_tile(mapping: dict) -> bool:
+    """Only a bound row count lets a lane mapping consume a partial tile."""
+    return mapping.get("implementation") == "composite" or set(mapping.get("instruction", {})) == {"id"}
+
+
 def validate_elementwise(design, instructions):
     semantics = design.numerics.get("elementwise", {})
     mappings = design.software.get("elementwise_mappings", {})
@@ -211,8 +216,10 @@ def validate_elementwise(design, instructions):
                     or storage["bits"] < formats[semantics[mapping["semantics"]]["format"]]["bits"] + 2):
                 raise ValueError(f"{name}: a sum or a pool needs a memory that holds exact signed sums")
             continue
+        composite = isinstance(mapping, dict) and mapping.get("implementation") == "composite"
+        fields = {"semantics", "columns", "max_rows", "implementation" if composite else "instruction"}
         if (not isinstance(name, str) or not name.isidentifier() or name in design.software["mappings"]
-                or not isinstance(mapping, dict) or set(mapping) != {"semantics", "columns", "max_rows", "instruction"}):
+                or not isinstance(mapping, dict) or set(mapping) != fields):
             raise ValueError(f"{name}: invalid elementwise mapping fields or name")
         if (not isinstance(mapping["semantics"], str) or mapping["semantics"] not in semantics
                 or any(type(mapping[key]) is not int or mapping[key] <= 0 for key in ("columns", "max_rows"))):
@@ -221,6 +228,10 @@ def validate_elementwise(design, instructions):
         operations = arithmetic["operations"]
         if set(operations) & ROWS and mapping["columns"] & (mapping["columns"] - 1):
             raise ValueError(f"{name}: row broadcast requires a power-of-two width")
+        if composite:
+            if arithmetic["rounding"] != "function" or len(operations) != 1:
+                raise ValueError(f"{name}: composite lanes require a single numerical function")
+            continue
         binding = mapping["instruction"]
         if (arithmetic["rounding"] in ("table", "function") or set(operations) <= UNARY
                 or isinstance(binding, dict) and set(binding) == {"id"}):
@@ -228,6 +239,9 @@ def validate_elementwise(design, instructions):
                     or not isinstance(binding["id"], str) or binding["id"] not in instructions):
                 raise ValueError(f"{name}: a direct lane mapping requires one operation and one explicit instruction")
             refuse(forbidden(design), [binding["id"]], f"elementwise mapping {name}")
+            cases = instructions[binding["id"]].get("cases", ())
+            if len(cases) == 1 and (rule := cases[0].get("numerical")) and rule.get("rule") != mapping["semantics"]:
+                raise ValueError(f"{name}: direct mapping disagrees with {binding['id']} arithmetic")
         else:
             if set(operations) - PREDICATES.keys():
                 raise ValueError(f"{name}: cannot mix unary and scalar-immediate operations")

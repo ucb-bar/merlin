@@ -36,4 +36,18 @@ dialect  tests  tools
 
 `machine` generates the machine dialect and its tests from the snapshot alone.
 
+## Check an export against RTL
+
+The snapshot carries the equations. To compare them with CIRCT facts, choose the source package that declares the hardware.
+
+```python
+from pathlib import Path
+from merlin.contracts.isa.command_binding import load_command_binding
+
+source = Path("examples/designs/gemmini/spec")
+target = load_command_binding(Path("out/spec"), Path("out/facts"), reference=source)
+```
+
+Merlin checks all five views and the ordered command binding against the same source revision. The design name and top module in the facts must match the source declaration. Editing the exported files or their receipt cannot give a snapshot its own RTL identity.
+
 Next: [Lint and inspect a design](lint-and-inspect-a-design.md)

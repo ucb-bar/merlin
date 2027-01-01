@@ -2,6 +2,7 @@
 
 from merlin.contracts.formulas import Formula, all_of, any_of
 from merlin.contracts.isa.encoding import Padding
+from merlin.contracts.isa.exchange import Shuffle, Vote
 from merlin.contracts.isa.lane_memory import (
     AccessType,
     Interleave,
@@ -18,6 +19,8 @@ from .isa_encoding import VortexEncoding, imm, offset, rd, rs1, rs2
 
 I8, I16, I32 = AccessType.I8, AccessType.I16, AccessType.I32
 U8, U16 = AccessType.U8, AccessType.U16
+vote = Vote(bit=0)
+shuffle = Shuffle(delta=0, clamp=6, segment=12)
 
 
 class VortexISA(InstructionCatalog):
@@ -59,6 +62,7 @@ class VortexISA(InstructionCatalog):
                 rs1, rs2, id_shift=8, contexts=cfg.warps,
                 drains=("pending", "requests", "stores", "mmu0", "mmu1"),
             )
+            WSYNC     = LaneFence(warp_pending="pending")
 
             WARP_SPLIT     = warp.split(rs1, token=rd)
             WARP_SPLIT_NOT = warp.split(rs1, token=rd, invert=True)
@@ -67,6 +71,19 @@ class VortexISA(InstructionCatalog):
 
         self.equations(Warps, enc.control, enc.split, enc.pred)
 
+        class Exchange:
+            VOTE_ALL  = rd.write(vote.all(rs1))
+            VOTE_ANY  = rd.write(vote.any(rs1))
+            VOTE_UNI  = rd.write(vote.uniform(rs1))
+            VOTE_BAL  = rd.write(vote.ballot(rs1))
+
+            SHFL_UP   = rd.write(shuffle.up(rs1, rs2))
+            SHFL_DOWN = rd.write(shuffle.down(rs1, rs2))
+            SHFL_BFLY = rd.write(shuffle.xor(rs1, rs2))
+            SHFL_IDX  = rd.write(shuffle.index(rs1, rs2))
+
+        self.equations(Exchange, enc.vote, enc.shuffle)
+
 
 def address_space(cfg: VortexConfig) -> LaneSpace:
     """Each warp stripes stack words across consecutive threads below shared memory."""
@@ -74,11 +91,17 @@ def address_space(cfg: VortexConfig) -> LaneSpace:
     word_bytes = 4
     rows = max(1, cfg.line_bytes // (cfg.threads * word_bytes))
     stripe = Interleave(cfg.threads, cfg.stack_bytes, word_bytes=word_bytes, skew=rows)
-    return LaneSpace("global", base=rs1.name, bits=32, windows=(
+    assert cfg.shared_bytes is not None
+    end = cfg.shared_base + cfg.shared_bytes
+    windows: tuple[Window, ...] = (
         Window("io", 0x40, 0x10000, volatile=True),
         Window("global", stack, cfg.shared_base, layout=stripe if cfg.threads > 1 else None),
-        Window("shared", cfg.shared_base, cfg.shared_base + cfg.shared_bytes),
-    ))
+        Window("shared", cfg.shared_base, end),
+    )
+    # The decoder still routes the unused tail locally. Exclude it from ordinary RAM.
+    if cfg.shared_bytes < cfg.shared_aperture:
+        windows += (Window("unbacked", end, cfg.shared_base + cfg.shared_aperture, volatile=True),)
+    return LaneSpace("global", base=rs1.name, bits=32, windows=windows)
 
 
 def memory_order() -> LaneFence:

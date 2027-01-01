@@ -1,5 +1,7 @@
 """Host commands, matrix products and convolution share one row and scale interface."""
 
+from dataclasses import replace
+
 from merlin.contracts import controllers as ctrl
 from merlin.contracts.architecture import (
     Compute,
@@ -27,10 +29,13 @@ from merlin.contracts.formulas import (
     all_of,
     any_of,
     bits,
+    ceil_div,
     implies,
     maximum,
     negate,
+    select,
 )
+from merlin.contracts.hardware.bank_ports import RowWriters
 from merlin.contracts.hardware.families import BlockScaledArray
 from merlin.contracts.hardware.storage import BankedMemory
 from merlin.contracts.programming import MatrixOperands
@@ -57,12 +62,13 @@ class MxGemminiSoftware(SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
     engine = "array"
 
     scratchpad_format = "packed_byte", 8
+    scratchpad_mapping = "contiguous_rows"
     accumulator_format = "bf16", BF16
     # The reservation station compares local rows only. Overlapping host bytes require a fence.
     dma_unordered = ("load", "store")
 
     def compute(self) -> Compute:
-        array = BlockScaledArray(tile=self.cfg.dim, block=SCALE_BLOCK, packing=(2, 2))
+        array = BlockScaledArray(tile=self.cfg.dim, block=SCALE_BLOCK, packing=(2, 2), panels=self.cfg.windows.panels)
         loop = self.matrix_port()
         fp8 = loop.bind("projection", array.native(nums.FP8_PRODUCT), retained=("rhs",))
         if not self.cfg.mixed_products:
@@ -70,7 +76,7 @@ class MxGemminiSoftware(SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
 
         fp4 = loop.bind("matmul_fp4", array.packed(nums.FP4_PRODUCT))
         fp6 = loop.bind(
-            "matmul_fp6_lut", array.packed(nums.LUT_PRODUCT),
+            "matmul_fp6_lut", array.packed(nums.LUT_PRODUCT, group=nums.NATIVE_BOOK.group_size),
             state={"load_activation_codebooks": self.isa["MX_LOAD_LUT"]},
             settings=self.isa.matrix.settings("bind_weight_codebooks"),
         )
@@ -88,6 +94,11 @@ class MxGemminiSoftware(SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
         return Execution.fenced(
             self.isa, ingress="rocc_ready_valid", source=config.STORE_ORDER,
             selectors=IssueSelectors(("load", "execute", "store", "vector"), source=config.ISSUE),
+            # Scratchpad.scala arbitrates one write per bank. The fused unit adds a fifth pipeline stage.
+            row_writers=RowWriters(
+                "VPU_EXEC", "scratchpad", units=config.VPU_UNITS, depth=8, stall_at=4, in_flight=5,
+                interlock_read_banks=True,
+            ),
             ordered=ordered,
             dispatched=codebooks,
             visibility="Fence before host observation. Bind the selected MX hardware and platform completion event.",
@@ -214,7 +225,8 @@ GEOMETRY = Equations(
     DIM=sw.mesh_dim,
     dma_bytes=Formula.constant(HOST_DMA.max_bytes),
     addr_bits=Formula.constant(config.ADDRESS_BITS),
-    acc_bytes=v.config.ACCUMULATOR_ROW_BYTES // v.DIM,
+    # Bias DMA counts lanes. A folded accumulator word can span several tiles.
+    acc_bytes=Formula.constant(config.ACCUMULATOR_LANE_BYTES),
 )
 BLOCKS = Equations(
     block_len=maximum(v.dma_bytes // (v.DIM * size.operand), 1),
@@ -222,9 +234,11 @@ BLOCKS = Equations(
 )
 
 # The host can fill the whole table. A loop fetch targets one half at a time.
-TABLES = ctrl.PackedTable(entries=FP6_TABLE.entries, beat_bytes=SCALE_WORD_BYTES, count_bits=7, null_disables=True)
+TABLES = ctrl.PackedTable(entries=FP6_TABLE.entries, beat_bytes=SCALE_WORD_BYTES, count_bits=7, null_disables=False)
 FULL_TABLES = TABLES.buffer(tables=v.config.CODEBOOK_TABLES, entry_bits=FP6_TABLE.entry_bits)
-HALF_TABLES = TABLES.buffer(tables=v.config.CODEBOOKS_PER_HALF, entry_bits=FP6_TABLE.entry_bits)
+HALF_TABLES = replace(TABLES, null_disables=True, address_bits=config.PHYSICAL_BITS).buffer(
+    tables=v.config.CODEBOOKS_PER_HALF, entry_bits=FP6_TABLE.entry_bits,
+)
 
 
 class Readout:
@@ -242,26 +256,29 @@ class Readout:
     direct = Equations(host, scale_walk, paired=negate(v.act_quad), P=(1 + v.paired) * v.S)
 
     rows = ctrl.InterleavedRows(width=Bytes(v.beat), pitch=Bytes(v.P))
-    scales = ctrl.Sideband("requantizer scales", v.scale_base, Bytes(v.walk_bytes), config.SCALE_DMA_BYTES)
+    scales = ctrl.Sideband(
+        "requantizer scales", v.scale_base, Bytes(v.walk_bytes), config.SCALE_DMA_BYTES,
+        address_bits=config.PHYSICAL_BITS, cursor_reset=window.counter_reset,
+    )
 
 
 class ScaleWindow:
     """An executing managed product replaces the scale window. Other launches keep it."""
 
     current = Readout.window
-    config = MxGemminiEncoding.ScaleMemory.configure
+    layout = MxGemminiEncoding.ScaleMemory.configure
     group = Equations(G=bits(current.lut_log2_rows, 0, LUT_GROUP_BITS))
 
     managed = all_of(v.scale_managed, v.executes)
-    retained = 1 - managed
+    # The command emitted by a managed product sets the base to zero.
     selected = Equations(
-        scale_base=retained * current.dram,
-        scale_tiles_i=managed * config["i"].truncate(v.I) + retained * current.i,
-        scale_tiles_j=managed * config["j"].truncate(v.J) + retained * current.j,
+        scale_base=select(managed, 0, current.dram),
+        scale_tiles_i=select(managed, layout["i"].truncate(v.I), current.i),
+        scale_tiles_j=select(managed, layout["j"].truncate(v.J), current.j),
     )
 
     load = MxGemminiEncoding.ScaleMemory.load_scales
-    port = ctrl.PitchedPlane(load["dram"], load["pitch"], load["rows"])
+    port = ctrl.PitchedPlane(load["dram"], load["pitch"], load["rows"], address_bits=config.PHYSICAL_BITS)
     lhs = ctrl.ScalePlane("A scales", v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded)
     rhs = ctrl.ScalePlane("B scales", v.B_scale, shift=v.narrow_type, when=v.scale_managed)
 
@@ -290,13 +307,15 @@ class MatrixLoop(ctrl.Sequencer):
         ScaleWindow.port, rows=v.scale_rows, beat_bytes=SCALE_WORD_BYTES,
         lhs=ScaleWindow.lhs, rhs=ScaleWindow.rhs,
     )
-    active = (*domain.nonempty, negate(v.resadd), negate(v.kmix), negate(v.akmix))
+    active = (*domain.nonempty, negate(v.resadd), negate(v.kmix), negate(v.akmix), v.store_aligned)
     when = all_of(*active, negate(v.layernorm))
-    # A table address forces packed indices even when CONFIG names a byte operand.
-    # Use the configured product only when neither port changes its interpretation.
+    # A table address forces packed indices. The bias loader and both store paths
+    # must also agree with the launch before we can use the product.
     product_when = all_of(
         implies(v.A_lut != 0, all_of(v.uselut, v.fmt_a == nums.FP6_LUT.config_code)),
         implies(v.B_lut != 0, all_of(v.uselut, v.fmt_w == nums.FP6_LUT.config_code)),
+        implies(v.loads_D, v.bias_width_matches),
+        implies(any_of(v.stores_C, v.stores_spad), v.pad_J + v.pair_pad < v.DIM),
     )
     overwrites = ctrl.invalidates(
         (v.CONFIG_SCALE_MEM, all_of(v.executes, v.scale_managed)),
@@ -344,6 +363,10 @@ class MatrixLoop(ctrl.Sequencer):
             Packing.pairing,
             self.output.geometry(self.registers.bounds.pad_i),
             Packing.pitches,
+            # LdD steps by low_d. MVIN3 transfers the width selected in its own stream.
+            bias_width_matches=v.low_d == self.load_port("MVIN3").flag("shrunk"),
+            # Even at C = 0 the store controller checks the group before returning idle.
+            store_aligned=any_of(v.skip_store, self.fold == 1, self.output.column_groups % self.fold == 0),
             layernorm=any_of(v.activation == 2, v.activation == 4),
         )
         return Stage(equations=Equations(mixed, SKIP.decode(prefix="skip_"), Readout.host, layout, BLOCKS))
@@ -358,7 +381,7 @@ class MatrixLoop(ctrl.Sequencer):
         MVIN, MVIN2, MVIN3 = self.load_ports("MVIN", "MVIN2", "MVIN3")
         A = lhs.via(MVIN, transpose=v.transpose_a)
         B = rhs.via(MVIN2, transpose=v.transpose_b, trim=False)
-        D = bias.via(MVIN3, requires=v.low_d == MVIN3.flag("shrunk"))
+        D = bias.via(MVIN3, requires=v.bias_width_matches)
 
         panels = self.domain.loads(A @ B + D)
         return panels.fetch(
@@ -381,7 +404,7 @@ class MatrixLoop(ctrl.Sequencer):
 
     def store(self) -> Stage:
         # The store footprint has its own guard. Its bounds depend on I and J.
-        valid = all_of(v.I > 0, v.J > 0, negate(v.resadd), negate(v.layernorm))
+        valid = all_of(v.I > 0, v.J > 0, negate(v.resadd), negate(v.layernorm), v.store_aligned)
         second_beat = all_of(v.stores_C, v.tag_split, v.apart)
         write_scales = all_of(any_of(v.stores_C, v.stores_spad), negate(v.bf16))
         return self.output.store(
@@ -404,8 +427,11 @@ class MatrixLoop(ctrl.Sequencer):
         v.DIM == 16, *Packing.matching_primary, negate(v.reuse_tiled), negate(v.layernorm),
         any_of(v.fmt_w == nums.FP4_QUAD.config_code, fp8_group),
     )
+    # A quad product occupies DIM rows. Four single products share the same space.
+    sums = Rows(v.I * v.J * select(v.narrow_type, v.DIM, v.DIM // 4))
     local_rows = (
         *resident.reads(requires=local_product),
+        ctrl.RowUse.capacity("accumulator", sums, requires=all_of(local_product, full_groups)),
         domain.write(
             LOCAL.backing, start=Rows(v.c_spad_row), per_tile=Packing.bf16_rows_per_tile,
             when=v.stores_spad, requires=all_of(local_product, full_groups, v.bf16, negate(v.full_c)),
@@ -464,23 +490,29 @@ class ConvolutionLoop(ctrl.Sequencer):
     when = sweep.nonempty
     overwrites = ctrl.invalidates((v.CONFIG_CMD.load, sweep.configured))
 
+    # LoopConv advances by the unpadded width. ExecuteController interprets
+    # the low address bits as lane selectors. A second raster row must
+    # therefore start on a tile boundary to prove a distinct accumulator.
+    raster_rows = v.batches * v.orows * ceil_div(v.pochs, v.DIM)
+    slot_rows = v.config.ACCUMULATOR_ROWS // config.CONV_SLOTS
+    product_when = all_of(
+        any_of(raster_rows == 1, raster.tail == 0),
+        raster_rows * v.ocols <= slot_rows,
+    )
+
     def inputs(self) -> ctrl.LoopInputs:
         loop = self.registers
         image, tile, kernel = loop.image, loop.tile, loop.kernel
         layout, inputs, outputs = loop.strides, loop.inputs, loop.outputs
 
-        return ctrl.LoopInputs(
-            shape={
-                # Host tensors and filter geometry
-                "batch_size": image.batch,
-                "in_rows": image.input_rows, "in_cols": kernel.input_cols, "in_channels": image.input_channels,
-                "out_rows": image.output_rows, "out_cols": image.output_columns, "out_channels": image.output_channels,
-                "kernel_dim": tile.kernel_size, "stride": image.stride, "padding": image.padding,
-                # Spatial and reduction tiles
-                "batches": tile.batches, "orows": layout.output_rows, "ocols": layout.output_cols, "pochs": tile.channels,
-                "krows": kernel.kernel_rows, "kcols": kernel.kernel_cols, "kchs": kernel.kernel_channels,
-            },
-            addresses={"input": inputs.input, "weights": outputs.weights, "bias": inputs.bias, "output": outputs.output},
+        return self.sweep.inputs(
+            batch_size=image.batch,
+            in_rows=image.input_rows, in_cols=kernel.input_cols, in_channels=image.input_channels,
+            out_rows=image.output_rows, out_cols=image.output_columns, out_channels=image.output_channels,
+            kernel_dim=tile.kernel_size, stride=image.stride, padding=image.padding,
+            tile=(tile.batches, layout.output_rows, layout.output_cols, tile.channels),
+            reduction=(kernel.kernel_rows, kernel.kernel_cols, kernel.kernel_channels),
+            activation=inputs.input, weights=outputs.weights, bias=inputs.bias, output=outputs.output,
             strides={
                 "in_stride": layout.input_stride, "weight_stride": layout.weight_stride, "out_stride": layout.output_stride,
             },

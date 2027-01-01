@@ -283,6 +283,14 @@ def _wait(trace, name, rule):
     pending = {first: [], second: []}
     expected = dict(rule["initial"])
     writers = dict.fromkeys(expected)
+    slots = rule.get("ring_slots")
+    launches = []
+
+    def retire(port):
+        if trace.send(name, channel=port)["issues"] != pending[port]:
+            raise ValueError("wait retired the wrong transfers")
+        pending[port] = []
+
     for port, value in ((first, None), (second, 7), (first, 11)):
         if value is not None:
             for source in sources:
@@ -296,6 +304,14 @@ def _wait(trace, name, rule):
                     expected[key] = value if field in registers else fields[field]
                     writers[key] = event["step"]
         for issue in rule["issues"]:
+            if slots:
+                if pending[port]:
+                    retire(port)
+                if len(launches) >= slots:
+                    owner, step = launches[-slots]
+                    if step in pending[owner]:
+                        retire(owner)
+                launches.append((port, len(trace.events)))
             pending[port].append(len(trace.events))
             observed = trace.send(issue, channel=port)
             for key, actual in observed["values"].items():
@@ -303,9 +319,8 @@ def _wait(trace, name, rule):
                     raise ValueError(f"{issue}: stale setting {key}")
             if observed["unset"]:
                 raise ValueError(f"{issue}: missing initial setting")
-    for port, expected in ((first, pending[first]), (first, []), (second, pending[second])):
-        if trace.send(name, channel=port)["issues"] != expected:
-            raise ValueError("wait retired the wrong transfers")
+    for port in (first, first, second):
+        retire(port)
 
 
 def controllers(isa, words):

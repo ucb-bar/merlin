@@ -1,4 +1,4 @@
-"""Independent input and observable output obligations on integer register views."""
+"""Independent inputs and observable outputs on register views."""
 
 from dataclasses import replace
 
@@ -13,6 +13,7 @@ from merlin.contracts.isa.rv32 import (
     InstructionCatalog,
     InstructionFamily,
     InstructionForm,
+    RegisterBankEncoding,
 )
 from merlin.contracts.isa.vector_ops import MapLanes
 from merlin.contracts.kernels import Kernel, kernels
@@ -25,6 +26,29 @@ from merlin.verification.vector_registers import VectorRegisters
 
 def form(design, name):
     return next(m for m in design.isa["instructions"] if m["id"] == name)
+
+
+def test_register_equation_binds_source_order_and_rounding():
+    bank = RegisterBankEncoding("pixels", count=8)
+    z, x, y = bank.write(9, 7, name="z"), bank.read(12, 10, name="x"), bank.read(15, 13, name="y")
+    layout = InstructionForm(0x55, (z, x, y), width=16)
+    _, difference, _ = lane_arithmetic(Axis("pixel", 4), "float32", policy="fp32_rne")
+
+    class Pixels:
+        DELTA = difference
+
+    isa = InstructionCatalog()
+    with pytest.raises(ValueError, match="source order"):
+        isa.equations(Pixels, Commands.by(replace(layout, operands=(z, y, x)), "opcode", DELTA=0x55))
+    isa.equations(Pixels, Commands.by(layout, "opcode", DELTA=0x55))
+    mapped, = Kernel.pointwise(isa)
+    assert mapped.equation == difference and mapped.registers == ("x", "y", "z")
+
+    design = load_design("examples/designs/muon/spec")
+    indexed = design.software["indexed"]
+    indexed["fmadd_s"]["equation"] = indexed["fmadd_s_dyn"]["equation"]
+    with pytest.raises(ValueError, match="disagrees with the register equation"):
+        design.validate()
 
 
 def test_variant_retains_vector_equation_without_a_mnemonic_convention():

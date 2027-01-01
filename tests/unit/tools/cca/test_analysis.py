@@ -35,6 +35,15 @@ def _candidate():
                   _event(3, load=True), _event(4, read=True)])
 
 
+def test_scalar_store_invalidates_only_the_overlapping_local_copy():
+    candidate = _candidate()
+    store = {"pc": 7, "memory": "banked", "rows": [20, 21]}
+    candidate["events"][2]["local_writes_since_previous"] = [store]
+    assert analyze(candidate)["observations"]
+    store["rows"] = [19, 20]
+    assert not analyze(candidate)["observations"]
+
+
 def test_identifies_expert_reuse_with_different_host_and_local_addresses():
     expert = _lift([_event(0, load=True, address=1024, row=40), _event(1, read=True, row=40),
                     _event(2, read=True, row=40)], address=1024)

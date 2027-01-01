@@ -352,9 +352,9 @@ class TableLoad:
                         tables.append(table)
         base, count, width, bits = table_fields(tables, form.name, self.table.entries)
         fields = Fields(form.registers)
-        conditions = table_conditions(case["when"], fields, width, bits)
+        conditions = table_conditions(case["when"], fields, width, bits, count=count)
         transfer = self.table.read(self.label, fields[base], fields[count], fields[width])
-        reads = footprint(transfer, requires=all_of(fields[count] > 0, *conditions))
+        reads = footprint(transfer, requires=all_of(*conditions))
         bus.commands.add("load", command, reads=reads)
 
 
@@ -376,21 +376,27 @@ def table_fields(tables: list[Record], name: str, entries: int) -> tuple[str, st
     return layouts.pop()
 
 
-def table_conditions(terms: list[object], fields: Fields, width: str, bits: int) -> list[Formula]:
+def table_conditions(terms: list[object], fields: Fields, width: str, bits: int, *, count: str | None = None) -> list[Formula]:
     """Translate only the supported activation conditions. Never drop an unknown predicate."""
-    flags: list[Formula] = []
+    guards = [fields[count] > 0] if count is not None else []
     matched = False
     for term in terms:
         match term:
             case [["this", str(key)], False]:
-                flags.append(negate(fields[key]))
+                guards.append(negate(fields[key]))
+            case [["this", str(key)], True] if key == count:
+                continue  # The footprint already requires a positive table count.
+            case [["==", ["low", ["this", str(key)], int(low)], 0], True] if 0 < low <= 64:
+                guards.append(fields[key] % (1 << low) == 0)
+            case [["<=", ["+", ["this", str(base)], ["*", ["this", str(n)], int(size)]], int(end)], True] if n == count:
+                guards.append(fields[base] + fields[n] * size <= end)
             case [["==", ["this", str(key)], int(value)], True] if key == width and value == bits:
                 matched = True
             case _:
                 raise ValueError("unsupported table configuration predicate")
     if not matched:
         raise ValueError("expected table entry width guard")
-    return [fields[width] == bits, *sorted(flags, key=str)]
+    return [fields[width] == bits, *sorted(guards, key=str)]
 
 
 @dataclass(frozen=True)

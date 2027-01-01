@@ -33,6 +33,10 @@ class WarpTrace:
     def __init__(self, registers: LaneRegisters, active: int):
         if registers.warp.width > registers.xlen:
             raise ValueError("active mask wider than a control register")
+        widths = {mode["width"] for mode in registers.modes}
+        if len(widths) != 1 or (bits := widths.pop()) % 8:
+            raise ValueError("expected one byte-aligned instruction width")
+        self.stride = bits // 8
         self.cpu = registers
         self.trace = MaskTrace(registers.warp, active)
         self._frames: list[_Frame] = []
@@ -47,11 +51,16 @@ class WarpTrace:
     def active(self) -> int:
         return self.trace.active
 
+    def check_pc(self, pc: int) -> None:
+        if type(pc) is not int or not 0 <= pc < 1 << self.cpu.xlen:
+            raise ValueError("expected a byte address")
+        if pc % self.stride:
+            raise ValueError("unaligned instruction address outside fixed-word replay")
+
     def issue(self, word: int, pc: int) -> LaneUpdate | ControlStep:
         if not self.active:
             raise ValueError("no active threads")
-        if type(pc) is not int or not 0 <= pc < 1 << self.cpu.xlen:
-            raise ValueError("expected a byte address")
+        self.check_pc(pc)
         name, fields = decode(self.cpu.modes, word)
         if name not in self._controls:
             return self.cpu.step(word, self.active)
@@ -84,7 +93,6 @@ class WarpTrace:
 
         marker = redirect = None
         if isinstance(action, WarpOp):
-            width = mode["width"] // 8
             bits = self.cpu.xlen
             result = before
             if action.spawns:
@@ -93,11 +101,17 @@ class WarpTrace:
                 result = (pc + displacement(mode, fields)) % (1 << bits)
             elif action != WarpOp.ACTIVE:
                 base = leader(reads[0]) if action == WarpOp.INDIRECT else pc
-                if not action.conditional or action.taken(leader(reads[0]), leader(reads[1]), bits):
+                taken = True
+                if action.conditional:
+                    # Require both operands in every participating lane, even after a true vote.
+                    lanes = warp.branch_lanes(before)
+                    votes = tuple(action.taken(source(reads[0], i), source(reads[1], i), bits) for i in lanes)
+                    taken = any(votes)
+                if taken:
                     redirect = (base + displacement(mode, fields)) % (1 << bits)
-                    if redirect % width:
+                    if redirect % self.stride:
                         raise ValueError(f"{name}: unaligned control target is outside the fixed-word replay")
-                result = (pc + width) % (1 << bits)
+                result = (pc + self.stride) % (1 << bits)
             if writes:
                 port, = writes
                 index = fields[port["field"]]
@@ -132,7 +146,7 @@ class WarpTrace:
             else:
                 prior = vector(writes[0]) if writes else ()
                 saved = self.trace.split(selected)
-                resume = (pc + mode["width"] // 8) & ((1 << self.cpu.xlen) - 1)
+                resume = (pc + self.stride) & ((1 << self.cpu.xlen) - 1)
                 self._frames.append(_Frame(saved, resume, bool(writes)))
                 if writes:
                     marker = saved

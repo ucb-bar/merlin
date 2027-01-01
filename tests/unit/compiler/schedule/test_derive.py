@@ -1,7 +1,6 @@
 """A machine and block geometry from each shared design description, and their refusals."""
 
 import json
-from copy import deepcopy
 from pathlib import Path
 
 from tests.assertions import raises
@@ -17,6 +16,12 @@ DESIGNS = Path(__file__).resolve().parents[4] / "examples" / "designs"
 
 def machine(name, facts=None):
     return from_design(load_design(DESIGNS / name / "spec"), facts)
+
+
+def unpartitioned():
+    design = load_design(DESIGNS / "mx_gemmini" / "spec")
+    design.software["memories"]["accumulator"]["banks"] = None
+    return design
 
 
 def test_row_addressed_stationary_design_projects_to_a_block_geometry():
@@ -40,13 +45,11 @@ def test_design_without_an_accumulator_store_is_refused_by_the_block_schedule():
 
 
 def test_undeclared_compute_organization_and_banks_stay_unknown(tmp_path):
-    # MX-Gemmini retains the weights of its weight-stationary mesh (ConfigsMx.scala Dataflow.WS, LoopMatmul.scala
-    # preloads B and streams A); its accumulator partition stays undeclared
-    m = machine("mx_gemmini")
+    design = unpartitioned()
+    m = from_design(design)
     assert (m.array_edge, [(u.quantity, u.where) for u in m.unknowns]) == (16, [("memory.banks", "accumulator")])
     assert geometry_from_machine(m).block == 16
     # Without the retained operand, the name of the loop instruction is no evidence of a stationary mesh.
-    design = load_design(DESIGNS / "mx_gemmini" / "spec")
     projection = design.software["mappings"]["projection"]
     del projection["indexing"], projection["retained_inputs"]
     m = from_design(load_design(write_design(design, tmp_path / "spec")), None)
@@ -91,12 +94,15 @@ def test_rtl_storage_banks_agree_disagree_or_stay_unknown():
     # an undeclared partition is taken from the RTL when one RTL word is one row
     scales = ("storage.ScalingFactorMem.subs", "storage", storage(1, 8, 128, 128))
     acc = "storage.AsymmetricTwoPortSyncMem.banks"
-    derived = machine("mx_gemmini", scaled_facts(scales, (acc, "storage", storage(4, 1, 128, 1024))))
+    four = scaled_facts(scales, (acc, "storage", storage(4, 1, 128, 1024)))
+    with raises(GeometryDisagreement, contains=("declares 2 banks", "4 arrays of 128 rows")):
+        machine("mx_gemmini", four)
+    derived = from_design(unpartitioned(), four)
     assert (derived.memory("accumulator").banks, derived.memory("accumulator").rows_per_bank) == (4, 128)
     assert derived.provenance["memory.accumulator.banks"] == f"rtl:{acc} (4 instance(s) x 1 bank(s) x 128 x 1024 bits)"
     assert ("memory.banks", "accumulator") not in {(u.quantity, u.where) for u in derived.unknowns}
     # a word held by memories side by side is still one word: one row per word, the instances the banks
-    sliced = machine("mx_gemmini", scaled_facts(scales, (acc, "storage", storage(2, 1, 256, 1024, slices=2))))
+    sliced = from_design(unpartitioned(), scaled_facts(scales, (acc, "storage", storage(2, 1, 256, 1024, slices=2))))
     assert (sliced.memory("accumulator").banks, sliced.memory("accumulator").rows_per_bank) == (2, 256)
     assert sliced.provenance["memory.accumulator.banks"] == (
         f"rtl:{acc} (2 instance(s) x 1 bank(s) x 256 x 1024 bits, each word 2 memories side by side)")
@@ -120,7 +126,7 @@ def test_named_memory_binds_by_identity_even_without_a_source_label():
 
 
 def test_unnamed_storage_requires_unique_authored_geometry():
-    design = deepcopy(load_design(DESIGNS / "mx_gemmini" / "spec"))
+    design = unpartitioned()
     design.software["memories"]["accumulator"].pop("rtl_fact")
     scales = ("storage.ScalingFactorMem.subs", "storage", storage(1, 8, 128, 128))
     match = ("storage.acc", "storage", storage(2, 1, 256, 1024))

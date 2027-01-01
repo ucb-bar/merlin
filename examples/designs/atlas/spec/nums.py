@@ -24,7 +24,7 @@ from merlin.contracts.numerics.rows import (
 )
 from merlin.contracts.views import Numerics, Record
 
-from .config import CONFIG, TILE_WIDTHS
+from .config import CONFIG, TILE
 
 E4M3 = Float(e=4, m=3, name="fp8.e4m3.raw")
 FP32 = Float(e=8, m=23, name="fp32.raw")
@@ -59,7 +59,7 @@ class AtlasMath:
     tile: int
 
     def __post_init__(self) -> None:
-        if type(self.tile) is not int or self.tile not in TILE_WIDTHS:
+        if type(self.tile) is not int or self.tile != TILE:
             raise ValueError("no numerical profile for this tile width")
 
     @property

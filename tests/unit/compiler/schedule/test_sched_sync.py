@@ -318,6 +318,19 @@ def test_the_sync_vocabulary_is_closed_and_the_discharging_set_is_one():
         Sync(instr="x", orders="fence")
 
 
+def test_out_of_order_wait_can_leave_the_next_ring_slot_busy_across_a_loop():
+    wait = Sync("drain", "completion", scope="tag", producers=("fetch",), ring_slots=3)
+    machine = replace(_machine("explicit"), syncs=(wait,))
+
+    def check(count):
+        body = (call("fetch", tag=7), loop("i", count, call("fetch", tag=1), call("drain", tag=1)),
+                call("drain", tag=7))
+        return check_sync(CommandSchedule("fetch_loop", ARG, body), machine)
+
+    assert check(2).ok
+    assert "ring slot 0" in check(3).problems[0]
+
+
 def test_command_effect_wait_checks_channel_and_issuing_instruction():
     from merlin.compiler.schedule.commands.verify import _wrong_kind_of_wait
 

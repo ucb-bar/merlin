@@ -65,3 +65,18 @@ def test_direct_arithmetic_checks_links_and_leaves_orientation_local():
         direct_lanes(rules, "flip", flip="blend")
     with pytest.raises(ValueError, match="unknown"):
         direct_lanes(rules, multiply="wrong")
+
+
+def test_column_sum_starts_at_positive_zero_and_rounds_only_on_exit():
+    import numpy as np
+
+    from merlin.verification.command_stream import Abstained
+    from merlin.verification.tile_numerics import evaluate
+
+    # Each addition of 1/512 would round away in BF16. Together they exceed half an ulp.
+    x = np.array([[0x8000, 0x3f80]] + 3 * [[0x8000, 0x3b00]], dtype=np.uint16)
+    for mode, result in (("truncate", 0x3f80), ("nearest_even", 0x3f81)):
+        row = lane("column_sum_f32_sequential", rounding=mode)
+        assert evaluate({}, row, [x], x.shape).tolist() == [[0, result]] * len(x)
+    with pytest.raises(Abstained, match="rounding"):
+        evaluate({}, lane("column_sum_f32_sequential"), [x], x.shape)

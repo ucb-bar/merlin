@@ -369,13 +369,14 @@ def product_trace(job, choice, tools, design, params, *, timeout, evidence=None,
         issued = [(e["pc"], e["insn"]) for e in trace.events if e["op"] == "rocc"]
         if trace.error or not trace.returned or retired != issued:
             raise ValueError("forward trace and retired accelerator instructions disagree")
-        return product_flow(spec, trace, evidence=evidence, loads=loads)
+        return trace
 
-    proof = _run_trace(job.outcome, scope, tools, job.target, design, timeout, inspect,
+    # Finish the numerical check before judging how the program produced its outputs.
+    trace = _run_trace(job.outcome, scope, tools, job.target, design, timeout, inspect,
                        choice=choice, isa=job.isa)
     if not timed:  # it raises for a wrong output
         job.outcome.passed = True
-    return proof
+    return product_flow(spec, trace, evidence=evidence, loads=loads)
 
 
 def product_flow(spec, trace, *, evidence=None, loads=False):
@@ -454,6 +455,8 @@ def product_flow(spec, trace, *, evidence=None, loads=False):
             readouts += int(carries)
     direct = sum(any(lo <= address < hi for lo, hi in outputs) for address in host)
     proof.update(product_readouts=readouts, host_reads=reads, direct_output_bytes=direct)
+    if not commands:
+        raise ValueError("forward() issued no accelerator command")
     if not readouts or not (reads or direct):
         raise ValueError("no product row reached a readout consumed by the host or a returned buffer")
     return proof

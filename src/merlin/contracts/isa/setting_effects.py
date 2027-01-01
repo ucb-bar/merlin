@@ -52,6 +52,7 @@ def validate(isa: Record, memories: Iterable[str]) -> None:
         elif rule["kind"] == "load_plane":
             inputs = {rule[k] for k in ("selector", "base", "width", "pitch", "rows", "start", "gated")}
             if (not inputs <= fields or not rule["planes"] or len(set(rule["planes"])) != len(rule["planes"])
+                    or type(rule.get("address_bits")) is not int or not 0 < rule["address_bits"] <= 64
                     or not 0 < rule["alignment"] <= rule["capacity"]):
                 raise ValueError(f"{name}: invalid plane layout")
             if acquire := rule.get("acquire"):

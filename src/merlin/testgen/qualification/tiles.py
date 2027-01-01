@@ -14,7 +14,11 @@ from merlin.contracts.hardware.tiles import TileGeometry, TileIssue
 from merlin.contracts.model import Design
 from merlin.contracts.views import Record
 from merlin.verification.tiles import TileTrace, VectorIssueError
-from merlin.verification.vector_registers import VectorRegisters
+from merlin.verification.vector_registers import (
+    VectorFile,
+    VectorRegisters,
+    VectorState,
+)
 
 from .indexed import evaluate
 
@@ -97,18 +101,26 @@ def qualify_tile_words(geometry: TileGeometry) -> Record:
             return
         rules = enc.setup
         mode, fmt = rules.signed if signed else rules.readout
-        precision = rules.precision.encode(mode=2, format=3, result=4)
+        precision = rules.precision.encode(mode=2, format=3, result=0)
         events = [(precision, {2: mode, 3: fmt})] * setup
         events.append((rules.columns.encode(result=4, request=2), {2: edge}))
         if signed:
-            events.append((rules.rows.encode(result=4, request=2), {2: edge}))
-            events.append((rules.depth.encode(result=4, request=2), {2: 1}))
+            events.append((rules.rows.encode(result=5, request=2), {2: edge}))
+            events.append((rules.depth.encode(result=6, request=2), {2: 1}))
         trace.configure_words(tuple(events))
+        if state := trace.vectors.state:
+            mode_group = trace.inputs if signed else trace.output
+            if not state.setting or state.setting.mode != mode_group or state.setting.length != edge:
+                raise ValueError("tile setup did not set the vector length and register group")
+            if state.scalars.get(4) != edge or signed and (state.scalars.get(5), state.scalars.get(6)) != (edge, 1):
+                raise ValueError("tile setup did not return the effective extents")
         words.extend(word for word, _ in events)
 
     cases = []
     for slot in unit.slots:
-        trace = TileTrace(geometry)
+        mode = geometry.vector
+        live = unit.issue == TileIssue.VECTOR_COLUMNS
+        trace = TileTrace(geometry, VectorFile(mode.engine, mode.register_bits, VectorState()) if live else None)
         words: list[int] = []
         right = unit.operand_registers
         last = edge - 1
@@ -147,7 +159,8 @@ def qualify_tile_words(geometry: TileGeometry) -> Record:
             trace.issue(words[-1], {})
         cases.append({"slot": slot, "words": words, "selector": selector, "last_element": result[-1]})
     return {"status": "checked_cpu", "scope": "canonical_data_words", "cases": cases,
-            "setup_words_checked": enc.setup is not None, "device_executed": False}
+            "setup_words_checked": enc.setup is not None, "device_executed": False,
+            "vector_setup_checked": unit.issue == TileIssue.VECTOR_COLUMNS}
 
 
 def qualify_tiles(geometry: TileGeometry) -> Record:
@@ -177,6 +190,14 @@ def qualify_tiles(geometry: TileGeometry) -> Record:
                       "cases": cases, "encoding_checked": False}
     if unit.encoding:
         result["data_words"] = qualify_tile_words(geometry)
+    if unit.row_writes:
+        writes = geometry.write_groups(0, 0, edge)
+        result["row_writeback"] = {
+            "scope": "full row to register zero, cycles from each accepted group to its write",
+            "latency_by_row": [geometry.write_groups(0, row, edge)[0].latency for row in range(edge)],
+            "unreserved_groups": [i for i, group in enumerate(writes) if not group.reserved],
+            "untracked_groups": [i for i, group in enumerate(writes) if not group.tracked],
+        }
     if unit.panel_reads:
         probes = []
         for right in (0, 1):

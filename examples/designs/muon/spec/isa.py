@@ -12,13 +12,16 @@ from merlin.contracts.isa.lane_memory import (
 from merlin.contracts.isa.lane_ops import WarpControl, WarpOp
 from merlin.contracts.isa.rv32 import InstructionCatalog
 
-from .config import CONFIG
-from .isa_encoding import MuonEncoding, imm, offset, rd, rs1, rs2
+from .config import CONFIG, PORT_BITS, SHARED_BASE, SHARED_BYTES
+from .isa_encoding import MuonEncoding, imm, offset, rd, rs1, rs2, rs3
+from .nums import Binary32, fp32
 
-external = LaneMemory(LaneSpace("global", base=rs1.name, bits=32))
-shared = LaneMemory(LaneSpace("shared", base=rs1.name, bits=32))
+external = LaneMemory(LaneSpace("global", rs1.name, bits=32, port_bits=PORT_BITS))
+shared = LaneMemory(LaneSpace("shared", rs1.name, bits=32, port_bits=PORT_BITS, ram_bytes=SHARED_BYTES, prefix=SHARED_BASE))
 I32 = AccessType.I32
 warp = WarpControl()
+fd = Binary32(rd)
+fs1, fs2, fs3 = fp32(rs1), fp32(rs2), fp32(rs3)
 
 # SFUPipe drains pending warps before the L0 cache writes back dirty lines and invalidates clean hits.
 sweep = LaneFence(("global", "shared"), flush=("global",), acquire=("global",), coalesce=True)
@@ -28,6 +31,13 @@ class MuonISA(InstructionCatalog):
     configuration = CONFIG
     encoding = MuonEncoding
     padding = Padding()
+
+    class Floating:
+        FADD_S      = fd.write(fs1 + fs2)
+        FSUB_S      = fd.write(fs1 - fs2)
+        FMUL_S      = fd.write(fs1 * fs2)
+        FMADD_S     = fd.fma(fs1, fs2, fs3)
+        FMADD_S_DYN = fd.fma(fs1, fs2, fs3, dynamic=True)
 
     class Memory:
         LW        = rd.write(external.load(rs1 + imm, I32))
@@ -71,15 +81,7 @@ class MuonISA(InstructionCatalog):
         super().__init__()
         enc = self.encoding
         self.lane_arithmetic(enc, multiply=enc.multiply)
-        self.family(
-            enc.fp, note="Binary32, round to nearest even, integer registers.",
-            FADD_S="Add.", FSUB_S="Subtract.", FMUL_S="Multiply.",
-        )
-        self.family(
-            enc.fused,
-            FMADD_S="Binary32 product plus addend, rounded once to nearest even.",
-            FMADD_S_DYN="Binary32 fused multiply-add with rounding selected by frm.",
-        )
+        self.equations(self.Floating, enc.fp, enc.fused)
         self.equations(self.Memory, enc.load, enc.store)
         self.equations(self.Branches, enc.branch, enc.relative, enc.jump, enc.indirect)
         self.equations(self.Warps, enc.control, enc.split, enc.join, enc.pred, enc.sync, enc.status)

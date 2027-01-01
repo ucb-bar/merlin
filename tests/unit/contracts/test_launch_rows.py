@@ -38,6 +38,16 @@ def test_duplicate_rows_do_not_fill_holes():
     assert covering_writes(range(4, 12), spans) == {"packets": 3, "missing_rows": 1, "repeated_rows": 2}
 
 
+def test_capacity_is_independent_of_the_storage_base():
+    v = Symbols()
+    size = RowUse.capacity("partials", Rows(v.width * 2))
+    demand, = BoundRows.bind([size.record()], {"width"})
+    assert demand.evaluate({"width": 4}, set())["required_rows"] == 8
+    assert demand.evaluate({"width": 4}, {"width"})["status"] == "unknown_range"
+    with pytest.raises(ValueError, match="capacity"):
+        replace(size, start=Rows(0))
+
+
 def test_projection_uses_frozen_component_equations_without_source_lookup(monkeypatch):
     from pathlib import Path
 
@@ -57,6 +67,7 @@ def test_projection_uses_frozen_component_equations_without_source_lookup(monkey
     monkeypatch.setattr(authored, "_call_bundled", forbidden)
     expected = list(project(receiver, decoded))
     assert expected[0][1]["reused_rows"][0]["rows"] == [1024, 1536]
+    assert expected[0][1]["capacity"][0]["required_rows"] == 256
     source = authored.component_binding(receiver)
     views = ("software", "numerics", "isa", "application", "configuration")
     changed = replace(receiver, **{k: getattr(receiver, k) | {"target": "ExampleEngine"} for k in views})

@@ -104,6 +104,19 @@ def matches(operand: Operand, **values: int) -> Value:
     return Value("all", *([getattr(operand, name), value] for name, value in values.items()))
 
 
+def forward_rows(source: Value, destination: Value, count: Value, *, capacity: int) -> Value:
+    """Require contiguous increasing rows, allowing in-place updates without unread input aliases."""
+    if type(capacity) is not int or capacity < 1 or any(v.node[0] != "this" for v in (source, destination, count)):
+        raise ValueError("forward rows require three command fields and a positive capacity")
+    return Value("forward_rows", source, destination, count, capacity)
+
+
+def forward_rows_fit(source: int, destination: int, count: int, capacity: int) -> bool:
+    """A forward scan can replace a row once read, but may never overwrite a future input."""
+    return (0 < count and min(source, destination) >= 0 and max(source, destination) + count <= capacity
+            and (destination <= source or source + count <= destination))
+
+
 @dataclass(frozen=True)
 class Registers:
     """A register file whose registers each hold rows x lanes elements."""
@@ -562,6 +575,13 @@ def satisfy(case, values):
     Returns whether the case applies then. A value that is only known when the program runs may be any that fits its field.
     """
     def hold(node, wanted):
+        if isinstance(node, int):
+            return node
+        if node[0] in ("+", "*"):
+            a, b = hold(node[1], 0), hold(node[2], 0)
+            if not isinstance(a, int) or not isinstance(b, int):
+                return None
+            return a + b if node[0] == "+" else a * b
         if node[0] == "low":
             value = hold(node[1], wanted)
             return value & ((1 << node[2]) - 1) if isinstance(value, int) else value
@@ -577,6 +597,11 @@ def satisfy(case, values):
             if outcome:
                 return all([hold(field, value) == value for field, value in rest])
             return not all(values.get(tuple(f[1:-1]) if f[0] == "last" else (), {}).get(f[-1], 0) == value for f, value in rest)
+        if op == "forward_rows":
+            source, dest, count, capacity = rest
+            start = hold(source, 0)
+            args = (start, hold(dest, start), hold(count, 1))
+            return all(type(v) is int for v in args) and forward_rows_fit(*args, capacity) == outcome
         field, value = rest
         if op == "==":
             return (hold(field, value) == value) if outcome else hold(field, int(value == 0)) != value

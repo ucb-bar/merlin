@@ -57,7 +57,7 @@ def describe(design: Design) -> Record:
                 controllers[edge["command"]] = {"owner": name, "action": "transition"}
             continue
         controllers[name] = {"owner": name, "action": rule["kind"]}
-        for key in ("progress", "rotation", "requires"):
+        for key in ("progress", "rotation", "requires", "ring_slots", "hold_until_fence"):
             if key in rule:
                 controllers[name][key] = rule[key]
         for source in rule.get("configured_by", rule.get("issues", ())):
@@ -81,7 +81,8 @@ def describe(design: Design) -> Record:
                 equation["simulator"] = {"driver": case["scaler_driver"], "operation": case["op"]}
             equations.append(equation)
         facts = ("issue_effect", "load_port", "unavailable_drivers", "enables", "emits", "lane_operation", "mask_control", "warp_operation",
-                 "vector_operation", "vector_transfer", "lane_transfer", "lane_fence", "local_barrier")
+                 "vector_operation", "vector_transfer", "lane_transfer", "lane_exchange", "lane_fence", "local_barrier",
+                 "register_equation", "isolate_when")
         table[key] = {
             **{key: form[key] for key in facts if key in form},
             "equations": equations,

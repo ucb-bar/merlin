@@ -155,6 +155,10 @@ def test_lane_selection_and_wait_are_unambiguous():
     isa = Catalog(A=SimpleNamespace(name="A"), B=SimpleNamespace(name="B"))
     ops = LaneOps.select(isa, ("A",))
     assert ops.mappings("scale", width=7, rows=2)["scale"]["instruction"] == {"id": "A"}
+    pair = ops.mappings("scale", width=7, rows=2, composites=("normalize",))
+    assert "instruction" not in pair["normalize"]
+    with pytest.raises(ValueError, match="duplicate"):
+        ops.mappings(width=7, rows=2, composites=("scale",))
     with pytest.raises(ValueError, match="ambiguous"):
         LaneOps.select(isa, ("A", "B"))
     with pytest.raises(ValueError, match="retire"):
@@ -168,4 +172,6 @@ def test_lane_selection_and_wait_are_unambiguous():
             row_bytes="8",
             beat_bytes="8",
             address_bits=32,
+            max_bytes=64,
+            capacity="4",
         )

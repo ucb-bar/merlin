@@ -47,8 +47,13 @@ def packet_rows(design: Design, kernel: Kernel, packet: bytes,
 
 
 def tile_update(kernel: Kernel, fields: dict[str, int], row: tuple[int, ...],
-                read: Callable[[int, int], Array]) -> tuple[Array, Array]:
-    """Read each port before committing any writes, including an aliased destination."""
+                read: Callable[[int, int], Array], *,
+                discard: Callable[[int, int], None] | None = None) -> tuple[Array, Array]:
+    """Read inputs before writeback. A discarded port still needs an address witness.
+
+    Packet replay checks the physical row and its ordering. For a standalone
+    set of tiles the supplied rows themselves describe the available storage.
+    """
     rule, program = kernel.writeback, kernel.program
     if rule is None:
         raise ValueError("missing writeback contract")
@@ -67,7 +72,7 @@ def tile_update(kernel: Kernel, fields: dict[str, int], row: tuple[int, ...],
             scalar = literal.scalar(fields)
             if scalar is not None:
                 if literal.reads_row:
-                    read(slot, row[column])
+                    (discard or read)(slot, row[column])
                 tensor = kernel.equation.inputs[slot]
                 inputs.append(np.full(tensor.shape, scalar, dtype=tensor.dtype))
                 continue

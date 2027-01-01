@@ -60,9 +60,9 @@ class Panels extends Module {
     val max_acc_addr = max_addr / 32
     val local = new LocalAddr(4,max_addr / 4,max_acc_addr / 256,256)
     val ex = Module(new LoopMatmulExecute(block_size, 64, iterator_bitwidth, max_addr, max_acc_addr, concurrent_loops,
-      new PreloadRs(6,7,local), new PreloadRs(6,7,local), new ComputeRs(6,7,local), new ComputeRs(6,7,local)))
+      new PreloadRs(6,6,local), new PreloadRs(6,6,local), new ComputeRs(6,6,local), new ComputeRs(6,6,local)))
     val stC_spad = Module(new LoopMatmulStCSpad(block_size, iterator_bitwidth, max_addr, max_acc_addr, 8, 64, 1,
-      concurrent_loops, 2, new MvoutSpadRs1(32,local), new MvoutRs2(6,7,local)))
+      concurrent_loops, 2, new MvoutSpadRs1(32,local), new MvoutRs2(6,6,local)))
     val loop_being_configured = WireInit(0.U.asTypeOf(new LoopMatmulState(16,64,max_addr,max_acc_addr)))
     val is_resadd = WireDefault(false.B)
     def request(a:UInt,b:UInt) = {
@@ -156,7 +156,7 @@ class StoreRows extends Module {
   val chunk = IO(Output(UInt(3.W)))
   val local_addr_t = new LocalAddr(4,2048,1,256)
   val mvout_rows_bits = 6
-  val mvout_cols_bits = 7
+  val mvout_cols_bits = 6
   val cmd = Wire(Valid(new Bundle {val cmd = new RoCCCommand}))
   cmd.valid := true.B
   cmd.bits.cmd.rs1 := a
@@ -200,7 +200,7 @@ class OrderedPair extends Module {
   val sp_banks = 4
   val block_cols = 16
   val block_rows = 16
-  val mvout_cols_bits = 7
+  val mvout_cols_bits = 6
   val mvout_rows_bits = 6
   val use_mx_scaling = true
   val pooling_is_enabled = false.B

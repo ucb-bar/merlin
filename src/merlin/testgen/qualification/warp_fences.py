@@ -19,14 +19,14 @@ def probe_fence(block: WarpBlock, word: int, expected: LaneFence | None = None) 
         raise ValueError("unexpected fence binding")
     rule = request.rule
     queue, = block.fences
-    for space in rule.drains:
+    for signal in rule.wait_inputs:
         try:
-            queue.start(0, empty={k: k != space for k in rule.drains})
+            queue.start(0, empty={k: k != signal for k in rule.wait_inputs})
         except ValueError:
             continue
-        raise ValueError(f"fence began with outstanding {space} operations")
+        raise ValueError(f"fence began with outstanding {signal} operations")
     phases = []
-    batch = queue.start(0, empty=dict.fromkeys(rule.drains, True))
+    batch = queue.start(0, empty=dict.fromkeys(rule.wait_inputs, True))
     while batch:
         phases.append(batch.phase)
         queue.complete(batch)
@@ -38,7 +38,7 @@ def probe_fence(block: WarpBlock, word: int, expected: LaneFence | None = None) 
     if queue.retire(0) != request:
         raise ValueError("fence writeback belongs to a different instruction")
     block.finish()
-    return {"word": hex(word), "drain_holds": list(rule.drains), "phases": phases}
+    return {"word": hex(word), "drain_holds": list(rule.wait_inputs), "phases": phases}
 
 
 def _selectors(block: WarpBlock, mode: Record, rule: LaneFence) -> Record:

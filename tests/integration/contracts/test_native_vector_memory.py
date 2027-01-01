@@ -46,12 +46,16 @@ def test_all_segment_encodings(cpu):
             for store, prefix in ((False, "vl"), (True, "vs")):
                 kind = "" if count == 1 else f"seg{count}"
                 for masked in (False, True):
-                    assembly.append(f"{prefix}{kind}e{width}.v v8,(t1)" + (",v0.t" if masked else ""))
+                    mask = ",v0.t" if masked else ""
+                    assembly.append(f"{prefix}{kind}e{width}.v v8,(t1){mask}")
                     expected.append(transfer(cpu, store, width, count, masked, 8))
+                    assembly.append(f"{prefix}s{kind}e{width}.v v8,(t1),t2{mask}")
+                    fields = {"vs3" if store else "vd": 8, "rs1": 6, "rs2": 7, "nf": count - 1, "vm": int(not masked)}
+                    expected.append(encode(cpu.modes, f"{prefix.upper()}SE{width}", fields))
     proc = subprocess.run([*mc(), "-show-encoding"], input="\n".join(assembly) + "\n",
                           text=True, capture_output=True, check=True)
     encodings = re.findall(r"encoding: \[([^\]]+)\]", proc.stdout)
-    assert len(encodings) == len(expected) == 128
+    assert len(encodings) == len(expected) == 256
     for raw, word in zip(encodings, expected, strict=True):
         assert int.from_bytes(bytes(int(b, 16) for b in raw.split(",")), "little") == word
 

@@ -35,15 +35,21 @@
       "revision": "ff8562622c7aa3491816e10a74e10be69a9c58bc",
       "sha256": {
         "chipyard/RadianceConfigs.scala": "1a1c854b8789959f03dd107a2c50f3d04e97eb2342e9c68c3569f74a216fab78",
+        "src/main/scala/radiance/cluster/GemminiCISC.scala": "33f4f88398f3d20768481ab9b79f9fc6757d4aa5bc07d70de6467d18f5b899f0",
         "src/main/scala/radiance/cluster/GemminiTile.scala": "c84439ac3d64c85c2e24dde8b71e9ea50722b812556d53966e83ac7608f44c80",
         "src/main/scala/radiance/cluster/RadianceCluster.scala": "f3f2fb0ba30644a5c4ea7b0074157bb15d3a8c236ecc99a37d2ffe614581458b",
         "src/main/scala/radiance/cluster/RadianceSharedMemComponents.scala": "cfc9db516343b2d2ce97cabed44814402cdc4a81339cdc49193ad8c6450db2c6",
         "src/main/scala/radiance/memory/AddressRewriterNode.scala": "05bcc35f9f52457e05c18da0225863a7999c0d7139d394becaaae1231c97830b",
+        "src/main/scala/radiance/memory/AddressScopeNode.scala": "00750747b0708925a69b07f097b3a6ed9412af942323e46556c1207c09ca51d0",
         "src/main/scala/radiance/muon/Decode.scala": "ca0af8726250346668dd72c647b894213407f041c3e2bdfbcee6736748fe82d0",
+        "src/main/scala/radiance/muon/LSU.scala": "2660280730b7e596a343b3951eb16da0f139ff751809edd916314c66166083b9",
         "src/main/scala/radiance/muon/backend/int/LSUPipe.scala": "99f80a45d0973b4cf3c9971bab053a96938c74f0d4564a0edba4a696dfcca390",
         "src/main/scala/radiance/muon/backend/int/SFUPipe.scala": "a45da6ebdb8149f0fcf0f9e7e00bee2d816a398a0feabab90558e7a064b5bfa8",
-        "src/main/scala/radiance/muon/LSU.scala": "2660280730b7e596a343b3951eb16da0f139ff751809edd916314c66166083b9",
         "src/main/scala/radiance/subsystem/Configs.scala": "4d0194bc84cbbb01d3b2f2bb487229c78c1bcfc694a8a989b0fbfa7c4d5ba3d7"
+      },
+      "submodules": {
+        "src/main/resources/vsrc/cvfpu": "25a0d6763ffe83e1c8701bef5758996c484c1f58",
+        "src/main/scala/radiance/muon/backend/fp/fpEX": "022d466600550165a600c924dd26f7cad42aa34d"
       }
     }
   },
@@ -89,7 +95,13 @@
         "src/main/scala/gemmini/Controller.scala": "5237331d09b2daf42f8f64a5336c08a7dc086d6c947a20dbfd255db3f67a634c",
         "src/main/scala/gemmini/DMA.scala": "89c988f7ab2adbf822e21d4c11d46da982c2e6c4d00290f006de274c78e0fd67",
         "src/main/scala/gemmini/GemminiISA.scala": "1c6e57b665de06e1be04f01791ea8edb6641d0d44cde2e0e3fbd0830f074d262",
-        "src/main/scala/gemmini/ExecuteController.scala": "b99add3039d5c64425670cfee15fa5c9eb3aa7fd49e505b93d37562cd9abd7df"
+        "src/main/scala/gemmini/ExecuteController.scala": "b99add3039d5c64425670cfee15fa5c9eb3aa7fd49e505b93d37562cd9abd7df",
+        "src/main/scala/gemmini/AccumulatorMem.scala": "1d60c28000ccb635766ddd09106b65d19e71fb6c50917896275a430c9155e4f7",
+        "src/main/scala/gemmini/LoopConv.scala": "8609d9f27ff037ffdeaba53f70e8c0a9b3a994c3871e9eacbee20e58d3dc6c6d",
+        "src/main/scala/gemmini/VectorScalarMultiplier.scala": "c0972580f295dc7aed7941f4a2792070ab2923c2737f7c73de892d5b506059ce"
+      },
+      "submodules": {
+        "mxgen": "dba3e7e706efa156d96efe595cd9935c825ea14d"
       }
     }
   }
