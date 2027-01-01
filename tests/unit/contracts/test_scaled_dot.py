@@ -95,7 +95,7 @@ def test_projection_selection_and_precision_boundaries():
             policy = contract["policy"]
             assert policy["selected_projection"] == fmt.name
             assert policy["host_packing"] == fmt.packing.equations()
-            assert policy["moe_fp4_weight_scale"]["exponent_shift"] == 2
+            assert "moe_fp4_weight_scale" not in policy
             assert policy["operand_scale"]["exponent_shift"] == 0
             prefix = [[4, 4]] * 8 + [[4, 5]] * 2 + [[4, 6]] * 5 if width >= 16 else []
             assert policy["lane_precision_by_mesh"][str(width)] == prefix + [[8, 7]] * (width - len(prefix))

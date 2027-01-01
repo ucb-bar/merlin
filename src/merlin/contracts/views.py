@@ -47,3 +47,4 @@ class Application(_View):
     workloads: list[dict]
     acceptance: dict
     reference_kernels: NotRequired[dict]
+    evaluation: NotRequired[Record]

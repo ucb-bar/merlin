@@ -56,7 +56,13 @@ def test_named_panel_roles_follow_the_operand_projection_and_the_selected_bank()
     left = PackedPanel(v.input, fmt).via(fetch)
     right = PackedPanel(v.weights, fmt).via(fill, trim=False)
     seed = PanelRead(v.initial, via=initial, format=fmt)
-    loads = domain.loads(left @ right + seed)
+    tiles = domain.paired(rows=v.dual, columns=v.packed, columns_per_unit=3, address_limit=n(65536))
+    result = domain.output(v.result, tiles)
+    product = result.write(left @ right + seed)
+    assert str(product.output.base) == "result"
+    with pytest.raises(ValueError, match="matrix axes"):
+        replace(domain, m=v.other).output(v.result, tiles)
+    loads = product.loads
     with pytest.raises(ValueError, match="declare the matrix operands once"):
         domain.loads(left @ right, seed=seed)
     for key, role, pitch in (("FETCH", "lhs", 3), ("FILL", "rhs", 1), ("INITIAL", "out", 2)):

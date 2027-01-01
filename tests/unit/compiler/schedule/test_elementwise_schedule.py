@@ -1,5 +1,6 @@
 """Exact elementwise placement keeps BF16 round boundaries visible to the graph."""
 
+from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -43,8 +44,18 @@ def spec():
         "instruction": {"id": "VPU_EXEC", "payload": "vpu_exec", "register": "rs2", "selector": "op",
                         "immediate": "immediate", "rows": ["rs1", "rows"], "opcodes": {"add": 3, "multiply": 4}},
     }}
-    return replace(base, numerics=base.numerics | {"elementwise": semantics},
+    return replace(base, numerics=base.numerics | {"elementwise": base.numerics["elementwise"] | semantics},
                    software=base.software | {"elementwise_mappings": implementation})
+
+
+def direct_isa(spec, operation, rule):
+    """Model a dedicated, unconditional opcode for tests of full-tile placement."""
+    isa = deepcopy(spec.isa)
+    unit = next(i for i in isa["instructions"] if i["id"] == "VPU_EXEC")
+    form, = unit["payloads"]
+    case, = (c for c in form["cases"] if c["op"] == operation)
+    form["cases"] = [case | {"when": [], "numerical": {"rule": rule}}]
+    return isa
 
 
 def placed_chain(spec):
@@ -67,11 +78,15 @@ def test_direct_scalar_instruction_binds_one_operation_and_a_full_tile(spec):
     semantics = spec.numerics["elementwise"]["scalar_bf16"]
 
     def direct(operations, instruction):
-        return replace(spec, numerics=spec.numerics | {"elementwise": {
+        isa = direct_isa(spec, "muls" if operations == ["multiply"] else "adds", "scalar_bf16")
+        return replace(spec, isa=isa, numerics=spec.numerics | {"elementwise": spec.numerics["elementwise"] | {
             "scalar_bf16": semantics | {"operations": operations}}},
             software=spec.software | {"elementwise_mappings": {
                 "vpu_scalar": row | {"instruction": {"id": instruction}}}})
 
+    with pytest.raises(ValueError, match="unconditional"):
+        replace(spec, software=spec.software | {"elementwise_mappings": {
+            "vector": row | {"semantics": "add", "instruction": {"id": "VPU_EXEC"}}}})
     design = direct(["multiply"], "VPU_EXEC")
     source = witness(design, "vpu_scalar", "multiply", 64)
     assert PlacedProgram(source, design).contracts()[0]["elementwise"]["immediate_bits"] == 0x3f90
@@ -90,7 +105,8 @@ def test_direct_scalar_instruction_binds_one_operation_and_a_full_tile(spec):
 def binary_spec(spec):
     semantics = {"format": "bf16", "rounding": "truncate", "nan": 0x7fc0, "operations": ["add"]}
     mapping = {"semantics": "sum", "columns": 8, "max_rows": 2, "instruction": {"id": "VPU_EXEC"}}
-    return replace(spec, numerics=spec.numerics | {"elementwise": {"sum": semantics}},
+    return replace(spec, isa=direct_isa(spec, "add", "sum"),
+                   numerics=spec.numerics | {"elementwise": spec.numerics["elementwise"] | {"sum": semantics}},
                    software=spec.software | {"elementwise_mappings": {"sum": mapping}})
 
 
@@ -147,7 +163,8 @@ def test_truncating_add_checks_the_rounding_and_row(binary_spec):
 def test_the_design_chooses_the_rounding_and_the_nan_word(binary_spec):
     def design(**fields):
         row = {"format": "bf16", "operations": ["add"], **fields}
-        return replace(binary_spec, numerics=binary_spec.numerics | {"elementwise": {"sum": row}})
+        rules = binary_spec.numerics["elementwise"] | {"sum": row}
+        return replace(binary_spec, numerics=binary_spec.numerics | {"elementwise": rules})
 
     # 1 + 3/512 lies above the midpoint of two BF16 words.
     lanes = [np.full((2, 8), 0x3f80, np.uint16), np.array([0x3bc0, 0xffc1] * 4, np.uint16)]
@@ -976,7 +993,10 @@ def test_elementwise_rejects_unsupported_semantics_or_claims(spec, wrong):
         outlined.verify(module, [spec])
 
 
-@pytest.mark.parametrize(("field", "value"), [("selector", "unknown"), ("opcodes", {"add": 16, "multiply": 4})])
+@pytest.mark.parametrize(("field", "value"), [
+    ("selector", "unknown"), ("opcodes", {"add": 16, "multiply": 4}),
+    ("opcodes", {"add": 0, "multiply": 4}), ("opcodes", {"add": 4, "multiply": 3}),
+])
 def test_elementwise_mapping_rejects_unknown_isa_meanings(spec, field, value):
     row = spec.software["elementwise_mappings"]["vpu_scalar"]
     edited = row | {"instruction": row["instruction"] | {field: value}}

@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from merlin.contracts.formulas import Formula, maximum
 from merlin.contracts.hardware.bank_ports import RowWriters
 from merlin.contracts.hardware.configuration import DMA, RTL
 from merlin.contracts.hardware.geometry import Geometry
@@ -16,18 +17,23 @@ from merlin.contracts.hardware.qualification import (
 from merlin.contracts.hardware.storage import BankedMemory, KiB
 from merlin.contracts.hardware.windows import ProductWindows, ResultPanels
 from merlin.contracts.isa.ports import HostPort
+from merlin.contracts.numerics.blocks import Index
+from merlin.contracts.numerics.declarations import BF16
 from merlin.contracts.views import Configuration, Record
 
 MESHES = (4, 8, 16, 32)
 FP8_MESHES = (8, 16, 32)
 PACKED_MESHES = (4, 8, 16)
 PROJECTION = "fp8"
-MODEL = "tiny"
 
 # The scale block counts elements. DMA widths and alignments count bytes.
 SCALE_BLOCK = 32
-ACCUMULATOR_LANE_BYTES = 8
-ACCUMULATOR_GROUP = 2  # MxGeom.numChunks. Each 64-bit entry holds a 2 × 2 tile of BF16.
+RESULT_BITS = BF16.bits
+# Each accumulator entry holds a 2 × 2 tile of BF16.
+ACCUMULATOR_GROUP = 2
+RESULTS_PER_ENTRY = ACCUMULATOR_GROUP ** 2
+ACCUMULATOR_BITS = RESULTS_PER_ENTRY * RESULT_BITS
+ACCUMULATOR_LANE_BYTES = ACCUMULATOR_BITS // 8
 CONV_SLOTS = 2
 SCALE_DMA_BYTES = 32
 HOST_DMA = DMA(max_bytes=64, address_bits=40, beat_bytes=64, aligned_to=1)
@@ -36,7 +42,9 @@ ADDRESS_BITS = HOST_DMA.address_bits
 PHYSICAL_BITS = 32
 OFFSET_BITS = 32
 SCALE_WORD_BYTES = 8
-RESULT_BITS = 16
+# The LUT loader assembles whole 64-bit words independently of the scale port.
+LUT_WORD_BYTES = 8
+LUT_TABLES_PER_BANK = 64
 # A queue per unit, with one write per bank. The fused operation adds a fifth stage.
 VPU_WRITERS = RowWriters("VPU_EXEC", "scratchpad", units=2, depth=8, stall_at=4, in_flight=5, interlock_read_banks=True)
 VISIBILITY = "Fence before host observation. Bind the selected MX hardware and platform completion event."
@@ -60,10 +68,17 @@ IMAGE = BlockImage(
 )
 
 
+def entries_per_row(dim: Index, block: Index) -> Index:
+    """MxGeom.R keeps at least half a scale block of entries in an accumulator row."""
+    half = block // 2
+    return maximum(dim, half) if isinstance(dim, Formula) else max(dim, half)
+
+
 @dataclass(frozen=True)
 class MxGemminiConfig:
     dim: int = 16
     dma = HOST_DMA
+    scale_elements_per_half = 4096  # Logical capacity per operand, independent of bank placement.
 
     def __post_init__(self) -> None:
         if type(self.dim) is not int or self.dim not in MESHES:
@@ -76,8 +91,7 @@ class MxGemminiConfig:
 
     @property
     def accumulator_entries(self) -> int:
-        # MxGeom.R keeps at least half a scale block of entries in a physical word.
-        return max(self.dim, SCALE_BLOCK // ACCUMULATOR_GROUP)
+        return entries_per_row(self.dim, SCALE_BLOCK)
 
     @property
     def result_columns(self) -> int:
@@ -108,12 +122,7 @@ class MxGemminiConfig:
 
     @property
     def codebook_tables(self) -> int:
-        return 64 if self.mixed_products else 0
-
-    @property
-    def scale_elements_per_half(self) -> int:
-        # Logical capacity per operand and per half, independent of bank placement.
-        return 4096
+        return LUT_TABLES_PER_BANK if self.mixed_products else 0
 
     @property
     def codebooks_per_half(self) -> int:
@@ -147,7 +156,7 @@ def configuration(cfg: MxGemminiConfig) -> Configuration:
 
     native_projection = cfg.windows.projection(cfg.dim, SELECTED.elements_per_byte, multiple_of_eight=True)
     geometry = Geometry(
-        mesh_dim=cfg.dim, projection=PROJECTION, model=MODEL,
+        mesh_dim=cfg.dim, projection=PROJECTION,
         scale_block=SCALE_BLOCK, row_address_bits=cfg.row_bits,
     )
     geometry.rows("scratchpad", cfg.scratchpad)

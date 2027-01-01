@@ -2,33 +2,33 @@
 
 ## Floating formats and rounding
 
-[Atlas](../../examples/designs/atlas/spec/nums.py) uses the same input and
-accumulator formats on both engines. The shared
-[format declarations](../../src/merlin/contracts/numerics/declarations.py)
-supply their field widths and biases.
+Both [Atlas engines](../../examples/designs/atlas/spec/nums.py) use the same
+[floating formats](../../src/merlin/contracts/numerics/declarations.py).
 
 ```python
 E4M3, BF16, FP32 = fmt.E4M3, fmt.BF16, fmt.FP32
 ```
 
-The systolic array rounds a running sum after each **multiply-add**. The tree
-aligns products to a common exponent, sums integers and rounds once.
-The two rules appear together in `AtlasMath.mxu0` and `AtlasMath.mxu1`.
-A push from FP8 uses the E8M0 encoding of one. A pop to FP8 reads the scale
-selected by the instruction.
+The systolic array (`AtlasMath.mxu0`) rounds after each **multiply-add**.
+The tree (`mxu1`) aligns products to a common exponent, sums integers
+and rounds once. A push from FP8 uses the E8M0 encoding of one.
 
 ```python
 sums(accumulator, engine)[:] = convert("seed_fp8", mreg(source), E8M0_ONE)
 ```
 
+A pop to FP8 uses the scale register selected by the instruction.
+
 ```python
 scale = last.SELI["scale_register"].scale_bits
+```
+
+```python
 mreg(destination)[:] = convert("narrow_fp8", sums(accumulator, engine), scale)
 ```
 
-In [Atlas](../../examples/designs/atlas/spec/nums.py), rounding the significand
-can carry into the exponent. The scale is already encoded with the BF16
-bias, so the conversion adds only the E4M3 bias.
+Rounding can carry into the exponent. The scale already includes the
+BF16 bias, so the conversion adds only the E4M3 bias.
 
 ```python
 exponent = BF16.exponent(x)
@@ -55,32 +55,60 @@ class MxGemminiMath:
     scale before accumulating tiles in BF16.
     """
 
-    fp8 = Truncate(fraction_bits=3, flush_below_exp=-16, saturate=448)
-    fp6 = Truncate(fraction_bits=3, saturate=448)
-    fp4 = Truncate(fraction_bits=3)
+    fp8 = scaled.Truncate(fraction_bits=3, flush_below_exp=-16, saturate=448)
+    fp6 = scaled.Truncate(fraction_bits=3, saturate=448)
+    fp4 = scaled.Truncate(fraction_bits=3)
 
     # Only the 16- and 32-lane meshes use a reduced-precision prefix.
-    precision = LanePrecision(
+    precision = scaled.LanePrecision(
         first(8, Float(e=4, m=4)),
         next_(2, Float(e=4, m=5)),
         next_(5, Float(e=4, m=6)),
         remaining(BF16),
     )
     lanes = (
-        LaneSchedule((4, 8)),
+        scaled.LaneSchedule((4, 8)),
         precision.schedule(16, 32, accumulator=BF16),
     )
 ```
 
-The 4- and 8-lane meshes accumulate in BF16 throughout. On the 16- and
-32-lane meshes the first 15 lanes use the three specified formats. The
-remaining lanes use BF16. The scale applies to an entire block.
-Each `BlockProduct` pairs a decoder with its truncation rule. Packing FP4
-first rounds the BF16 value to E3M1. The FP4 multiplier consumes E2M1.
+The 4- and 8-lane meshes accumulate entirely in BF16. Larger meshes
+use BF16 after the first 15 lanes. Each `BlockProduct` couples a decoder to its
+truncation rule. FP4 packing rounds to E3M1 first. Multiplication uses E2M1.
 
 ```python
 quad = BlockProduct("mx_fp4", FP4_QUAD, fp4, PACKED, TILE_REFERENCE)
 indexed = BlockProduct("mx_fp6_lut", FP6_LUT, fp6, PACKED, TILE_REFERENCE)
 ```
+
+In the [selector table](../../examples/designs/mx_gemmini/spec/isa.py),
+each column corresponds to one field in `CONFIG.execute`.
+
+```python
+math = nums.MxGemminiMath
+self.modes = (math.single, math.quad, math.indexed) if cfg.mixed_products else (math.single,)
+formats = {p.format.config_code: p for p in self.modes}
+
+# A and B use the same format. Only indexed FP6 enables lookup. Neither input uses an alternate.
+fields = mode.a_format, mode.b_format, mode.lut, mode.alt_format, mode.weight_alt_xor
+products = {
+    (code, code, int(code == FP6_LUT.config_code), 0, 0): issue_rules.ProductMode(product.name)
+    for code, product in formats.items()
+}
+self.issue.reductions("COMPUTE_PRELOADED", "COMPUTE_ACCUMULATE", select=fields, cases=products)
+```
+
+Loops select the output independently. An enabled format requantizes.
+Full precision returns the raw accumulator.
+
+```python
+outputs = {**dict.fromkeys(formats), FULL_PRECISION: nums.RAW}
+self.issue.reductions(
+    "LOOP_WS", "LOOP_CONV_WS", select=fields, cases=products, readout=(mode.out_format, outputs),
+)
+```
+
+If the allowed outputs depend on the inputs, list the legal combinations
+in `cases` instead. An omitted combination stays unknown.
 
 Next → [Share lookup tables between designs](share-lookup-tables.md)

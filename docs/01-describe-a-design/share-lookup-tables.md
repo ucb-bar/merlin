@@ -18,8 +18,9 @@ The activation index groups rows and the weight index groups columns.
 The controller can **transfer** several tables in one request. It rounds the
 request to whole beats once. These tables feed the matrix path.
 
-Atlas uses `BF16_LUT.references` to pin the complete BF16 output tables by digest in
-[`TABLES`](../../examples/designs/atlas/spec/nums.py). A table maps
+[Atlas](../../examples/designs/atlas/spec/nums.py) and
+[MX-Gemmini](../../examples/designs/mx_gemmini/spec/nums.py) use
+`fmt.BF16_LUT.references` to pin the BF16 tables by digest. A table maps
 each BF16 input word to one output word. Verify the measured tables
 against the declared digests and package them with the design.
 
@@ -56,7 +57,7 @@ and MX returns zero. MX exposes no standalone square root selector.
 
 The MX immediate-row contract covers ADDS and MULS. Both round to BF16
 with ties to even. Atlas VADD and VSUB take bits 31 through 16 of the FP32
-result (`AddSubSumVec.scala`). Its multiply rounds to nearest even.
+result (`AddSubSumVec.scala`). Its **multiply** rounds to nearest even.
 Across all BF16 inputs and 18 immediate values, the two designs agreed
 on all 1,179,648 products and differed on 42,582 sums.
 

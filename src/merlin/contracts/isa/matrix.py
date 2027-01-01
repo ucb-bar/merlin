@@ -252,6 +252,15 @@ class Matmul:
             fold=fold,
         )
 
+    def output(self, base: Formula, tiles: PairedTiles) -> MatrixOutput:
+        """Bind a packed destination to the same row and column axes as its matrix product."""
+        _symbols(base)
+        layout = tiles.rows.tiles, tiles.columns.tiles, tiles.rows.lanes, tiles.columns.lanes, tiles.column_tail
+        expected = self.m, self.n, self.tile, self.tile, self.tails[1]
+        if tuple(map(str, layout)) != tuple(map(str, expected)):
+            raise ValueError("output layout does not match the matrix axes")
+        return MatrixOutput(self, base, tiles)
+
     def grouped_along(self, axis: Formula, *, elements: Formula, step: Formula) -> ReductionGroups:
         """A complete block consumes a fixed number of reduction tiles."""
         if not isinstance(elements, Formula) or not isinstance(axis, Formula):
@@ -260,6 +269,30 @@ class Matmul:
             raise ValueError("scale groups must follow the shared reduction axis")
         _symbols(self.m, self.n, self.k, *self.tails, step)
         return ReductionGroups(self, elements, step)
+
+
+@dataclass(frozen=True)
+class MatrixOutput:
+    """The output panel determines both the traversal and the address range."""
+
+    domain: Matmul
+    base: Formula
+    tiles: PairedTiles
+
+    def write(self, product: PanelProduct[PanelRead]) -> MatrixTransfer:
+        return MatrixTransfer(self, self.domain.loads(product))
+
+
+@dataclass(frozen=True)
+class MatrixTransfer:
+    output: MatrixOutput
+    loads: PanelLoads
+
+    def fetch(self, *, requires: tuple[Formula, ...], **once: tuple[ConditionalTransfer, ...]) -> Stage:
+        return self.loads.fetch(limit=self.output.tiles.address_limit, requires=requires, **once)
+
+    def issue(self, stages: ProductStages, *, enabled: Formula) -> Stage:
+        return self.output.domain.issue(stages, enabled=enabled)
 
 
 class ResidentPorts(TypedDict):

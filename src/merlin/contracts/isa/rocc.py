@@ -9,13 +9,13 @@ from itertools import pairwise
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Protocol, TypedDict, Unpack, overload
 
-from ..formulas import Formula, all_of
+from ..formulas import Formula, all_of, any_of
 from ..views import Record
 from .effect_expression import Expr
 from .encoding import Padding, encode_payload, validate_modes
 from .fields import OperandField, bits, packed
 from .issue_rules import IssueRules
-from .operands import behavior
+from .operands import behavior, selector_cases
 
 if TYPE_CHECKING:
     from ..programming import Step
@@ -71,10 +71,37 @@ class SourceRegisters:
     rs2: Layout | None = None
     selector: tuple[str, int] | None = None
     all_ones: int | None = None
+    aliases: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def fields(self) -> Layout:
+        """Fields in register order, including an explicitly empty payload."""
+        return (self.rs1 or ()) + (self.rs2 or ())
+
+    def register(self, field: str) -> str:
+        """The word containing this field. Resolve aliases and reject ambiguous names first."""
+        return "rs1" if self[field] in (self.rs1 or ()) else "rs2"
+
+    def _exported(self, names: Mapping[str, str]) -> SourceRegisters:
+        """Keep the published field names while using common port names in the spec."""
+        fields = {f.name for f in self.fields}
+        if self.aliases or self.selector or names.keys() - fields:
+            raise ValueError("expected field names of a fixed register pair")
+        if (not all(v.isidentifier() for v in names.values()) or set(names.values()) & fields
+                or len(set(names.values())) != len(names)):
+            raise ValueError("expected distinct exported field names")
+
+        def rename(layout: Layout | None) -> Layout | None:
+            if layout is None:
+                return None
+            return tuple(f.renamed(names[f.name]) if f.name in names else f for f in layout)
+
+        return replace(self, rs1=rename(self.rs1), rs2=rename(self.rs2), aliases=tuple(names.items()))
 
     def __getitem__(self, name: str) -> OperandField:
         """Select an unambiguous field for reuse in controller equations."""
-        matches = [f for layout in (self.rs1, self.rs2) for f in layout or () if f.name == name]
+        name = dict(self.aliases).get(name, name)
+        matches = [f for f in self.fields if f.name == name]
         if len(matches) != 1:
             raise ValueError(f"expected exactly one source field {name}")
         return matches[0]
@@ -228,6 +255,23 @@ class Instruction:
     payloads: list[Form]
     hw_ctrl: bool = False
 
+    def selected_cases(self, selector: str) -> dict[int, Record]:
+        """Index a single-form operation table by its positive selector tests."""
+        form, = self.payloads
+        variants = form.behavior.get("cases")
+        if not variants or form.availability in ("disabled", "reserved"):
+            raise ValueError(f"{self.name} has no available equations")
+        return selector_cases(variants, selector)
+
+    def reads(self, address: str, *, selector: str) -> Formula:
+        """Which selectors use this field as a source address?"""
+        field = Formula.symbol(selector)
+        tests = [field == code for code, case in self.selected_cases(selector).items()
+                 if any(isinstance(r, dict) and r["at"] == ["this", address] for r in case["reads"])]
+        if not tests:
+            raise ValueError(f"{self.name} has no read at {address}")
+        return tests[0] if len(tests) == 1 else any_of(*tests)
+
     def fields(self, name: str, effect: str, registers: SourceRegisters, **options: str | None) -> None:
         """Add a form whose fields are all that is described."""
         self.payloads.append(Form(name, effect, registers, {}, **options))
@@ -266,7 +310,7 @@ class Command:
 
     def __init__(self, funct: int, registers: SourceRegisters | None = None, *, rs1: Layout | None = None,
                  rs2: Layout | None = None, description: str | None = None, reserved: str | None = None,
-                 rtl: str | None = None) -> None:
+                 rtl: str | None = None, port: str | None = None, exported: Mapping[str, str] | None = None) -> None:
         if type(funct) is not int or funct < 0:
             raise ValueError("expected a nonnegative function code")
         if rs1 is not None or rs2 is not None:
@@ -275,7 +319,12 @@ class Command:
             registers = SourceRegisters(rs1, rs2)
         if rtl is not None and not rtl.isidentifier():
             raise ValueError("expected an RTL command identifier")
+        if exported:
+            if registers is None or port is None:
+                raise ValueError("only a setup port can relabel exported fields")
+            registers = registers._exported(exported)
         self.rtl = rtl
+        self.port = port
         self.description = description
         self.reserved = reserved
         self.funct = funct
@@ -283,10 +332,13 @@ class Command:
         self.name: str | None = None
 
     @classmethod
-    def pair(cls, funct: int, first: str, second: str, *, step: int = 1) -> Command:
+    def pair(cls, funct: int, first: str, second: str, *, step: int = 1, port: str | None = None,
+             exported: tuple[str, str] | None = None) -> Command:
         """A settings command that assigns two full-width registers."""
-        return cls(funct, rs1=whole(first, step=step), rs2=whole(second, step=step),
-                   description=f"Set {first} and {second}.")
+        left, right = exported or (first, second)
+        names = {first: left, second: right} if exported else None
+        return cls(funct, rs1=whole(first, step=step), rs2=whole(second, step=step), port=port,
+                   description=f"Set {left} and {right}.", exported=names)
 
     def __set_name__(self, owner: type, name: str) -> None:
         if self.name is not None or not name.isupper():
@@ -340,7 +392,7 @@ class Sequencer:
             if not key or key not in active or key in resets or group.commands.get(key) is not cmd:
                 raise ValueError(f"{key}: expected a distinct live configuration command")
             payload, = active[key].payloads
-            fields = [f.name for reg in (payload.registers.rs1, payload.registers.rs2) for f in reg or ()]
+            fields = [f.name for f in payload.registers.fields]
             chosen = fields if selected is None else selected
             if len(set(chosen)) != len(chosen) or not set(chosen) <= set(fields):
                 raise ValueError(f"{key}: invalid reset fields")
@@ -359,10 +411,9 @@ class Sequencer:
             scope = set(aliases) | {
                 f"{names[key]}.{item.name}"
                 for key, op in active.items() for form in op.payloads
-                for reg in (form.registers.rs1, form.registers.rs2) for item in reg or ()
+                for item in form.registers.fields
             }
-            inputs = {item.name for form in trigger.payloads
-                      for reg in (form.registers.rs1, form.registers.rs2) for item in reg or ()}
+            inputs = {item.name for form in trigger.payloads for item in form.registers.fields}
             if inputs & scope:
                 raise ValueError("launch field shadows a setting")
             guard = Expr(str(group.launch_guard), scope | inputs)
@@ -387,6 +438,14 @@ class CommandOptions(BehaviorOptions, total=False):
     operands: SourceRegisters
     hw_ctrl: bool
     availability: str
+
+
+def _bind_port(ports: dict[str, str], role: str, name: str) -> None:
+    if not role.isidentifier() or role.startswith("_") or not name.isidentifier():
+        raise ValueError("expected named setup ports and commands")
+    if role in ports or name in ports.values():
+        raise ValueError(f"duplicate sequencer port or command {role}={name}")
+    ports[role] = name
 
 
 class InstructionFamily:
@@ -416,6 +475,12 @@ class InstructionFamily:
     def ports(self) -> Mapping[str, str]:
         return MappingProxyType(self._ports)
 
+    def latch(self, **ports: Command) -> dict[str, Instruction]:
+        """Bind a group of setup commands in decode order and expose them to the engine."""
+        for role, command in ports.items():
+            self.setting(command, port=role)
+        return self.settings(*ports)
+
     def settings(self, *ports: str) -> dict[str, Instruction]:
         """Select named setup operations exposed to an engine."""
         if len(ports) != len(set(ports)) or set(ports) - self.ports.keys():
@@ -424,11 +489,9 @@ class InstructionFamily:
         return {key: members[self.ports[key]] for key in ports}
 
     def _port(self, role: str, name: str) -> None:
-        if not self.hw_ctrl or not role.isidentifier() or role.startswith("_"):
+        if not self.hw_ctrl:
             raise ValueError("expected a named sequencer port")
-        if role in self.ports or name in self.ports.values():
-            raise ValueError(f"duplicate sequencer port or command {role}={name}")
-        self._ports[role] = name
+        _bind_port(self._ports, role, name)
 
     def setting(self, command: Command, effect: str | None = None, *, port: str | None = None,
                 requirement: str | None = None) -> Fields:
@@ -604,6 +667,17 @@ def family(layout: type, *, forms: Command | None = None,
     return lambda declare: _Family(layout, declare, forms, hw_ctrl)
 
 
+def _ports(layout: object, explicit: dict[str, Command]) -> dict[str, Command]:
+    """A register bank can name each port beside its bit layout or when binding the controller."""
+    ports = dict(explicit)
+    for entry in vars(layout).values():
+        if isinstance(entry, Command) and entry.port is not None:
+            if entry.port in ports or entry in ports.values():
+                raise ValueError(f"duplicate setup port or command {entry.port}")
+            ports[entry.port] = entry
+    return ports
+
+
 def fields_only(layout: type, *, hw_ctrl: bool = False, **ports: Command) -> _Family:
     """Register commands with known encodings but no modeled behavior."""
     def declare(command: InstructionFamily, group: type) -> None:
@@ -631,7 +705,7 @@ def sequencer(layout: type, *, launch: Command, slots: int, progress: Formula | 
               **ports: Command) -> _Family:
     """Declare a controller whose commands all have descriptions in the encoding."""
     spec = Sequencer(launch, slots, clear, progress, rotation)
-    return replace(fields_only(layout, hw_ctrl=True, **ports), sequencer=spec)
+    return replace(fields_only(layout, hw_ctrl=True, **_ports(layout, ports)), sequencer=spec)
 
 
 class InstructionCatalog:
@@ -664,13 +738,15 @@ class InstructionCatalog:
         """A controller family includes its setup commands as well as its launches."""
         return InstructionFamily(form, catalog=self.instructions, hw_ctrl=hw_ctrl)
 
-    def sequencer(self, *, launch: Command, slots: int, progress: Formula | None = None,
+    def sequencer(self, layout: object | None = None, *, launch: Command, slots: int, progress: Formula | None = None,
                   rotation: Rotation | None = None,
                   clear: tuple[Command | tuple[Command, tuple[str, ...]], ...] = (),
                   **ports: Command) -> InstructionFamily:
         """Configured encodings use the same declaration, allowing interleaved decode order."""
         if self.encoding is None:
             raise ValueError("a sequencer needs a catalog encoding")
+        if layout is not None:
+            ports = _ports(layout, ports)
         commands = InstructionFamily(self.encoding.rocc, catalog=self.instructions, hw_ctrl=True, sequenced=True)
         self.sequencers.append((Sequencer(launch, slots, clear, progress, rotation), commands))
         if ports:
@@ -754,6 +830,8 @@ class InstructionCatalog:
             for item in vars(group).values():
                 if isinstance(item, Command):
                     yield item
+                elif isinstance(item, ConfiguredEncoding):
+                    yield from (c for c in vars(item).values() if isinstance(c, Command))
                 elif isinstance(item, type) and item.__qualname__.startswith(getattr(group, "__qualname__", "") + "."):
                     yield from commands(item)
 
@@ -774,6 +852,11 @@ class InstructionCatalog:
             raise ValueError("duplicate mnemonic in encoding")
         if missing := set(expected) - {op.name for op in self.instructions}:
             raise ValueError(f"unbound commands in encoding: {sorted(missing)}")
+        for command in declared:
+            if command.port is not None and not any(
+                family.ports.get(command.port) == command.name for _, family in self.sequencers
+            ):
+                raise ValueError(f"{command.name}: unbound setup port {command.port}")
         words = set()
         for op in self.instructions:
             layout = expected.get(op.name)

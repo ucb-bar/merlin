@@ -246,6 +246,7 @@ def capture_mx_formats(design, destination, mxq):
 
     policy = design.numerics["policy"]
     scale = policy["operand_scale"]
+    study = design.evaluation
     names = element_types(design)
     cases = []
     with MXQuantSource.read(mxq).activate(destination / "upstream"):
@@ -271,7 +272,8 @@ def capture_mx_formats(design, destination, mxq):
 
         def make(activation, weight, logical, *, weight_scale="operand_scale"):
             key = f"{names[activation]}_{names[weight]}_{'x'.join(map(str, logical))}"
-            shift = policy[weight_scale]["exponent_shift"]
+            weight_policy = scale if weight_scale == "operand_scale" else study[weight_scale]
+            shift = weight_policy["exponent_shift"]
             if shift:
                 key += f"_shift{shift}"
             name = key.lower()
@@ -285,13 +287,13 @@ def capture_mx_formats(design, destination, mxq):
         shape = (3, scale["elements"] + 1, 5)
         for activation, weight in product(names, repeat=2):
             make(activation, weight, shape)
-        if "moe_fp4_weight_scale" in policy:
-            projections = {row["name"]: row for row in policy["projection_formats"]}
-            activation = projections[policy["moe_router_format"]]["operand"]["name"]
-            for name in policy.get("moe_expert_formats", ()):
-                weight = projections[name]["operand"]
-                if weight["bits"] == 4:
-                    make(activation, weight["name"], shape, weight_scale="moe_fp4_weight_scale")
+        if study:
+            projections = {row["name"]: row["operand"]["name"] for row in policy["projection_formats"]}
+            activation = projections[study["moe_router_format"]]
+            for name in study["moe_expert_formats"]:
+                key = f"moe_{name}_weight_scale"
+                if key in study:
+                    make(activation, projections[name], shape, weight_scale=key)
     scale_cases = []
     encodings = scale["codec"], *policy.get("optional_scale_codecs", ())
     for codec in dict.fromkeys(encodings):

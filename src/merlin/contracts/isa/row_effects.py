@@ -56,8 +56,7 @@ def _row_layout(registers: SourceRegisters, source: Record, *, width: Formula, p
                 zero_is_period: bool) -> tuple[Formula, Formula, Formula]:
     """The last block uses the selected output format. Earlier blocks use the prefix format."""
     name = _direct(source["rows"])
-    field = _one((f for layout in (registers.rs1, registers.rs2) for f in layout or () if f.name == name),
-                 "encoded row counter")
+    field = registers[name]
     if zero_is_period and (type(field.width) is not int or not 1 <= field.width <= 64):
         raise ValueError("expected an explicit row counter width")
     fields = Fields(registers)

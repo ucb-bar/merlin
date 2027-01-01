@@ -16,21 +16,28 @@ PARENT = "saturn"
 # Signed A selects rd bit zero. Signed B requires the alternate format in live vtype.
 slot = bits("slot", 11, 10)
 result, request = bits("result", 11, 7), bits("request", 19, 15)
+index = request.renamed("index")
+lhs, rhs = bits("lhs", 24, 20), request.renamed("rhs")
+
+# The extent setters return the selected size. A vector register index occupies the same five bits.
+MSETMTYPE = TileWord(0x84007057, (result, request.renamed("mode"), lhs.renamed("format")))
+MSETTN    = TileWord(0x88007057, (result, request))
+MSETTM    = TileWord(0x88107057, (result, request))
+MSETTK    = TileWord(0x88207057, (result, request))
+
+MM_S_S    = TileWord(0xF20000F7, (slot, lhs, rhs))
+VTZERO_T  = TileWord(0x43E06057, (slot,))
+VTMV_T_V  = TileWord(0x5E006057, (index, lhs.renamed("vector")))
+VTMV_V_T  = TileWord(0x43F06057, (result.renamed("vector"), index))
+VTDISCARD = TileWord(0x43C06057)
+
 setup = TileSetters(
-    precision=TileWord(0x84007057, (result, bits("mode", 19, 15), bits("format", 24, 20))),
-    columns=TileWord(0x88007057, (result, request)),
-    rows=TileWord(0x88107057, (result, request)),
-    depth=TileWord(0x88207057, (result, request)),
+    precision=MSETMTYPE, columns=MSETTN, rows=MSETTM, depth=MSETTK,
     signed=(3, 1 << 8), readout=(1, 2 << 3),
 )
 words = TileEncoding(
-    setup=setup,
-    update=TileWord(0xF20000F7, (slot, bits("lhs", 24, 20), request.renamed("rhs"))),
-    zero=TileWord(0x43E06057, (slot,)),
-    write_row=TileWord(0x5E006057, (request.renamed("index"), bits("vector", 24, 20))),
-    read_row=TileWord(0x43F06057, (result.renamed("vector"), request.renamed("index"))),
-    selector_slot=bits("slot", 30, 29),
-    discard=TileWord(0x43C06057),
+    setup=setup, selector_slot=bits("slot", 30, 29),
+    update=MM_S_S, zero=VTZERO_T, write_row=VTMV_T_V, read_row=VTMV_V_T, discard=VTDISCARD,
 )
 
 VME = OuterAccumulator(

@@ -36,21 +36,21 @@ class VortexISA(InstructionCatalog):
         self.lane_arithmetic(enc, multiply=enc.multiply)
 
         memory = LaneMemory(address_space(cfg))
+        load_address = rs1 + imm
+        store_address = rs1 + offset
 
         class Memory:
-            LB  = rd.write(memory.load(rs1 + imm, I8))
-            LH  = rd.write(memory.load(rs1 + imm, I16))
-            LW  = rd.write(memory.load(rs1 + imm, I32))
-            LBU = rd.write(memory.load(rs1 + imm, U8))
-            LHU = rd.write(memory.load(rs1 + imm, U16))
+            LB  = rd.write(memory.load(load_address, I8))
+            LH  = rd.write(memory.load(load_address, I16))
+            LW  = rd.write(memory.load(load_address, I32))
+            LBU = rd.write(memory.load(load_address, U8))
+            LHU = rd.write(memory.load(load_address, U16))
 
-            SB = memory.store(rs1 + offset, rs2, I8)
-            SH = memory.store(rs1 + offset, rs2, I16)
-            SW = memory.store(rs1 + offset, rs2, I32)
+            SB = memory.store(store_address, rs2, I8)
+            SH = memory.store(store_address, rs2, I16)
+            SW = memory.store(store_address, rs2, I32)
 
             FENCE = memory_order()
-
-        self.equations(Memory, enc.load, enc.store, enc.fence)
 
         warp = WarpControl()
 
@@ -69,8 +69,6 @@ class VortexISA(InstructionCatalog):
             PRED           = warp.filter(rs1, rs2)
             PRED_NOT       = warp.filter(rs1, rs2, invert=True)
 
-        self.equations(Warps, enc.control, enc.split, enc.pred)
-
         class Exchange:
             VOTE_ALL  = rd.write(vote.all(rs1))
             VOTE_ANY  = rd.write(vote.any(rs1))
@@ -82,6 +80,8 @@ class VortexISA(InstructionCatalog):
             SHFL_BFLY = rd.write(shuffle.xor(rs1, rs2))
             SHFL_IDX  = rd.write(shuffle.index(rs1, rs2))
 
+        self.equations(Memory, enc.load, enc.store, enc.fence)
+        self.equations(Warps, enc.control, enc.split, enc.pred)
         self.equations(Exchange, enc.vote, enc.shuffle)
 
 

@@ -7,7 +7,7 @@
 | `hart0`, `hart1` | 256-bit registers, 128-bit datapath | VME: 8-bit operands, 32-bit accumulator, four slots, tile edge 32 |
 | `hart2` | 256-bit registers, 256-bit datapath | None |
 
-The VME shares vector registers and configuration with RVV. The pinned kernel issues `sf.msetmtype` twice because its Spike model can use the previous element width on the first write. `sf.msettn` sets the vector length to the number of columns. A regular vector setup ends matrix mode.
+The VME shares **vector registers** and configuration with RVV. The pinned kernel issues `sf.msetmtype` twice because its Spike model can use the previous element width on the first write. `sf.msettn` sets the vector length to the number of columns. A regular vector setup ends matrix mode.
 
 For signed products, select e8/m1 and set the rows and depth with `sf.msettm` and `sf.msettk`. Each `sf.mm.s.s` accumulates up to four outer products. The two input panels advance by two registers per product. A short update or `sf.vtzero.t` leaves cells outside the rectangle unchanged.
 

@@ -1,28 +1,28 @@
 """RVV operations in decode order. Arithmetic reads vs2 first, then vs1."""
 
 from merlin.contracts.isa.lane_ops import PortEffect
-from merlin.contracts.isa.rv32 import InstructionCatalog, RegisterOperand
+from merlin.contracts.isa.rv32 import InstructionCatalog, Operand, RegisterOperand
 from merlin.contracts.isa.vector_memory import StripTransfer
 from merlin.contracts.isa.vector_ops import FloatOp, Lane, set_length
 from merlin.contracts.numerics.words import WordOp
 
 from . import isa_encoding as fields
-from .isa_encoding import RvvEncoding, avl, nf, rd, rs1, rs2, vm, vtype10, vtype11
+from .isa_encoding import RvvEncoding, avl, nf, rd, rs1, rs2, vm, vs3, vtype10, vtype11
 
 vd, vs2, vs1 = Lane(fields.vd), Lane(fields.vs2), Lane(fields.vs1)
 
 
 def records(bits: int, *, stride: RegisterOperand | None = None,
-            offsets: RegisterOperand | None = None) -> tuple[PortEffect, PortEffect]:
+            offsets: Lane | None = None) -> tuple[PortEffect, PortEffect]:
+    index = offsets.port if offsets else None
     transfer = StripTransfer(
         bits, segments_minus_one=nf.name, bypass=vm.name, max_registers=8,
         alignment=bits // 8, restart=True, byteorder="little",
-        byte_stride=stride.name if stride else None, ordered_index=offsets.name if offsets else None,
+        byte_stride=stride.name if stride else None, ordered_index=index.name if index else None,
     )
-    address = tuple(port for port in (rs1, stride, offsets) if port is not None)
-    load = PortEffect(transfer, (fields.vd, *address, nf, vm))
-    store = PortEffect(transfer, (fields.vs3, *address, nf, vm))
-    return load, store
+    address = tuple(port for port in (rs1, stride, index) if port is not None)
+    operands: tuple[Operand, ...] = (*address, nf, vm)
+    return PortEffect(transfer, (vd.port, *operands)), PortEffect(transfer, (vs3, *operands))
 
 
 class RvvISA(InstructionCatalog):
@@ -84,19 +84,19 @@ class RvvISA(InstructionCatalog):
         # Ordered gather and scatter encode the offset width. SEW sets the data width.
         VLE8,     VSE8     = records(8)
         VLSE8,    VSSE8    = records(8, stride=rs2)
-        VLOXEI8,  VSOXEI8  = records(8, offsets=fields.vs2)
+        VLOXEI8,  VSOXEI8  = records(8, offsets=vs2)
 
         VLE16,    VSE16    = records(16)
         VLSE16,   VSSE16   = records(16, stride=rs2)
-        VLOXEI16, VSOXEI16 = records(16, offsets=fields.vs2)
+        VLOXEI16, VSOXEI16 = records(16, offsets=vs2)
 
         VLE32,    VSE32    = records(32)
         VLSE32,   VSSE32   = records(32, stride=rs2)
-        VLOXEI32, VSOXEI32 = records(32, offsets=fields.vs2)
+        VLOXEI32, VSOXEI32 = records(32, offsets=vs2)
 
         VLE64,    VSE64    = records(64)
         VLSE64,   VSSE64   = records(64, stride=rs2)
-        VLOXEI64, VSOXEI64 = records(64, offsets=fields.vs2)
+        VLOXEI64, VSOXEI64 = records(64, offsets=vs2)
 
     def __init__(self) -> None:
         super().__init__()

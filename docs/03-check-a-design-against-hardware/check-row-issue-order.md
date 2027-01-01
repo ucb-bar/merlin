@@ -2,7 +2,7 @@
 
 The [four example packets](check-memory-ranges-of-a-sequencer.md)
 put a result on top of a live input. The [controller replay](replay-resident-products.md)
-compares issue order with and without a stall.
+compares **issue order** with and without a stall.
 
 ## An overlap the controller misses
 
@@ -56,7 +56,7 @@ merlin design system examples/designs/radiance/spec \
 ```
 
 The [test](../../tests/integration/contracts/test_resident_panels.py)
-constructs two complete traces from RTL issue. Both have 672 events
+constructs two complete traces from **RTL** issue. Both have 672 events
 and 512 overlapping rows. Continuous execution gives `read_before_write`.
 With the stall, 16 rows give `write_before_final_read`. For example,
 row 1136 is in a store issued at cycle 230 and a read issued at cycle 270.

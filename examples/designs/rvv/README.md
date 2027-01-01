@@ -1,6 +1,6 @@
 # RVV
 
-Saturn, Kodiak and Iris share the RISC-V vector instructions in this design. Each system chooses the register width.
+Saturn, Kodiak and Iris share the RISC-V **vector instructions** in this design. Each system chooses the register width.
 
 ```text
 rvv/spec/                  scalable instructions, arithmetic and an active register slice

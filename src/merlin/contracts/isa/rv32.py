@@ -66,6 +66,10 @@ class RegisterOperand:
     def renamed(self, name: str) -> RegisterOperand:
         return replace(self, field=self.field.renamed(name))
 
+    def slot(self, name: str | None = None) -> OperandField:
+        """Reuse the bit range for a non-register field, without the register file's index limits."""
+        return OperandField(self.name if name is None else name, self.field.offset, self.field.bit_width)
+
     def __add__(self, offset: SignedOperand) -> LaneAddress:
         """A lane address uses a base register and a signed displacement."""
         if self.access != "read" or not isinstance(offset, SignedOperand) or offset.step != 1:
@@ -534,7 +538,9 @@ class InstructionCatalog:
                     expected = tuple(p for p in ports if not isinstance(p, OperandField))
                 if bypass is not None or (ports and expected != value.ports):
                     raise ValueError(f"{name}: equation disagrees with encoded operands")
-                family(name, value.effect, operands=ports or value.ports)
+                op = family(name, value.effect, operands=ports or value.ports)
+                if isinstance(value.effect, WarpOp):
+                    value.effect.read(op.record(0))
             elif isinstance(value, (LaneFence, WarpOp)):
                 if bypass is not None:
                     raise ValueError(f"{name}: control instructions cannot bypass a predicate")

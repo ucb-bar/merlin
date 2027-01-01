@@ -1,6 +1,6 @@
 # Declare elementwise mappings
 
-An elementwise mapping binds a numerical rule to operations on
+An **elementwise mapping** binds a numerical rule to operations on
 individual elements or rows. A saturating sum, a pooling window and a
 lookup table each need a rule in `nums.py` and a way to issue it in
 `sw.py`.

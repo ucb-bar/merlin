@@ -23,7 +23,7 @@ def dot_relu_add() -> Record:
 
 def application() -> Application:
     matrix = Matmul("declared_workload", m=64, k=128, n=64, mapping="mxu0_matmul", seed=1, input_bound=None)
-    probe = attention(
+    attention_probe = attention(
         queries=32, keys=64, head_dim=64, seed=1,
         operand=("bf16.raw", 16), score=("fp32.raw", 32), result="fp32.raw",
         maximum_absolute_error="Supply an allowed output error.",
@@ -31,11 +31,7 @@ def application() -> Application:
     return workloads(
         "atlas",
         matmuls=(matrix,),
-        probes=(
-            *Capture.standard(),
-            probe,
-            dot_relu_add(),
-        ),
+        probes=(*Capture.standard(), attention_probe, dot_relu_add()),
         acceptance=pending_accuracy("Supply output-quality limits before application admission."),
         unresolved=(("Model checkpoint revisions, evaluation datasets and whole-model qualification remain "
                      "separate from these matrix test cases."),),

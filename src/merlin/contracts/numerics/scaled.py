@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 
 from ..views import Numerics, Record
 from . import numerical_contract
@@ -198,39 +198,6 @@ class BlockRounding:
 
 
 @dataclass(frozen=True, kw_only=True)
-class DecoderStudy:
-    """Decoder assignments and numerical comparison criteria for a routed model."""
-
-    attention: PackedFormat
-    cache: PackedFormat
-    router: PackedFormat
-    experts: tuple[PackedFormat, ...]
-    weight_shift: tuple[PackedFormat, int]
-    quality_metric: str
-    missing_bound: str
-
-    def record(self, formats: tuple[PackedFormat, ...], scale: BlockScale, output: BinaryFloat) -> Record:
-        shifted, shift = self.weight_shift
-        if shifted not in self.experts or any(
-            f not in formats for f in (self.attention, self.cache, self.router, *self.experts)
-        ):
-            raise ValueError("decoder study refers to an undeclared format or expert")
-        if not self.missing_bound or not self.quality_metric:
-            raise ValueError("expected a metric and an explicit unresolved bound")
-        return {
-            "attention_format": self.attention.name,
-            "kv_cache_format": self.cache.name,
-            "moe_router_format": self.router.name,
-            "moe_expert_formats": [f.name for f in self.experts],
-            f"moe_{shifted.name}_weight_scale": asdict(replace(scale, exponent_shift=shift)),
-            "kernel_comparison": f"exact {_dtype(output).upper()} bits against the selected independent kernel golden",
-            "screening": ["relative_frobenius_error", "cosine_similarity"],
-            "quality_metric": self.quality_metric,
-            "quality_bound": {"unresolved": self.missing_bound},
-        }
-
-
-@dataclass(frozen=True, kw_only=True)
 class ScaledDot:
     """Divide inputs by scale, RNE at each add, restore scale and accumulate rounded tiles."""
 
@@ -306,13 +273,13 @@ class ScaledDot:
     def contract(
         self, target: str, mesh: int, projection: PackedFormat, *, vector: BinaryFloat,
         lane_bits: int, extra_formats: Mapping[str, BinaryFloat | Record], zero_seed: tuple[BlockProduct, ...] = (),
-        study: DecoderStudy | None = None, unresolved: tuple[str, ...] = (),
-        raw_readout: str | None = None,
+        unresolved: tuple[str, ...] = (),
+        raw_readout: str | None = None, elementwise: Record | None = None,
     ) -> Numerics:
         """Derive the public reduction names and initial conditions from the same products."""
         if len({op.name for op in zero_seed}) != len(zero_seed) or any(op not in self.products for op in zero_seed):
             raise ValueError("expected distinct declared products with a zero seed")
-        policy = self.policy(mesh, projection, vector=vector, study=study)
+        policy = self.policy(mesh, projection, vector=vector)
         if zero_seed:
             policy["initial_accumulator"] = {op.name: "zero" for op in zero_seed}
         storage = unsigned(lane_bits)
@@ -327,13 +294,11 @@ class ScaledDot:
         output = _dtype(self.accumulator)
         return numerical_contract(
             target, formats={**ports, **extra_formats, "lane_storage": storage}, functions={},
-            reductions=self.reductions(), policy=policy, unresolved=unresolved,
+            reductions=self.reductions(), policy=policy, unresolved=unresolved, elementwise=elementwise,
             readouts={raw_readout: {"input": output, "output": output, "steps": []}} if raw_readout else None,
         )
 
-    def policy(
-        self, mesh: int, projection: PackedFormat, *, vector: BinaryFloat, study: DecoderStudy | None = None
-    ) -> Record:
+    def policy(self, mesh: int, projection: PackedFormat, *, vector: BinaryFloat) -> Record:
         if type(mesh) is not int or projection not in self.formats or mesh not in projection.decoder_meshes:
             raise ValueError("decoder projection format and mesh have no upstream workload profile")
         lanes = {
@@ -383,6 +348,4 @@ class ScaledDot:
                 "E8M0_RNE",
                 *(f"E{x}M{8 - x}_unsigned_relative_base" for x in range(2, 8)),
             ]
-        if study is not None:
-            policy.update(study.record(self.formats, self.scale, self.accumulator))
         return policy

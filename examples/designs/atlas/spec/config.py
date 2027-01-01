@@ -46,7 +46,7 @@ class Platform:
 
 
 PLATFORM = Platform()
-WORD_BYTES = 4
+WORD_BYTES = XLEN // 8
 IMAGE = WordImage(
     namespace="atlas", revision=REVISION, stage="atlas-machine.mlir", emitter_digest="atlas_emit_sha256",
     layouts={
@@ -63,12 +63,12 @@ INSTRUCTIONS = WordPort(signal="io_instr", decoder="ScalarDecoder", registers="s
 
 @dataclass(frozen=True)
 class AtlasConfig:
+    matrix_registers: ClassVar[int] = 64
     tile: int = TILE
-    mreg_banks: int = 32
+    mreg_banks: int = matrix_registers // 2
     inner_product_cuts: tuple[int, ...] = (1,)  # pipeline stage cuts of the MXU1 inner-product tree
     dma_outstanding: int = 64
 
-    matrix_registers: ClassVar[int] = 64
     imem_bytes: ClassVar[int] = 128 * KiB
     vmem_banks: ClassVar[int] = 6
     vmem_bank_bytes: ClassVar[int] = 256 * KiB
@@ -109,6 +109,10 @@ class AtlasConfig:
     def bf16_lanes(self) -> int:
         return self.tile // REGISTERS_PER_BF16_ROW
 
+    @property
+    def bf16_tile_beats(self) -> int:
+        return self.tile * REGISTERS_PER_BF16_ROW
+
     def geometry(self) -> Geometry:
         g = Geometry(tile=self.tile, imem_bytes=self.imem_bytes, pe_rows_per_stage=1,
                      inner_product_cuts=self.inner_product_cuts)
@@ -135,7 +139,7 @@ def configuration(cfg: AtlasConfig) -> Configuration:
         imem_base=IMEM_BASE, vmem_base=VMEM_BASE, csr_base=CSR_BASE,
         csr_bytes=CSR_BYTES, csr_implemented_bytes=CSR_IMPLEMENTED_BYTES,
         mregs=cfg.matrix_registers, last_tile_row=cfg.tile - 1, mreg_pair_size=REGISTERS_PER_BF16_ROW,
-        bf16_lanes_per_mreg_row=cfg.bf16_lanes, bf16_tile_beats=REGISTERS_PER_BF16_ROW * cfg.tile,
+        bf16_lanes_per_mreg_row=cfg.bf16_lanes, bf16_tile_beats=cfg.bf16_tile_beats,
         vpu_lanes=cfg.bf16_lanes, vpu_row_lanes=cfg.tile,
         weight_slots=cfg.weight_slots, accumulators=cfg.accumulators,
         systolic_trackers=cfg.systolic_trackers, inner_product_trackers=cfg.inner_product_trackers,

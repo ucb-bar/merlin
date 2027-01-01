@@ -175,12 +175,49 @@ class Vertical:
     ports: Literal["input", "output", "both"] = "both"
 
 
-def direct_lanes(rules: Mapping[str, Record], *same: str, **names: str | Record | Vertical) -> dict[str, Record]:
+@dataclass(frozen=True)
+class LaneSequence:
+    """Take the input magnitude, follow a lane result with a table, or also reduce the result."""
+
+    rule: str
+    then: str | None = None
+    secondary: str | None = None
+    magnitude: bool = False
+
+    def bind(self, rules: Mapping[str, Record]) -> Record:
+        from .elementwise import ROWS
+
+        if self.rule not in rules:
+            raise ValueError(f"unknown lane rule {self.rule}")
+        op, = rules[self.rule]["operations"]
+        if op in ROWS and (self.then or self.secondary):
+            raise ValueError("a row reduction must end the sequence")
+        row: Record = {"rule": self.rule}
+        if self.magnitude:
+            row["magnitude"] = True
+        if self.then is not None:
+            if rules.get(self.then, {}).get("rounding") != "table":
+                raise ValueError("a lane result requires a declared unary table")
+            row["then"] = self.then
+        if self.secondary is not None:
+            fold = rules.get(self.secondary, {}).get("operations", [])
+            if len(fold) != 1 or fold[0] not in ROWS:
+                raise ValueError("a second result requires a row reduction")
+            row["secondary"] = self.secondary
+        return row
+
+
+def direct_lanes(
+    rules: Mapping[str, Record], *same: str, **names: str | Record | Vertical | LaneSequence
+) -> dict[str, Record]:
     """Select directly issued lane operations, checking every reference before lowering."""
     if len(set(same)) != len(same) or set(same).intersection(names):
         raise ValueError("duplicate direct lane operation")
     result = {}
     for op, binding in [*((key, key) for key in same), *names.items()]:
+        if isinstance(binding, LaneSequence):
+            result[op] = binding.bind(rules)
+            continue
         rule = binding.rule if isinstance(binding, Vertical) else binding
         if isinstance(rule, str):
             if rule not in rules:

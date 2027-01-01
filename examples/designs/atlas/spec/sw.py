@@ -10,7 +10,6 @@ from merlin.contracts.hardware.lanes import SIMD
 from merlin.contracts.hardware.ports import RowPorts
 from merlin.contracts.isa import word_stream as stream
 from merlin.contracts.isa.registers import RegisterProducts
-from merlin.contracts.isa.word_stream import RegisterSpace, ordered_commands
 from merlin.contracts.numerics.lanes import LaneOps
 
 from . import config, nums
@@ -21,11 +20,11 @@ from .isa_encoding import AtlasEncoding, MReg, scale_register
 MXU, VPU = AtlasEncoding.MXU, AtlasEncoding.VPU
 v = Symbols()
 REGISTERS = (
-    RegisterSpace(MReg.bank, "mreg", v.sw.tile),
+    stream.RegisterSpace(MReg.bank, "mreg", v.sw.tile),
     # SELI and SELD write the scale file. CSRFile leaves 0x860–0x87f undecoded.
-    RegisterSpace(scale_register, "scale_registers", 1),
-    RegisterSpace(MXU.weights, "mxu{engine}_weights", v.sw.tile),
-    RegisterSpace(MXU.accumulators, "mxu{engine}_accumulator", v.sw.tile),
+    stream.RegisterSpace(scale_register, "scale_registers", 1),
+    stream.RegisterSpace(MXU.weights, "mxu{engine}_weights", v.sw.tile),
+    stream.RegisterSpace(MXU.accumulators, "mxu{engine}_accumulator", v.sw.tile),
 )
 ARRAY = RegisterProducts(
     activation=MReg.bank, weights=MXU.weights, sums=MXU.accumulators, transpose_weights=True,
@@ -110,7 +109,8 @@ class AtlasSoftware(hw.Architecture[AtlasConfig, AtlasISA]):
 
     def interface(self) -> hw.Interface:
         cfg, isa = self.cfg, self.isa
-        vector = (*VPU.binary.selectors, *ordered_commands(*VPU.unary_words), *ordered_commands(*VPU.fills))
+        # Traffic uses selector order within each family. ISA priority follows the equation table.
+        vector = (*VPU.binary.selectors, *stream.ordered_commands(*VPU.unary_words), *stream.ordered_commands(*VPU.fills))
         return stream.WordStream(
             port=config.INSTRUCTIONS, image=config.IMAGE, capacity=cfg.imem_bytes, tile=cfg.tile,
             dma=self.channel(), lines=self.line_port(), registers=REGISTERS, fence=isa["FENCE"],
@@ -144,16 +144,16 @@ class AtlasSoftware(hw.Architecture[AtlasConfig, AtlasISA]):
 
     def vector_slots(self) -> WritebackPool:
         """Column reductions consume a full pair internally before writing the next pair."""
-        rows = self.cfg.tile
-        row_reduce = ("row_sum", "row_min", "row_max")
+        rows, beats = self.cfg.tile, self.cfg.bf16_tile_beats
+        ops = self.isa.lane_ops
+        row_reduce = ops(VPU.row_reduce)
         return WritebackPool(
-            "vpu", 2, self.isa.vector_operations, default_writes=(2 * rows,),
-            exclusive=("add", "sub", "mul", "minimum", "maximum", *row_reduce),
-            shared_logic=(("exp", "exp2"), ("sin", "cos"), ("square", "cube"),
-                          ("fill_all", "fill_row", "fill_col", "fill_one")),
+            "vpu", 2, self.isa.vector_operations, default_writes=(beats,),
+            exclusive=(*ops(VPU.binary), *row_reduce),
+            shared_logic=(("exp", "exp2"), ("sin", "cos"), ("square", "cube"), ops(*VPU.fills)),
             overrides=(
                 (row_reduce, (rows, rows)),
-                (("column_sum", "column_min", "column_max"), (Writes(2 * rows, after=2 * rows),)),
-                (("fp8_pack", "fill_col", "fill_one"), (rows,)),
+                (ops(VPU.column_reduce), (Writes(beats, after=beats),)),
+                (ops(VPU.pack, VPU.fill_single), (rows,)),
             ),
         )

@@ -41,7 +41,7 @@ controls the spacing between elements. For B, `trim=False` keeps the
 final group of rows intact even when K has padding.
 
 `product.fits_partition` checks that each in-flight launch fits its
-share of the scratchpad and accumulator. The two storage limits come
+share of the **scratchpad** and accumulator. The two storage limits come
 from the selected configuration.
 
 ## Convolution
@@ -57,8 +57,12 @@ weights, destination = ctrl.register_pair(loop.outputs)
 ```
 
 The [Gemmini loop](../../examples/designs/gemmini/spec/sw.py) describes
-sampling, padding and pooling. The [MX loop](../../examples/designs/mx_gemmini/spec/sw.py)
-also counts the scale transfers and describes a second output beat.
+sampling, padding and optional pooling. The
+[MX encoding](../../examples/designs/mx_gemmini/spec/isa_encoding.py) fixes
+`no_pool` to one and disables rotation and transposes. Its
+[loop](../../examples/designs/mx_gemmini/spec/sw.py) can therefore use a
+channels-last raster and describe the additional scale transfers and
+second output beat directly.
 
 Use `Stencil` for a sliding window, [`Stage` groups](../../tests/unit/contracts/test_staged_sequence.py)
 for a longer sequence or [`machine`](../../tests/unit/contracts/test_behavior.py)

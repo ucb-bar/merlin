@@ -39,6 +39,7 @@
       "include/gemmini.h",
       "include/gemmini_counter.h",
       "mx/include/mx_host.h",
+      "mx/include/vpu_ref.h",
       "mx/mxtests.py"
     ],
     "parameters": {

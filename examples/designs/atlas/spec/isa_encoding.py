@@ -18,9 +18,8 @@ from merlin.contracts.isa.rv32 import (
 )
 
 from .config import CONFIG as cfg
-from .config import MATRIX_ENGINES, REGISTERS_PER_BF16_ROW
-
-PAIR = REGISTERS_PER_BF16_ROW
+from .config import MATRIX_ENGINES
+from .config import REGISTERS_PER_BF16_ROW as PAIR
 
 
 class MReg:
@@ -66,10 +65,11 @@ class AtlasEncoding:
         load  = I_TYPE.select(LB=0, LH=1, LW=2, LBU=4, LHU=5, SELD=6)
         store = S_TYPE.select(SB=0, SH=1, SW=2)
 
+        # SELD uses the ordinary byte offset but writes the same scale file as SELI.
         scale_dst = scale_register.write(11, 7)
+        scale_bits = bits("scale_bits", 27, 20, unit="e8m0_bits")
         load_scale = (scale_dst, RV32I.rs1, byte_offset)
-        scale_word = RV32I.load_word.with_operands(scale_dst, bits("scale_bits", 27, 20, unit="e8m0_bits"))
-        scale_immediate = scale_word.select(SELI=7)
+        scale_immediate = RV32I.load_word.with_operands(scale_dst, scale_bits).select(SELI=7)
 
         vector_word = RV32I.custom(0x07, function=(14, 13)).select(VLOAD=0, VSTORE=1)
         vector_offset = signed("offset", RV32I.imm, unit="vmem_word", step=32)
@@ -79,20 +79,21 @@ class AtlasEncoding:
     class DMA:
         """Bits 14 through 12 carry the channel. The transfer selector lives in funct7."""
 
+        # rd and rs1 both address scalar sources. The destination address comes first.
+        channel = bits("channel", 14, 12, unit="dma_channel")
+        size = RV32I.rs2.renamed("size_register")
         transfer_word = RV32I.custom(0x7B, selectors=(RV32I.funct7,))
         transfer = transfer_word.select(DMA_LOAD_ANY=0, DMA_STORE_ANY=1)
+        load  = (RV32I.rd.read_as("local_address_register"), channel, RV32I.rs1.renamed("host_address_register"), size)
+        store = (RV32I.rd.read_as("host_address_register"), channel, RV32I.rs1.renamed("local_address_register"), size)
 
+        # CONFIG sets one shared base. WAIT tests the selected channel (ScalarCore.scala:227,497).
         control_word = RV32I.custom(0x7F, selectors=(RV32I.rd.field, RV32I.rs1.field, RV32I.imm), fixed={"rd": 0})
         control = Commands.cases(
             control_word,
             DMA_CONFIG_ANY=Match(immediate=0),
             DMA_WAIT_ANY=Match(immediate=0x20, rs1=0),
         )
-        channel = bits("channel", 14, 12, unit="dma_channel")
-        size = RV32I.rs2.renamed("size_register")
-        load = (RV32I.rd.read_as("local_address_register"), channel, RV32I.rs1.renamed("host_address_register"), size)
-        store = (RV32I.rd.read_as("host_address_register"), channel, RV32I.rs1.renamed("local_address_register"), size)
-        # CONFIG sets one shared base. WAIT tests the selected channel (ScalarCore.scala:227,497).
         set_base = (channel, RV32I.rs1.renamed("host_base_register"))
         wait = (channel,)
 
@@ -111,19 +112,23 @@ class AtlasEncoding:
             VMATMUL        = 5,
             VMATMUL_ACC    = 6,
         )
-        weights = RegisterBankEncoding("mxu_weight_slot", "weight_slot",
-                                       holds=Registers(cfg.weight_slots, cfg.tile, cfg.tile, "operand"))
-        accumulators = RegisterBankEncoding("mxu_accumulator_slot", "accumulator",
-                                            holds=Registers(cfg.accumulators, cfg.tile, cfg.tile, "accumulator"))
-        write_acc, read_acc = accumulators.write(7), accumulators.read(19)
+        weights = RegisterBankEncoding(
+            "mxu_weight_slot", "weight_slot", holds=Registers(cfg.weight_slots, cfg.tile, cfg.tile, "operand"),
+        )
+        accumulators = RegisterBankEncoding(
+            "mxu_accumulator_slot", "accumulator", holds=Registers(cfg.accumulators, cfg.tile, cfg.tile, "accumulator"),
+        )
 
+        # ScalarCore.scala at 0079c054 checks only VPU pair alignment. MXU register 63 pairs with 0.
+        write_acc, read_acc = accumulators.write(7), accumulators.read(19)
         push_weight = (MReg.source, weights.write(7))
-        push_fp8 = (MReg.source, write_acc)
-        push_bf16 = (MReg.source.group(PAIR), write_acc)  # MREG 63 pairs with 0
-        pop_fp8 = (MReg.destination, scale_source, read_acc)
-        pop_bf16 = (MReg.destination.group(PAIR), read_acc)
+        push_fp8    = (MReg.source, write_acc)
+        push_bf16   = (MReg.source.group(PAIR), write_acc)
+        pop_fp8     = (MReg.destination, scale_source, read_acc)
+        pop_bf16    = (MReg.destination.group(PAIR), read_acc)
+
         activation, weight = MReg.source.renamed("activation"), weights.read(19)
-        matmul = (activation, write_acc, weight)
+        matmul            = (activation, write_acc, weight)
         matmul_accumulate = (activation, accumulators.update(7), weight)
 
     class VPU:
@@ -143,15 +148,19 @@ class AtlasEncoding:
             VMAX_BF16 = 0x06,
         )
 
-        unary = vector_word.with_operands(destination_pair, source_pair).select(
+        pair = vector_word.with_operands(destination_pair, source_pair)
+        column_reduce = pair.select(
             VREDSUM_BF16 = 0x01,
             VREDMIN_BF16 = 0x05,
             VREDMAX_BF16 = 0x07,
-
+        )
+        row_reduce = pair.select(
             VREDSUM_ROW_BF16 = 0x21,
             VREDMIN_ROW_BF16 = 0x24,
             VREDMAX_ROW_BF16 = 0x26,
+        )
 
+        unary = pair.select(
             VMOV         = 0x40,
             VRECIP_BF16  = 0x41,
             VEXP         = 0x42,
@@ -167,21 +176,18 @@ class AtlasEncoding:
             VSQRT = 0x4D,
         )
 
-        # Only the BF16 side of a conversion spans two aligned registers.
+        # Conversions replace the first source with a scale. Only the BF16 side spans a pair.
         pack   = vector_word.with_operands(MReg.destination, scale_source, second_pair).select(VFP8PACK=0x44)
         unpack = vector_word.with_operands(destination_pair, scale_source, MReg.second_source).select(VFP8UNPACK=0x45)
 
         immediate = bits("immediate", 31, 16, unit="bf16_bits")
-        fill_word = RV32I.custom(0x5F, destination_pair, immediate, function=(15, 13))
-        fill_pair = fill_word.select(VLI_ALL=0, VLI_ROW=1)
+        fill_word = RV32I.custom(0x5F, function=(15, 13))
+        fill_pair   = fill_word.with_operands(destination_pair, immediate).select(VLI_ALL=0, VLI_ROW=1)
         fill_single = fill_word.with_operands(MReg.destination, immediate).select(VLI_COL=2, VLI_ONE=3)
 
-        # Words sharing a source layout family appear together in the ISA.
-        unary_words = unary, pack, unpack
+        unary_words = column_reduce, row_reduce, unary, pack, unpack
         fills = fill_pair, fill_single
+        layouts = binary, *unary_words, *fills
 
     transpose_word = RV32I.custom(0x6B, MReg.destination, MReg.source, selectors=(RV32I.funct7,))
     transpose = transpose_word.select(VTRPOSE_XLU=0)
-
-# The register files that hold matrices.
-STATE = {bank.register_file: bank.holds for bank in (MReg.bank, AtlasEncoding.MXU.weights, AtlasEncoding.MXU.accumulators)}

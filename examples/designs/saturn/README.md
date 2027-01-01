@@ -9,7 +9,7 @@ Two instances of the [RVV](../rvv/README.md) design. The directory holds only [`
 
 Both select 8-bit elements with eight of them active. Neither adds an instruction.
 
-EE290 stores its 32 vector registers in four interleaved banks. Each bank
+EE290 stores its 32 **vector registers** in four interleaved banks. Each bank
 holds 16 words of 128 bits. The two halves of register `v2`, for example,
 occupy row 1 of banks 0 and 1. Reset does not clear those words.
 

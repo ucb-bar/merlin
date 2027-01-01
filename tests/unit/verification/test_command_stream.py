@@ -283,6 +283,11 @@ def test_concurrent_row_writers_share_a_bank_until_a_fence():
         check_limits(design, [first, second])
     check_limits(design, [first, (1, None, {}), second])
     check_limits(design, [first, (2, name, fields | {"src1": 64, "dst": 8192})])
+    # A two-source instruction interlocks on a common read bank, even at disjoint addresses.
+    add = second[2] | {"op": 0, "src2": 4224}
+    check_limits(design, [first, (2, name, add)])
+    with pytest.raises(Abstained, match="write queue"):
+        check_limits(design, [first, (2, name, add | {"src2": 8192})])
 
 
 def test_vector_range_ending_at_capacity_loses_the_interlock():
@@ -294,6 +299,10 @@ def test_vector_range_ending_at_capacity_loses_the_interlock():
     with pytest.raises(Refuted, match="fence required"):
         check_limits(design, [first, second])
     check_limits(design, [first, (1, None, {}), second])
+    upper = (0, name, fields | {"src2": 16320})
+    check_limits(design, [upper, (2, name, fields)])
+    with pytest.raises(Refuted, match="fence required"):
+        check_limits(design, [(0, name, upper[2] | {"op": 0}), (2, name, fields)])
 
 
 # ---- the specs and the rule that Merlin names no target ---------------------------------------

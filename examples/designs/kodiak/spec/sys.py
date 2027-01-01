@@ -17,13 +17,15 @@ PARENT = "saturn"
 slot, index = bits("slot", 10, 7), bits("index", 19, 15)
 source = bits("vector", 24, 20)
 destination = bits("vector", 10, 7)
-words = TileEncoding(
-    update=TileWord(0xA2002057, (slot, bits("lhs", 19, 15), bits("rhs", 24, 20))),
-    write_row=TileWord(0xAA006057, (slot, index, source)),
-    # Row broadcast writes every row regardless of the scalar index.
-    broadcast=TileWord(0xB2006057, (slot, source), ignored=(index,)),
-    read_row=TileWord(0xBA006057, (destination, index, source.renamed("slot"))),
-)
+lhs, rhs = index.renamed("lhs"), source.renamed("rhs")
+
+OPMACC      = TileWord(0xA2002057, (slot, lhs, rhs))
+OPMVIN      = TileWord(0xAA006057, (slot, index, source))
+# Row broadcast ignores the scalar index.
+OPMVINBCAST = TileWord(0xB2006057, (slot, source), ignored=(index,))
+OPMVOUT     = TileWord(0xBA006057, (destination, index, source.renamed("slot")))
+
+words = TileEncoding(update=OPMACC, write_row=OPMVIN, broadcast=OPMVINBCAST, read_row=OPMVOUT)
 
 OPU = OuterAccumulator(
     encoding=words,

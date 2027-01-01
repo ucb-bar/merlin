@@ -3,7 +3,7 @@
 Suppose the **RTL** calls a load `LOAD_CMD` and the programmer calls it `MVIN`. Where do both names belong? In Gemmini’s [encoding](../../examples/designs/gemmini/spec/isa_encoding.py), one line ties the two together.
 
 ```python
-MVIN = Command(2, load, rtl="LOAD_CMD")
+MVIN = Command(2, base.move_in, rtl="LOAD_CMD")
 ```
 
 The [instruction](../../examples/designs/gemmini/spec/isa.py) can now use `MVIN` to select a load configuration. The [matrix loop](../../examples/designs/gemmini/spec/sw.py) uses the same name to find the row pitch.
@@ -37,6 +37,14 @@ The four class names share a prefix. For example, [Gemmini](../../examples/desig
 | `nums.py` | Formats and equations, then `numerics()` |
 | `sw.py` | Software class with `name` and `unresolved` before its [methods](declare-storage-transfers-and-timing.md) |
 | `app.py` | Workloads and acceptance criteria, then `application()` |
+
+For state that survives an instruction, name the register bank once in
+`STATE`. Give it the same typed register layout used by the instruction.
+Merlin serializes the layout when it assembles the design.
+
+```python
+STATE = {"mesh": CATALOG.mesh}
+```
 
 Merlin calls `numerics()` and `application()` without arguments. [Lint](lint-and-inspect-a-design.md) checks the file layout and type annotations, including functions nested inside instruction families.
 

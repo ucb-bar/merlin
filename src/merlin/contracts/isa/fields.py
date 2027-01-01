@@ -35,10 +35,10 @@ class OperandField:
 
     @classmethod
     def bits(cls, name: str, high: int, low: int | None = None, *, unit: str | None = None,
-             maximum: int | None = None, minimum: int | None = None) -> OperandField:
+             maximum: int | None = None, minimum: int | None = None, step: int = 1) -> OperandField:
         """Inclusive (high, low) bits. A single bit omits low."""
         low = high if low is None else low
-        return cls(name, low, high - low + 1, unit, maximum, minimum)
+        return cls(name, low, high - low + 1, unit, maximum, minimum, step)
 
     def renamed(self, name: str) -> OperandField:
         return replace(self, name=name)

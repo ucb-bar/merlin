@@ -80,3 +80,31 @@ def test_column_sum_starts_at_positive_zero_and_rounds_only_on_exit():
         assert evaluate({}, row, [x], x.shape).tolist() == [[0, result]] * len(x)
     with pytest.raises(Abstained, match="rounding"):
         evaluate({}, lane("column_sum_f32_sequential"), [x], x.shape)
+
+
+def test_group_sum_keeps_subtotals_wide_and_omits_the_tail():
+    import numpy as np
+
+    from merlin.contracts.numerics.dot import LaneSequence
+    from merlin.verification.command_stream import Abstained
+    from merlin.verification.tile_numerics import evaluate, evaluate_rows
+
+    rules = {
+        "difference": lane("subtract", rounding="nearest_even", nan=0x7fc0),
+        "area": lane("row_sum_f32_tree_broadcast", rounding="nearest_even", nan=0x7fc0),
+    }
+    blend = LaneSequence("difference", secondary="area")
+    bound = direct_lanes(rules, stream=blend)
+    # An early BF16 cast would turn 1 + 1/256 into 1 before subtracting 1.
+    x = np.array([[0x3f80, 0x3b80], [0xbf80, 0], [0, 0]], dtype=np.uint16)
+    y = np.array([[0, 0], [0x3f80, 0]], dtype=np.uint16)
+    numerics = {"elementwise": rules}
+    out, totals = evaluate_rows(numerics, bound["stream"], [x, y], group=2, broadcast=True)
+    assert totals.tolist() == [[0x3b80] * 2]
+    assert out[2].tolist() == [0xbf80, 0]
+    with pytest.raises(Abstained, match="two destinations"):
+        evaluate(numerics, bound["stream"], [x, y], x.shape)
+    with pytest.raises(Abstained, match="second source"):
+        evaluate_rows(numerics, bound["stream"], [x, y[:1]], group=2, broadcast=True)
+    with pytest.raises(ValueError, match="row reduction"):
+        direct_lanes(rules, stream=replace(blend, secondary="difference"))

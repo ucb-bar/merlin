@@ -14,18 +14,10 @@ Bind the table with `self.tile_equations`. The binding checks the register
 order, the encoded operands used by retained settings and the numerical
 rule for each operation. A bitwise copy needs no rounding rule.
 
-A command with a selector can use the same equations. The right operand
-in [MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa.py) is a scalar
-field. In [Atlas](../../examples/designs/atlas/spec/isa.py) it is another
-register pair.
+## One equation per operation
 
-```python
-class Vector:
-    ADDS = out.write(src + immediate, "Add one BF16 scalar to every lane.")
-    MULS = out.write(src * immediate, "Multiply every lane by one BF16 scalar.")
-
-select_tile(op, VPU_OPS, Vector, numerics=nums.DIRECT)
-```
+[Atlas](../../examples/designs/atlas/spec/isa.py) gives each operation a
+separate opcode. Its two inputs are register pairs.
 
 ```python
 VADD_BF16 = dst.write(lhs + rhs, "Lane sum.")
@@ -33,17 +25,56 @@ VSUB_BF16 = dst.write(lhs - rhs, "Lane difference.")
 VMUL_BF16 = dst.write(lhs * rhs, "Lane product.")
 ```
 
-The enclosing command supplies the row range and guards. `select_tile`
-matches by mnemonic and follows selector order. A missing equation leaves a
-selector undescribed. A misspelled mnemonic or missing numerical rule is an
-error. A scalar on the right of `+` or `*` addresses every lane. Check
-[rounding and tables](share-lookup-tables.md#pinned-lookup-tables) separately.
+[MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa.py) selects the
+operation inside `VPU_EXEC`. The operand on the right distinguishes a
+second scratchpad read from a BF16 immediate.
+
+```python
+ADD  = out.write(a + b)
+SUB  = out.write(a - b)
+MUL  = out.write(a * b)
+MAX  = out.write(lanes("maximum", a, b))
+ADDS = out.write(a + immediate)
+MULS = out.write(a * immediate)
+```
+
+```python
+selected = operands.select_tile(op, isa_encoding.VPU_OPS, Vector, numerics=nums.DIRECT)
+if selected.reads(b):
+    assume(operands.forward_rows(src2, dst, rows, capacity=spad.rows))
+```
+
+Only a two-source equation has to protect unread rows of `b`.
+`select_tile` follows the encoded selector order. An unknown name or
+missing numerical rule is an error. An omitted selector remains
+undescribed. A compiler mapping for an immediate must identify the
+selector, immediate and row count. It cannot select a two-source add.
+
+The same equation can round differently. Add 1 and 3/512. Atlas truncates
+the BF16 result to `0x3f80`. MX rounds to nearest even and returns
+`0x3f81`. Check [rounding and tables](share-lookup-tables.md#pinned-lookup-tables)
+for each implementation.
+
+## A fused operation
+
+[MX arithmetic](../../examples/designs/mx_gemmini/spec/nums.py) rounds the
+difference to BF16 before indexing the exponential table.
+
+```python
+EXP_SUB = LaneSequence("subtract", then="exp")
+```
+
+`EXPSUM` adds a second result. It sums adjacent lanes in an FP32 tree,
+accumulates rows in order and rounds once per complete group. A partial
+group still produces the exponentials. Both fused operations have numerical
+references. Command replay would also need the optional units and the
+routing of the second result.
 
 ## Instructions with a common operand layout
 
-A description can cover a word whose behavior is already supplied by the
-scalar core. [Atlas](../../examples/designs/atlas/spec/isa.py) lists all six
-branches in decode order. The mnemonics must cover the full encoding.
+For branches the scalar core supplies the behavior.
+[Atlas](../../examples/designs/atlas/spec/isa.py) names every encoding
+in decode order.
 
 ```python
 self.family(

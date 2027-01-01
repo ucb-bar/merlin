@@ -257,6 +257,10 @@ class WarpOp(Enum):
     def spawns(self) -> bool:
         return self in (WarpOp.SPAWN_FIRST, WarpOp.SPAWN_ALL)
 
+    def __call__(self, *operands: Operand) -> PortEffect:
+        """Bind a branch, jump or status read in architectural operand order."""
+        return PortEffect(self, operands)
+
     def taken(self, left: int, right: int, bits: int) -> bool:
         if not self.conditional:
             raise ValueError("expected a conditional transfer")

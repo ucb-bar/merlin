@@ -40,7 +40,7 @@ _SYMBOLS = {
     ),
     "nums.py": ("numerics.numerical_contract", "kernels.Writeback", "signed", "unsigned", "floating", "scalar"),
     "sw.py": ("hardware.lanes.SIMD", "isa.microcode.AddressProgram", "isa.microcode.Broadcast"),
-    "app.py": ("numerics.scaled.DecoderStudy", "views.Acceptance"),
+    "app.py": ("views.Acceptance",),
 }
 _SHARED = {"isa.operands.Registers", "isa.equations.Equations"}
 _MODULE_OWNER = {name: view for view, names in _MODULES.items() for name in names}

@@ -138,13 +138,21 @@ def test_changed_block_design_requires_its_own_numerical_and_conversion_bindings
     projection["operand"]["name"] = protocol["format"] = design.numerics["formats"]["operand"]["name"] = "alt.raw"
     protocol["encoding"] = "E5M2"
     protocol["outputs"] = {"0": "tiled E5M2", "3": "FP16"}
-    design.numerics["formats"]["bf16"] = BinaryFloat("fp16.raw", 5, 10, 15).record()
+    # Change the matrix accumulator and readout. The independent lane unit still consumes BF16.
+    design.numerics["formats"]["fp16"] = BinaryFloat("fp16.raw", 5, 10, 15).record()
+    for rule in design.numerics["reductions"].values():
+        rule.update(accumulator="fp16", result="fp16")
+    design.numerics["readouts"]["raw"].update(input="fp16", output="fp16")
     for row in design.software["mappings"].values():
         row["result"]["readout"]["dtype"] = "fp16.raw"
     profile["operand_scale"]["codec"] = protocol["scale_encoding"] = "Alternate"
     with pytest.raises(ValueError, match="operand bit layout"):
         BlockInterface.selected(design, binding)
     design.numerics["formats"]["operand"] = BinaryFloat("alt.raw", 5, 2, 15).record()
+    incompatible = deepcopy(design)
+    incompatible.numerics["formats"]["bf16"] = design.numerics["formats"]["fp16"]
+    with pytest.raises(ValueError, match="BF16 lane operations"):
+        incompatible.validate()
     design.validate()
     interface = BlockInterface.selected(design, binding)
     _, conversion, _ = _connected_mx(design)["nodes"]

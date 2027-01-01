@@ -45,6 +45,21 @@ def value(expr, **env):
     return Expr(str(expr), set(env))(env)
 
 
+def test_setup_port_keeps_the_published_field_name():
+    class Stream:
+        rocc = word(0x0B)
+        LIMIT = Command(2, port="limit", rs1=(bits("rows", 7, 0),), exported={"rows": "height"})
+        START = Command(3, SourceRegisters(), description="Start streaming.")
+
+    isa = InstructionCatalog(encoding=Stream())
+    isa.sequencer(Stream, launch=Stream.START, slots=3)
+    assert str(isa.registers("START").limit.rows) == "LIMIT.height"
+    with pytest.raises(ValueError, match="duplicate"):
+        isa.sequencer(Stream, launch=Stream.START, slots=3, second=Stream.LIMIT)
+    with pytest.raises(ValueError, match="field names"):
+        Command(2, port="limit", rs1=(bits("rows", 7, 0),), exported={"size": "height"})
+
+
 def test_launch_scope_and_decoder_names_are_checked():
     class Layout:
         rocc = word(0x0B)
@@ -245,10 +260,11 @@ def test_setup_roles_declared_at_the_instruction_follow_their_command():
 
     isa = InstructionCatalog(encoding=Layout())
     group = isa.sequencer(launch=Layout.GO, slots=1)
-    shift = group.setting(Layout.OFFSET, port="offset")
-    size = group.setting(Layout.SIZE, port="size")
-    group.require(shift.n < size.n)
+    bound = group.latch(offset=Layout.OFFSET, size=Layout.SIZE)
+    assert list(bound.values()) == [isa["OFFSET"], isa["SIZE"]]
     group(Layout.GO, "Launch")
+    ports = isa.registers("GO")
+    group.require(ports.offset.n < ports.size.n)
 
     class Scan(Sequence):
         command = "GO"
@@ -290,6 +306,8 @@ def test_setup_roles_declared_at_the_instruction_follow_their_command():
         group.settings("other")
     with pytest.raises(ValueError, match="duplicate"):
         group.setting(Layout.OFFSET, "Ambiguous", port="size")
+    with pytest.raises(ValueError, match="duplicate"):
+        group.latch(distance=Layout.OFFSET)
     Scan.setup = Setup(size="OFFSET")
     with pytest.raises(ValueError, match="once"):
         Scan(isa)

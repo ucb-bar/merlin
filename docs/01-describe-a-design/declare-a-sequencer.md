@@ -3,47 +3,55 @@
 Setup commands write the **loop registers**. A launch tells the hardware to
 issue loads, products and stores using those registers.
 
-## The launch in `isa.py`
+## From setup to launch
 
-[Gemmini](../../examples/designs/gemmini/spec/isa.py) names the setup
-registers by role. Its two configuration slots rotate on launch. A loop
-that skips every stage cannot make progress.
+In [Gemmini’s encoding](../../examples/designs/gemmini/spec/isa_encoding.py),
+function 9 fills the `bounds` port. Each halfword of `rs1` holds the
+padding for the corresponding tile count in `rs2`.
 
 ```python
-matrix_loop = sequencer(
-    Matrix, launch=Matrix.LOOP_WS, slots=2,
-    progress=negate(all_skipped), rotation=accumulators,
-    bounds=Matrix.LOOP_WS_CONFIG_BOUNDS,
-    operands=Matrix.LOOP_WS_CONFIG_ADDRS_AB,
-    result=Matrix.LOOP_WS_CONFIG_ADDRS_DC,
-    operand_strides=Matrix.LOOP_WS_CONFIG_STRIDES_AB,
-    result_stride=Matrix.LOOP_WS_CONFIG_STRIDES_DC,
+LOOP_WS_CONFIG_BOUNDS = Command(
+    9, port="bounds", description="Set matrix tile counts and padding.",
+    rs1=layout.prefixed("pad", counts), rs2=layout.prefixed("max", counts),
 )
 ```
 
-The accumulator base advances separately for the seed, product and store.
-The `accumulators` declaration above the launch gives the three conditions.
+The [launch](../../examples/designs/gemmini/spec/isa.py) samples the ports
+of `Matrix` and rotates between two configuration slots.
 
-A plain setting latches its payload. A returned field refers to the
-value in the selected slot at launch. [MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa.py)
-can program the tables before the scales or after them.
+```python
+matrix_loop = rocc.sequencer(
+    Matrix, launch=Matrix.LOOP_WS, slots=2,
+    progress=negate(all_skipped), rotation=accumulators,
+)
+```
+
+A launch that skips every stage cannot advance. The seed, product
+and store each have a separate condition for advancing their accumulator
+base. See `accumulators` just above the launch.
+
+## When a setting takes effect
+
+[MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa.py) latches the scale
+addresses and their pitches on two ports. The loop can program its
+lookup tables before or after those settings.
 
 ```python
 loop = self.matrix
-scales = loop.setting(op.LOOP_WS_CONFIG_SCALES, port="bind_scales")
-loop.setting(op.LOOP_WS_CONFIG_SCALE_STRIDES, port="bind_scale_strides")
-luts = loop.setting(op.LOOP_WS_CONFIG_LUTS, port="bind_weight_codebooks")
-self.scales = loop.settings("bind_scales", "bind_scale_strides")
-self.luts = loop.settings("bind_weight_codebooks")
+self.scales = loop.latch(
+    bind_scales=op.LOOP_WS_CONFIG_SCALES, bind_scale_strides=op.LOOP_WS_CONFIG_SCALE_STRIDES,
+)
+self.luts = loop.latch(bind_weight_codebooks=op.LOOP_WS_CONFIG_LUTS)
+```
 
-managed = LoopWS.managed(scales.a)
+At launch the selected slot must supply a consistent set of addresses.
+
+```python
+ports = self.registers("LOOP_WS")
+bounds, luts = ports.bounds, ports.bind_weight_codebooks
+managed = ports.bind_scales.a != 0
 tables = any_of(luts.a != 0, luts.b != 0)
 loop.require(implies(tables, managed) if cfg.codebook_tables else negate(tables))
-
-loop.setting(op.LOOP_WS_CONFIG_KMIX, "Alternate B address, stride and FP6 mode.")
-mask = loop.setting(op.LOOP_WS_CONFIG_KMASK, f"One low-precision bit per {SCALE_BLOCK} K elements.")
-self.command(op.MX_SCALE_FMT, "Select scale codecs.", availability="disabled", requirement="Scales use fixed E8M0.")
-loop.setting(op.LOOP_WS_CONFIG_KMIX_A, "Alternate A shares the A stride.")
 ```
 
 A profile without tables rejects both addresses unless they are zero.
@@ -62,7 +70,8 @@ the padding field.
 ```python
 whole_rows = bounds.pad_i % cfg.dim == 0
 loop.require(implies(mixed_a, managed))
-loop.require(implies(all_of(mixed_a, negate(LoopWS.skip["A"])), all_of(whole_rows, negate(launch.transpose_a))))
+loads_a = all_of(mixed_a, negate(LoopWS.flags["skip_A"]))
+loop.require(implies(loads_a, all_of(whole_rows, negate(launch.transpose_a))))
 ```
 
 Skipping all five stages prevents entry to the running state.

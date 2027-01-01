@@ -9,7 +9,7 @@ from the host, move and mesh layouts. Each command names a function code, a
 register layout and an optional RTL alias.
 
 ```python
-base = TileRegisters(host=whole("host_address"), move=move, mesh=mesh, absent=0xFFFFFFFF)
+base = layout.TileRegisters(host=whole("host_address"), move=move, mesh=mesh, absent=0xFFFFFFFF)
 
 MVIN2      = Command(1, base.move_in, rtl="LOAD2_CMD")
 MVIN       = Command(2, base.move_in, rtl="LOAD_CMD")
@@ -27,20 +27,16 @@ PRELOAD            = Command(6, base.preload, rtl="PRELOAD_CMD")
 
 ## Fields
 
-The fields of a local address read from low to high. `Bits(high, low)`
-includes both ends. `Bit(index)` declares a flag. The layout rejects overlap.
+Read the local address from low to high. The two ends of each bit range
+are inclusive. A flag needs only its bit index.
 
 ```python
-class LocalAddress(BitLayout):
-    row            = Bits(ROW_BITS - 1, 0)
-    garbage        = Bit(ROW_BITS)
-    norm_command   = Bits(28, 26)
-    read_full      = Bit(29)
-    accumulate     = Bit(30)
-    is_accumulator = Bit(31)
-
-address = LocalAddress.fields()
-rows = OperandField("rows", offset=48, width=COUNT_BITS, maximum=cfg.mesh_dim)
+address = (
+    bits("row", ROW_BITS - 1, 0), bits("garbage", ROW_BITS),
+    bits("norm_command", 28, 26), bits("read_full", 29),
+    bits("accumulate", 30), bits("is_accumulator", 31),
+)
+rows = layout.OperandField("rows", offset=48, width=COUNT_BITS, maximum=cfg.mesh_dim)
 ```
 
 `maximum=cfg.mesh_dim` limits the tile height. A command can use a different
@@ -62,8 +58,8 @@ load = SourceRegisters.selected(
     rs1=(
         bits("shrink", 2),
         bits("state", 4, 3, maximum=2),
-        OperandField("pixel_repeats", offset=8, width=COUNT_BITS),
-        OperandField("block_stride", offset=16, width=ROW_BITS),
+        layout.OperandField("pixel_repeats", offset=8, width=COUNT_BITS),
+        layout.OperandField("block_stride", offset=16, width=ROW_BITS),
         bits("scale_bits", 63, 32),
     ),
     rs2=whole("host_stride_bytes"),
@@ -78,11 +74,21 @@ The exception belongs to the mesh layout. It follows `compute` and
 `preload` through extensions and leaves **transfer** descriptors unchanged.
 
 ```python
-base = TileRegisters(host=whole("host_address"), move=move, mesh=mesh, absent=0xFFFFFFFF)
+base = layout.TileRegisters(host=whole("host_address"), move=move, mesh=mesh, absent=0xFFFFFFFF)
 ```
 
 Only the complete low 32-bit sentinel permits nonzero padding in that
 address. The row and column counts still use their ordinary rules.
+
+The [mesh operand check](../../examples/designs/gemmini/spec/isa.py) tests
+only the row, memory selector and three tags. The row width follows the
+configured memories. The normalization bits do not participate.
+
+```python
+LOCAL = LocalAddress.from_tiles(
+    GemminiEncoding.Tiles.base, row="row", select="is_accumulator", tags=("garbage", "read_full", "accumulate"),
+)
+```
 
 See [a design with one transfer](example-design-with-one-transfer.md#isa_encodingpy) for a complete example using `RV32I.custom` and `select`.
 

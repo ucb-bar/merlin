@@ -1,7 +1,7 @@
 # Bind an array to its instructions
 
 Start with one tile of [Gemmini](../../examples/designs/gemmini/spec/sw.py).
-The program names a destination and a weight tile with `PRELOAD`.
+The program names a destination and a **weight tile** with `PRELOAD`.
 A compute instruction can replace the weights or reuse them.
 
 `preloaded` binds that instruction pair to a square array. It takes the

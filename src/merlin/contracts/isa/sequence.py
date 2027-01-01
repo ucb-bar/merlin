@@ -13,7 +13,7 @@ from ..views import Record
 from .equations import Equations, LoopInputs, Scalar
 from .launch_rows import RowUse
 from .projections import LoadPort
-from .rocc import Instruction, InstructionCatalog
+from .rocc import Instruction, InstructionCatalog, _bind_port
 from .rocc_binding import Fields, settings
 from .traversal import Launch, ProductStages
 
@@ -25,17 +25,7 @@ class Setup:
         bound: dict[str, str] = {}
         for group in (*(g.roles for g in groups), roles):
             for role, name in group.items():
-                if (
-                    not role.isidentifier()
-                    or role.startswith("_")
-                    or not name.isidentifier()
-                ):
-                    raise ValueError("expected named setup ports and commands")
-                if role in bound or name in bound.values():
-                    raise ValueError(
-                        f"duplicate controller port or command {role}={name}"
-                    )
-                bound[role] = name
+                _bind_port(bound, role, name)
         self.roles: Mapping[str, str] = MappingProxyType(bound)
 
     def instructions(self, isa: InstructionCatalog) -> dict[str, Instruction]:
@@ -51,13 +41,13 @@ class Registers:
         self._guard = family.launch_guard if family else None
         if named and ports is not None:
             raise ValueError("declare setup ports once, on the ISA or on the sequence")
-        ports = ports or Setup(**named)
-        if not ports.roles:
+        roles = ports.roles if ports is not None else named
+        if not roles:
             raise ValueError("expected at least one named setup port")
-        if any(hasattr(type(self), key) for key in ports.roles):
+        if any(hasattr(type(self), key) for key in roles):
             raise ValueError("setup port shadows a register method")
-        fields = settings(isa, launch, *ports.roles.values())
-        self._groups = dict(zip(ports.roles, fields, strict=True))
+        fields = settings(isa, launch, *roles.values())
+        self._groups = dict(zip(roles, fields, strict=True))
         self._slots = int(isa.controllers[launch]["slots"])
 
     def rows_per_slot(self, rows: int) -> int:

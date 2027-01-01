@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from merlin.common.digest import is_sha256
+from merlin.contracts.isa.operands import selector_cases
 from merlin.contracts.isa.policy import forbidden, refuse
 from merlin.contracts.numerics.arithmetic import floating, signed
 from merlin.contracts.numerics.declarations import BF16_LUT
@@ -239,15 +240,20 @@ def validate_elementwise(design, instructions):
                     or not isinstance(binding["id"], str) or binding["id"] not in instructions):
                 raise ValueError(f"{name}: a direct lane mapping requires one operation and one explicit instruction")
             refuse(forbidden(design), [binding["id"]], f"elementwise mapping {name}")
-            cases = instructions[binding["id"]].get("cases", ())
-            if len(cases) == 1 and (rule := cases[0].get("numerical")) and rule.get("rule") != mapping["semantics"]:
+            instruction = instructions[binding["id"]]
+            forms = instruction.get("payloads", [instruction])
+            cases = forms[0].get("cases", ()) if len(forms) == 1 else ()
+            if len(cases) != 1 or cases[0]["when"]:
+                raise ValueError(f"{name}: a direct mapping needs one unconditional equation")
+            rule = cases[0].get("numerical", {})
+            if rule.get("rule") != mapping["semantics"] or rule.keys() - {"rule", "vertical_input", "vertical_output"}:
                 raise ValueError(f"{name}: direct mapping disagrees with {binding['id']} arithmetic")
         else:
             if set(operations) - PREDICATES.keys():
                 raise ValueError(f"{name}: cannot mix unary and scalar-immediate operations")
             if "nan" in arithmetic:
                 raise ValueError(f"{name}: scalar-immediate instructions declare no NaN word")
-            _validate_instruction(name, mapping["instruction"], instructions, operations,
+            _validate_instruction(name, mapping["instruction"], instructions, arithmetic,
                                   mapping["max_rows"], forbidden(design))
 
 
@@ -271,7 +277,8 @@ def validate_moves(design, instructions):
         refuse(forbidden(design), row["instructions"], f"move mapping {name}")
 
 
-def _validate_instruction(name, binding, instructions, operations, max_rows, policy):
+def _validate_instruction(name, binding, instructions, arithmetic, max_rows, policy):
+    operations = arithmetic["operations"]
     if (not isinstance(binding, dict)
             or set(binding) != {"id", "payload", "register", "selector", "immediate", "rows", "opcodes"}):
         raise ValueError(f"{name}: elementwise mapping requires an instruction operand binding")
@@ -301,6 +308,14 @@ def _validate_instruction(name, binding, instructions, operations, max_rows, pol
                    selector.get("maximum", (1 << selector["width"]) - 1) or value % selector.get("step", 1)
                    for value in opcodes.values()) or len(set(opcodes.values())) != len(opcodes)):
         raise ValueError(f"{name}: elementwise selector or immediate disagrees with the declared ISA")
+    cases = selector_cases(form.get("cases", []), binding["selector"])
+    for operation, code in opcodes.items():
+        case = cases.get(code, {})
+        reads = case.get("reads", ())
+        if (len(reads) != 2 or not isinstance(reads[0], dict) or reads[1] != ["this", binding["immediate"]]
+                or reads[0]["rows"] != ["this", row_binding[1]] or reads[0]["format"] != arithmetic["format"]
+                or case.get("numerical") != {"operations": [operation], "rounding": arithmetic["rounding"]}):
+            raise ValueError(f"{name}: elementwise selector or immediate disagrees with the declared ISA")
     refuse(policy, [binding["id"]], f"elementwise mapping {name}")
 
 

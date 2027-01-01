@@ -311,7 +311,7 @@ def validate_acceptance(criteria: object, *, required: bool) -> None:
 def workloads(target: str, *, matmuls: tuple[Matmul, ...] = (), probes: tuple[Record, ...] = (),
               acceptance: Acceptance | None = None,
               unresolved: tuple[str, ...], dataset: Dataset | None = None,
-              models: tuple[Model, ...] = ()) -> Application:
+              models: tuple[Model, ...] = (), evaluation: Record | None = None) -> Application:
     names = [*(m.id for m in models), *(m.name for m in matmuls), *(probe["id"] for probe in probes)]
     if len(names) != len(set(names)):
         raise ValueError("model, case and probe names must be unique")
@@ -329,6 +329,8 @@ def workloads(target: str, *, matmuls: tuple[Matmul, ...] = (), probes: tuple[Re
     )
     if references:
         result["reference_kernels"] = references
+    if evaluation is not None:
+        result["evaluation"] = evaluation
     return result
 
 

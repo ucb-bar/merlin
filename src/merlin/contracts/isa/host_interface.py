@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from ..formulas import Formula, Symbols, all_of, any_of, negate
@@ -9,10 +10,9 @@ from ..programming import Step
 from ..views import Record
 from .effects import action, footprint, requires
 from .equations import Address, Bytes, Equations, Rows, Transfer
-from .matrix import TileDMA
+from .matrix import MatrixTransfer, TileDMA
 from .operands import partial_update
 from .packing import DualReadout, InterleavedRows, PackedTable, PitchedPlane, Sideband
-from .paired import PairedTiles
 from .plane_transfer import PlaneGeometry
 from .projections import LoadPort, RowDMA, cases
 from .rocc import Instruction, InstructionCatalog, SourceRegisters
@@ -33,13 +33,7 @@ class Retained:
     preserve_when: str
 
     def __post_init__(self) -> None:
-        selectors = [
-            f
-            for layout in (self.registers.rs1, self.registers.rs2)
-            for f in layout or ()
-            if f.name == self.preserve_when
-        ]
-        if len(selectors) != 1 or selectors[0].width != 1:
+        if self.registers[self.preserve_when].width != 1:
             raise ValueError("a retained setting needs one Boolean update flag")
 
     @classmethod
@@ -82,11 +76,10 @@ def constrained(op: Instruction, selected: dict[str, list[int]], *, form: str = 
         field = layout[name]
         if not values or not all(field.accepts(value, xlen=op.form.xlen) for value in values):
             raise ValueError(f"unsupported value for {name}")
-    for group in layout.rs1, layout.rs2:
-        for field in group or ():
-            domain = field.domain(xlen=op.form.xlen)
-            if domain[0] == domain[-1]:
-                result[field.name] = [domain[0]]
+    for field in layout.fields:
+        domain = field.domain(xlen=op.form.xlen)
+        if domain[0] == domain[-1]:
+            result[field.name] = [domain[0]]
     return {f"{form}.{key}" if form else key: values for key, values in result.items()}
 
 
@@ -164,6 +157,16 @@ class BlockPort:
         self._settings: dict[str, str] = {}
         self.commands.group("compute", stages.first, stages.reuse)
         self.commands.group("move", stages.setup)
+
+    def active_cases(self, *, single_form: bool = False) -> Iterator[tuple[str, list[Record]]]:
+        """Discover related commands only from available forms with declared equations."""
+        for op in self.instructions:
+            forms = op.get("payloads", ())
+            if single_form and len(forms) != 1:
+                continue
+            for form in forms:
+                if form.get("cases") and form.get("availability") not in ("disabled", "reserved"):
+                    yield op["id"], form["cases"]
 
     def setting(
         self,
@@ -274,27 +277,17 @@ class TileLoad:
         )
 
         # Classify siblings by the same pitch source. Their local effects remain unknown.
-        siblings: list[tuple[int, str]] = []
-        for op in bus.instructions:
-            forms = op.get("payloads", [])
-            if (
-                op["id"] == self.instruction.name
-                or len(forms) != 1
-                or forms[0].get("availability") in ("disabled", "reserved")
-            ):
-                continue
-            rules = forms[0].get("cases", [])
-            if rules and all(
-                any(
-                    isinstance(x, dict)
-                    and x["memory"] == "host"
-                    and isinstance(x.get("stride"), list)
-                    and x["stride"][:2] == ["last", setting]
-                    for x in case["reads"]
-                )
-                for case in rules
-            ):
-                sibling = LoadPort.resolve(bus.isa, op["id"])
+        def samples_pitch(case: Record) -> bool:
+            for source in case["reads"]:
+                match source:
+                    case {"memory": "host", "stride": ["last", name, *_]} if name == setting:
+                        return True
+            return False
+
+        siblings = []
+        for name, rules in bus.active_cases(single_form=True):
+            if name != self.instruction.name and all(map(samples_pitch, rules)):
+                sibling = LoadPort.resolve(bus.isa, name)
                 siblings.append((sibling.bank, sibling.command))
         bus.commands.group("load", *(name for _, name in sorted(siblings)))
 
@@ -380,14 +373,11 @@ class TableLoad:
         if case["op"] != "config":
             raise ValueError("expected a single table configuration")
         tables = []
-        for op in bus.instructions:
-            for payload in op["payloads"]:
-                if payload.get("availability") in ("disabled", "reserved"):
-                    continue
-                for variant in payload.get("cases", ()):
-                    table = variant.get("block", {}).get("codebook")
-                    if table and table["base"][:2] == ["last", form.name]:
-                        tables.append(table)
+        for _, variants in bus.active_cases():
+            for variant in variants:
+                table = variant.get("block", {}).get("codebook")
+                if table and table["base"][:2] == ["last", form.name]:
+                    tables.append(table)
         base, count, width, bits = table_fields(tables, form.name, self.table.entries)
         fields = Fields(form.registers)
         conditions = table_conditions(case["when"], fields, width, bits, count=count)
@@ -545,14 +535,14 @@ class InterleavedStore:
         )
 
     def tiles(
-        self, grid: PairedTiles, command: str, base: Formula, *, when: Formula, valid: Formula,
+        self, product: MatrixTransfer, command: str, *, when: Formula, valid: Formula,
         pitches: tuple[Formula, Formula], paired: Formula, split: Formula, local: tuple[str, Formula, Formula],
     ) -> Stage:
         """Loop stores use per-tile tags. A local write can emit side data even with host DMA off."""
         second = all_of(when, split, Symbols().apart)
         emit = all_of(any_of(when, local[1]), self.emit)
-        return grid.store(
-            command, base, self.rows.port(paired, second, when=when), pitches=pitches, requires=(self.requires,),
+        return product.output.tiles.store(
+            command, product.output.base, self.rows.port(paired, second, when=when), pitches=pitches, requires=(self.requires,),
             local=local, auxiliary=(self.sideband.write(emit),), valid=valid,
         )
 

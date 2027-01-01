@@ -1,6 +1,6 @@
 # Declare engines and paths
 
-An engine is the hardware unit that executes a group of mappings. A path says one engine can produce a value another reads directly, and one value passed that way is a handoff. Test generation uses paths to build connected probes, and [CCA](../09-common-compute-abstraction/README.md) to count the handoffs an expert binary performs.
+An engine is the **hardware unit** that executes a group of mappings. A path says one engine can produce a value another reads directly, and one value passed that way is a handoff. Test generation uses paths to build connected probes, and [CCA](../09-common-compute-abstraction/README.md) to count the handoffs an expert binary performs.
 
 [Atlas](../../examples/designs/atlas/spec/sw.py) binds the shape and arithmetic
 to each engine in `compute()`. The dataflow names both producers and

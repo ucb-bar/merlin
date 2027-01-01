@@ -713,6 +713,26 @@ def test_format_resolution_requires_a_product_and_all_live_settings():
         assert loop["reduction"]["status"] == "unsupported_mode"
 
 
+def test_independent_readout_only_combines_declared_modes():
+    from merlin.contracts.isa.issue_rules import IssueRules, ProductMode
+    from merlin.contracts.isa.operands import own
+
+    rules = IssueRules()
+    cases = {(2,): ProductMode("total"), (5,): ProductMode("largest")}
+    outputs = own.width, {1: "short", 6: None}
+    rules.reductions("FOLD", select=(own.kind,), cases=cases, readout=outputs)
+    row = {"id": "FOLD"}
+    rules.apply([row])
+    table = row["reductions"]
+    assert table["select"] == [["this", "kind"], ["this", "width"]]
+    assert [(c["values"], c["reduction"], c["readout"]) for c in table["cases"]] == [
+        ([2, 1], "total", "short"), ([2, 6], "total", None),
+        ([5, 1], "largest", "short"), ([5, 6], "largest", None),
+    ]
+    with pytest.raises(ValueError, match="independent readouts"):
+        rules.reductions("FIXED", cases={(): ProductMode("total", "wide")}, readout=outputs)
+
+
 def test_reduction_selection_checks_numerical_and_field_references():
     from copy import deepcopy
     from merlin.contracts.isa.operands import commands, validate

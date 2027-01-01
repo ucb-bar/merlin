@@ -1,7 +1,7 @@
 # Check when written data becomes readable
 
 A bank can accept the last row while a reader still sees old data.
-Declare each bank's write queue in [sys.py](../../examples/designs/radiance/spec/sys.py).
+Declare each bank's **write queue** in [sys.py](../../examples/designs/radiance/spec/sys.py).
 
 ```python
 shared_store="scratchpad",

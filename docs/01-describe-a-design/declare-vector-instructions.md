@@ -41,15 +41,14 @@ class Configuration:
     VSETVL   = set_length(rd, rs1, rs2)
 ```
 
-Each load and store pair moves records starting at `rs1`. For packed and
+Each **load and store** pair moves records starting at `rs1`. For packed and
 strided records, 32 is the field width in bits. Ordered indexing uses
 32-bit unsigned offsets and reads the field width from `vtype`.
 
 ```python
-class Memory:
-    VLE32,    VSE32    = records(32)
-    VLSE32,   VSSE32   = records(32, stride=rs2)
-    VLOXEI32, VSOXEI32 = records(32, offsets=fields.vs2)
+VLE32,VSE32    = records(32)
+VLSE32,   VSSE32   = records(32, stride=rs2)
+VLOXEI32, VSOXEI32 = records(32, offsets=vs2)
 ```
 
 The scalar stride is measured in bytes. With two 32-bit fields and a
@@ -63,16 +62,19 @@ memory operations. The type on each load determines the extension rule.
 The store displacement comes from a different field.
 
 ```python
-class Memory:
-    LB  = rd.write(memory.load(rs1 + imm, I8))
-    LH  = rd.write(memory.load(rs1 + imm, I16))
-    LW  = rd.write(memory.load(rs1 + imm, I32))
-    LBU = rd.write(memory.load(rs1 + imm, U8))
-    LHU = rd.write(memory.load(rs1 + imm, U16))
+load_address = rs1 + imm
+store_address = rs1 + offset
 
-    SB = memory.store(rs1 + offset, rs2, I8)
-    SH = memory.store(rs1 + offset, rs2, I16)
-    SW = memory.store(rs1 + offset, rs2, I32)
+class Memory:
+    LB  = rd.write(memory.load(load_address, I8))
+    LH  = rd.write(memory.load(load_address, I16))
+    LW  = rd.write(memory.load(load_address, I32))
+    LBU = rd.write(memory.load(load_address, U8))
+    LHU = rd.write(memory.load(load_address, U16))
+
+    SB = memory.store(store_address, rs2, I8)
+    SH = memory.store(store_address, rs2, I16)
+    SW = memory.store(store_address, rs2, I32)
 
     FENCE = memory_order()
 ```

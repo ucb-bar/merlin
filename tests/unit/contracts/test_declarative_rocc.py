@@ -22,6 +22,26 @@ from merlin.contracts.numerics.integer import Int, SerialDot, equation
 from merlin.contracts.programming import Memory, Mover
 
 
+def test_only_one_selector_reads_a_second_row():
+    from merlin.contracts.isa.operands import Tile, Value
+
+    class Layout:
+        COMBINE = Command(5, rs1=(bits("kind", 1, 0), bits("index", 7, 2)))
+
+    isa = InstructionCatalog()
+
+    @isa.family(word(0x0B)).instruction(Layout)
+    def COMBINE(kind: Value, index: Value):
+        "Only mode two reads the input buffer."
+        assume(kind == 2)
+        Tile("output")[:] = Tile("input", index)
+
+    op = isa["COMBINE"]
+    assert str(op.reads("index", selector="kind")) == "kind == 2"
+    with pytest.raises(ValueError, match="no read"):
+        op.reads("missing", selector="kind")
+
+
 def test_preloaded_tiles_can_fill_register_gaps():
     class Slot(BitLayout):
         slot = Bits(3, 0)
@@ -42,6 +62,18 @@ def test_preloaded_tiles_can_fill_register_gaps():
     assert base.compute["a_slot"].width == base.move_out["source_slot"].width == 4
     with pytest.raises(ValueError, match="overlapping"):
         base.move_in.extend(rs2=(bits("stride", 12, 4),))
+
+
+def test_absent_comparison_follows_the_selected_mesh_fields():
+    from merlin.contracts.isa.row_interface import LocalAddress
+
+    for width in (3, 7):
+        slot = (bits("slot", width - 1, 0), bits("bank", 9), bits("height", 15, 12))
+        tiles = TileRegisters(host=whole("pointer"), move=slot, mesh=slot, absent=0x3FF)
+        address = LocalAddress.from_tiles(tiles, row="slot", select="bank", tags=())
+        assert address.garbage == {"_slot": (1 << width) - 1, "_bank": 1}
+        with pytest.raises(ValueError, match="height"):
+            LocalAddress.from_tiles(tiles, row="slot", select="bank", tags=("height",))
 
 
 def test_mesh_sentinel_follows_the_extended_layout_only():

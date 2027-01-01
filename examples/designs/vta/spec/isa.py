@@ -4,7 +4,7 @@ from merlin.contracts.isa.packets import InstructionCatalog
 from merlin.contracts.isa.pipeline import Pipeline, Route, TileDMA
 
 from .config import CONFIG
-from .isa_encoding import VtaEncoding
+from .isa_encoding import SIGNALS, WAITS, VtaEncoding
 
 
 class VtaISA(InstructionCatalog):
@@ -15,7 +15,7 @@ class VtaISA(InstructionCatalog):
     pipeline = Pipeline(
         engines=("load", "compute", "store"),
         queue_depth=CONFIG.queue_depth, token_depth=CONFIG.token_depth,
-        waits=("pop_prev", "pop_next"), signals=("push_prev", "push_next"),
+        waits=WAITS, signals=SIGNALS,
         dma=TileDMA(
             local="sram", external="dram", columns="columns", rows="rows", stride="stride",
             byteorder="little", padding=("top", "bottom", "left", "right"),

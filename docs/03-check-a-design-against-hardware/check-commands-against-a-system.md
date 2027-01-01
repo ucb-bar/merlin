@@ -12,7 +12,7 @@ $ jq -c '.gateway | {status, examples}' "$OUT/system.json"
  "limit":8192,"rows":[0,8195],"store":"scratchpad"}]}
 ```
 
-The first command sets the block stride to 8,191 rows. The second requests four rows in each of two blocks, so its last row is 8,194. The standalone design has 16,384 scratchpad rows and this instance has 8,192. Check `gateway.status` even when the CLI succeeds. An unresolved command clears the known settings and gives `partial`. Live buffers can overlap even when all addresses fit.
+The first command sets the block stride to 8,191 rows. The second requests four rows in each of two blocks, so its last row is 8,194. The standalone design has 16,384 **scratchpad** rows and this instance has 8,192. Check `gateway.status` even when the CLI succeeds. An unresolved command clears the known settings and gives `partial`. Live buffers can overlap even when all addresses fit.
 
 ## Commands the instance lacks
 
@@ -35,7 +35,7 @@ The repositories must contain the commits pinned in the design's `provenance/sou
 
 For a shared receiver bank, [check posted writes against destination visibility](check-when-written-data-becomes-readable.md) before reusing rows.
 
-For a **transfer between warps**, [check arrival, publication and acquisition](check-memory-shared-between-hardware-threads.md)
+For a **transfer** between warps, [check arrival, publication and acquisition](check-memory-shared-between-hardware-threads.md)
 before treating a completed barrier as evidence of visibility.
 
 ## Replay a linked entry point

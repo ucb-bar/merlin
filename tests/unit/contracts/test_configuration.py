@@ -28,6 +28,33 @@ def test_configuration_owns_selected_parameters_and_survives_export(target, tmp_
     assert load_design(exported).record() == design.record()
 
 
+def test_decoder_evaluation_is_separate_from_the_machine():
+    design = load_design(DESIGNS / "mx_gemmini/spec")
+    machine = deepcopy(design.implementation())
+    assert "model" not in design.software["configuration"]
+    assert "MODEL" not in design.configuration["constants"]
+    study = design.evaluation
+    assert study["moe_fp4_weight_scale"]["exponent_shift"] == 2
+    assert study.keys().isdisjoint(design.numerics["policy"])
+    legacy = deepcopy(design)
+    legacy.numerics["policy"].update(legacy.application.pop("evaluation"))
+    legacy.validate()
+    assert legacy.evaluation == study
+    for target, record in ((design, study), (legacy, legacy.numerics["policy"])):
+        for field, invalid in (("quality_metric", " "), ("quality_bound", None)):
+            saved, record[field] = record[field], invalid
+            with raises(ValueError, contains="unresolved bound"):
+                target.validate()
+            record[field] = saved
+
+    study["moe_fp4_weight_scale"]["exponent_shift"] = 1
+    design.validate()
+    assert design.implementation() == machine
+    study["moe_fp4_weight_scale"]["elements"] += 1
+    with raises(ValueError, contains="expert scale"):
+        design.validate()
+
+
 def test_a_description_without_configuration_has_four_files(tmp_path):
     original = load_design(DESIGNS / "gemmini/spec")
     isa = {key: value for key, value in original.isa.items() if key != "configuration_sha256"}

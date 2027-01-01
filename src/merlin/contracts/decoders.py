@@ -1,11 +1,88 @@
 """Application probes for grouped-query attention and routed, clipped SwiGLU."""
 
 from collections.abc import Sequence
-from dataclasses import KW_ONLY, asdict, dataclass
+from dataclasses import KW_ONLY, asdict, dataclass, fields, replace
 from math import exp, fsum, isfinite
 
 from .applications import Matmul, RotaryScaling
+from .numerics.blocks import BlockScale, PackedFormat
+from .numerics.scaled import ScaledDot
 from .views import Record
+
+
+def _quality(metric: object, reason: object) -> None:
+    if not all(isinstance(item, str) and item.strip() for item in (metric, reason)):
+        raise ValueError("expected a metric and an explicit unresolved bound")
+
+
+@dataclass(frozen=True, kw_only=True)
+class DecoderStudy:
+    """Decoder assignments and numerical comparison criteria for a routed model."""
+
+    attention: PackedFormat
+    cache: PackedFormat
+    router: PackedFormat
+    experts: tuple[PackedFormat, ...]
+    weight_shift: tuple[PackedFormat, int]
+    quality_metric: str
+    missing_bound: str
+
+    def record(self, dot: ScaledDot) -> Record:
+        shifted, shift = self.weight_shift
+        if shifted not in self.experts or any(
+            f not in dot.formats for f in (self.attention, self.cache, self.router, *self.experts)
+        ):
+            raise ValueError("decoder study refers to an undeclared format or expert")
+        _quality(self.quality_metric, self.missing_bound)
+        output = dot.accumulator.name.removesuffix(".raw").upper()
+        return {
+            "attention_format": self.attention.name,
+            "kv_cache_format": self.cache.name,
+            "moe_router_format": self.router.name,
+            "moe_expert_formats": [f.name for f in self.experts],
+            f"moe_{shifted.name}_weight_scale": asdict(replace(dot.scale, exponent_shift=shift)),
+            "kernel_comparison": f"exact {output} bits against the selected independent kernel golden",
+            "screening": ["relative_frobenius_error", "cosine_similarity"],
+            "quality_metric": self.quality_metric,
+            "quality_bound": {"unresolved": self.missing_bound},
+        }
+
+
+_ROLES = ("attention_format", "kv_cache_format", "moe_router_format")
+_STUDY = {*_ROLES, "moe_expert_formats", "kernel_comparison", "screening", "quality_metric", "quality_bound"}
+
+
+def decoder_evaluation(application: Record, policy: Record) -> Record:
+    """Read the application study, including old exports that stored it with the arithmetic."""
+    if "evaluation" in application:
+        study = application["evaluation"]
+        if isinstance(study, dict) and study.keys() & policy.keys():
+            raise ValueError("decoder evaluation declared twice")
+    elif _STUDY <= policy.keys():
+        study = {k: v for k, v in policy.items() if k in _STUDY or (k.startswith("moe_") and k.endswith("_weight_scale"))}
+    else:
+        return {}
+
+    if not isinstance(study, dict) or not _STUDY <= study.keys():
+        raise ValueError("incomplete decoder evaluation")
+    bound = study["quality_bound"]
+    _quality(study["quality_metric"], bound.get("unresolved") if isinstance(bound, dict) else None)
+    experts = study["moe_expert_formats"]
+    formats = [fmt["name"] for fmt in policy.get("projection_formats", ())]
+    if not isinstance(experts, list) or any(name not in formats for name in experts + [study[k] for k in _ROLES]):
+        raise ValueError("decoder evaluation refers to an undeclared format")
+    scales = study.keys() - _STUDY
+    if len(scales) != 1 or not scales <= {f"moe_{name}_weight_scale" for name in experts}:
+        raise ValueError("expected a weight scale for one declared expert format")
+    scale = study[scales.pop()]
+    if not isinstance(scale, dict) or scale.keys() != {field.name for field in fields(BlockScale)}:
+        raise ValueError("expected a block scale for the expert weights")
+    base = policy.get("operand_scale", {})
+    if type(scale["exponent_shift"]) is not int or any(
+        scale[k] != base.get(k) for k in scale if k != "exponent_shift"
+    ):
+        raise ValueError("expert scale can change only the operand exponent shift")
+    return study
 
 
 def _positive(*sizes: int) -> None:

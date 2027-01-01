@@ -11,7 +11,7 @@ from ..views import Record
 from .access import WindowCopies
 from .operands import Operand, Value, matches
 from .ports import HostPort
-from .rocc import Instruction, InstructionCatalog
+from .rocc import Instruction, InstructionCatalog, SourceRegisters, TileRegisters
 from .row_effects import banked_rows
 from .traversal import ProductLoop, ProductStages
 
@@ -31,6 +31,19 @@ class LocalAddress:
             raise ValueError("expected field names and unsigned constants for a local address")
         return cls(row="_" + row_field, select="_" + memory_field,
                    garbage={"_" + key: value for key, value in absent.items()})
+
+    @classmethod
+    def from_tiles(cls, tiles: TileRegisters, *, row: str, select: str, tags: tuple[str, ...]) -> LocalAddress:
+        """Only the named address fields participate in the mesh's absent-operand comparison."""
+        fields = SourceRegisters(tiles.mesh)
+        values = {}
+        for name in (row, *tags, select):
+            field = fields[name]
+            ones = (1 << field.bit_width) - 1
+            if name in values or tiles.absent is None or (tiles.absent >> field.offset) & ones != ones:
+                raise ValueError(f"{name}: expected a distinct field covered by the absent address")
+            values[name] = ones
+        return cls.tagged(row, select, **values)
 
     def absent(self, operand: Operand) -> Value:
         tags = {self.garbage: 1} if isinstance(self.garbage, str) else self.garbage

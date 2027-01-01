@@ -8,6 +8,7 @@ import math
 from dataclasses import dataclass, field as dataclass_field
 
 from .applications import validate_acceptance, validate_workloads
+from .decoders import decoder_evaluation
 from .hardware.configuration import check_constants, check_selection
 from .hardware.facts import TRANSFER_DIRECTIONS, TRANSFER_LIMITS, check_storage_ids
 from .hardware.bank_ports import BankPort, RowWriters
@@ -15,6 +16,7 @@ from .hardware.ports import RowPorts
 from .hardware.read_packets import GreedyReads
 from .isa.encoding import validate_modes
 from .isa.lane_memory import LaneFence
+from .isa.operands import record as operand_record
 from .isa.operands import validate as validate_operands
 from .isa.operands import validate_state
 from .isa.policy import validate as validate_forbidden
@@ -54,7 +56,7 @@ def assemble(*, config, instructions, numerics, software, application, unresolve
     if controllers is not None:
         isa["controllers"] = controllers
     if state is not None:
-        isa["state"] = state
+        isa["state"] = operand_record(state)
     if stream is not None:
         isa["stream"] = stream
     return dict(config=config, isa=isa, nums=numerics, sw=software.software(config["parameters"]), app=application)
@@ -121,6 +123,10 @@ class Design:
     def sha256(self):
         return hashlib.sha256(canonical(self.record())).hexdigest()
 
+    @property
+    def evaluation(self) -> Record:
+        return decoder_evaluation(self.application, self.numerics["policy"])
+
     def implementation(self) -> dict[str, Record]:
         """The configured machine, independent of the requested application examples."""
         views = self.record()
@@ -144,7 +150,7 @@ class Design:
         optional = {
             "sw": {"readout_bindings", "storage_resources", "resources", "elementwise_mappings", "timing", "host", "move_mappings",
                    "row_programs", "dataflow", "indexed", "region_mappings", "host_work_limits"},
-            "app": {"reference_kernels"},
+            "app": {"reference_kernels", "evaluation"},
             "isa": {"stream", "configuration_sha256", "state", "controllers"},
             "nums": {"readouts", "regression", "elementwise"},  # absent budgets select exact comparison
         }
@@ -479,6 +485,7 @@ class Design:
             raise ValueError("authored input generator references an unknown case")
         validate_acceptance(self.application["acceptance"], required=bool(seen or self.application["workloads"]))
         validate_workloads(self.application["workloads"], seen)
+        decoder_evaluation(self.application, self.numerics["policy"])
         canonical(self.record())
 
     def reduction_policy(self, mapping: str) -> Record:

@@ -1,7 +1,7 @@
 # Replay resident products
 
 A program that covers the requested input rows can still ask for rows
-outside the physical scratchpad. The [row projection](check-memory-ranges-of-a-sequencer.md)
+outside the physical **scratchpad**. The [row projection](check-memory-ranges-of-a-sequencer.md)
 lets you check these two properties separately.
 
 ## What the checks establish

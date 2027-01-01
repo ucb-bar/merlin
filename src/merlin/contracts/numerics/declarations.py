@@ -154,13 +154,15 @@ class LUT:
         """Fit a table to samples for each group or tensor."""
         return Codebook(self.entries, self.entry_bits, group_size, activation_fit, weight_fit, max_iterations)
 
-    def references(self, *, sign_insensitive: tuple[str, ...] = (), **digests: str) -> Record:
+    def references(
+        self, *, format: str = "result", sign_insensitive: tuple[str, ...] = (), **digests: str
+    ) -> Record:
         """The unary reference ABI stores one little-endian BF16 word for every input word."""
         if self != BF16_LUT:
             raise ValueError("unary references require exhaustive BF16 input and output words")
         if not set(sign_insensitive) <= digests.keys():
             raise ValueError("unknown sign-insensitive BF16 table")
-        tables = {name: unary_reference(name, digest) for name, digest in digests.items()}
+        tables = {name: unary_reference(name, digest, format=format) for name, digest in digests.items()}
         for name in sign_insensitive:
             tables[name]["sign_insensitive"] = True
         return tables

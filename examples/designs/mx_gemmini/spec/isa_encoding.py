@@ -1,27 +1,12 @@
 """MX-Gemmini instruction layouts grouped by the commands that use them."""
 
-from merlin.contracts.isa.fields import Bit, BitLayout, Bits, Flags
-from merlin.contracts.isa.rocc import (
-    Command,
-    ConfiguredEncoding,
-    OperandField,
-    SourceRegisters,
-    TileRegisters,
-    bits,
-    flags,
-    halfwords,
-    limit,
-    packed,
-    prefixed,
-    whole,
-    word,
-    words,
-)
+from merlin.contracts.isa import rocc as layout
+from merlin.contracts.isa.fields import Flags
+from merlin.contracts.isa.rocc import Command, SourceRegisters, bits, packed, whole
 
 from .config import (
     ADDRESS_BITS,
     PHYSICAL_BITS,
-    RESULT_BITS,
     ROCC_OPCODE,
     SCALE_DMA_BYTES,
     SCALE_WORD_BYTES,
@@ -39,10 +24,6 @@ VPU_OPS = (
     "RMAX", "RSUM", "RAMAX",         # Reduce a logical row.
     "MAX", "EXPSUB", "EXPSUM",       # The last two require the corresponding fused units.
 )
-VPU_SELECTOR_BITS = (len(VPU_OPS) - 1).bit_length()
-
-VECTOR_ROWS_BITS = 16
-VECTOR_ROW_LENGTH_BITS = 10
 
 # CONFIG.execute operand and result format field.
 MX_FP8, MX_FP6, MX_FP4, FULL_PRECISION = range(4)
@@ -55,49 +36,33 @@ LUT_GROUP_BITS = 5
 SCRATCHPAD_IDS = packed("b_half", "a_half", width=2, offset=16)
 
 
-class MxGemminiEncoding(ConfiguredEncoding):
+class MxGemminiEncoding(layout.ConfiguredEncoding):
     """Bind each function code to its operand layout for the selected geometry."""
 
     def __init__(self, cfg: MxGemminiConfig, opcode: int = ROCC_OPCODE) -> None:
         if opcode not in (0x7B, 0x5B):
             raise ValueError("unsupported MX RoCC opcode")
-        tiles = self.Tiles(cfg)
+        self.tiles = self.Tiles(cfg)
+        base = self.tiles.base
         self.config = self.Config(cfg)
-        matrix = self.MatrixLoop(cfg.scratchpad.rows)
-        conv = self.ConvolutionLoop
-        self.rocc = word(opcode, xlen=XLEN)
+        self.rocc = layout.word(opcode, xlen=XLEN)
 
-        # The command binding follows function-code order. The ISA owns decode priority.
+        # The ISA determines first-match order across families.
         self.CONFIG = Command(0, rtl="CONFIG_CMD")
-        self.MVIN2  = Command(1, tiles.move_in, rtl="LOAD2_CMD")
-        self.MVIN   = Command(2, tiles.move_in, rtl="LOAD_CMD")
-        self.MVOUT  = Command(3, tiles.move_out, rtl="STORE_CMD")
+        self.MVIN2  = Command(1, base.move_in, rtl="LOAD2_CMD")
+        self.MVIN   = Command(2, base.move_in, rtl="LOAD_CMD")
+        self.MVOUT  = Command(3, self.tiles.move_out, rtl="STORE_CMD")
 
-        self.COMPUTE_PRELOADED  = Command(4, tiles.compute, rtl="COMPUTE_AND_FLIP_CMD")
-        self.COMPUTE_ACCUMULATE = Command(5, tiles.compute, rtl="COMPUTE_AND_STAY_CMD")
-        self.PRELOAD            = Command(6, tiles.preload, rtl="PRELOAD_CMD")
+        self.COMPUTE_PRELOADED  = Command(4, base.compute, rtl="COMPUTE_AND_FLIP_CMD")
+        self.COMPUTE_ACCUMULATE = Command(5, base.compute, rtl="COMPUTE_AND_STAY_CMD")
+        self.PRELOAD            = Command(6, self.tiles.preload, rtl="PRELOAD_CMD")
         self.FLUSH              = Command(7, self.Control.flush, rtl="FLUSH_CMD")
 
-        self.LOOP_WS                   = Command(8, matrix.launch, description="Launch the configured weight-stationary loop.")
-        self.LOOP_WS_CONFIG_BOUNDS     = Command(9, matrix.bounds, description="Set matrix tile counts and padding.")
-        self.LOOP_WS_CONFIG_ADDRS_AB   = Command.pair(10, "a", "b")
-        self.LOOP_WS_CONFIG_ADDRS_DC   = Command.pair(11, "d", "c")
-        self.LOOP_WS_CONFIG_STRIDES_AB = Command.pair(12, "a_stride", "b_stride")
-        self.LOOP_WS_CONFIG_STRIDES_DC = Command.pair(13, "d_stride", "c_stride")
-        self.MVIN3                     = Command(14, tiles.move_in, rtl="LOAD3_CMD")
+        self.matrix = self.MatrixLoop(cfg.scratchpad.rows)
+        self.MVIN3 = Command(14, base.move_in, rtl="LOAD3_CMD")
 
-        self.LOOP_CONV_WS          = Command(15, conv.launch, description="Launch the configured convolution.")
-        self.LOOP_CONV_WS_CONFIG_1 = Command(16, conv.tensor_shape, description="Set input and output geometry.")
-        self.LOOP_CONV_WS_CONFIG_2 = Command(17, conv.pool_bounds, description="Set pooling, kernel and output tile extents.")
-        self.LOOP_CONV_WS_CONFIG_3 = Command(18, conv.kernel_bounds, description="Set kernel tile extents and padding.")
-        self.LOOP_CONV_WS_CONFIG_4 = Command(19, conv.tensor_strides, description="Set output bounds, kernel dilation and strides.")
-        self.LOOP_CONV_WS_CONFIG_5 = Command.pair(20, "weights", "output")
-        self.LOOP_CONV_WS_CONFIG_6 = Command.pair(21, "bias", "input")
-
-        self.CLKGATE_EN             = Command(22, self.Control.clock_gate)
-        self.STORE_SPAD             = Command(23, tiles.store_scratchpad, rtl="STORE_SPAD_CMD")
-        self.LOOP_WS_CONFIG_SPAD_AB = Command(24, matrix.scratchpad_bounds)
-        self.LOOP_WS_CONFIG_SPAD_C  = Command(25, SourceRegisters())
+        self.CLKGATE_EN = Command(22, self.Control.clock_gate)
+        self.STORE_SPAD = Command(23, self.tiles.store_scratchpad, rtl="STORE_SPAD_CMD")
 
         self.mx_extensions(cfg)
         self.COUNTER_OP = Command(126, self.Control.counter)
@@ -145,14 +110,15 @@ class MxGemminiEncoding(ConfiguredEncoding):
             ),
             rs2=(bits("shift", 31, 0, maximum=63), *packed(relu6_shift=16, c_stride=16, offset=32)),
         )
+
         def __init__(self, cfg: MxGemminiConfig) -> None:
             self.load = SourceRegisters.selected(
                 self.selector, 1,
                 rs1=(
                     bits("shrunk", 2),
                     bits("stream", 4, 3, maximum=2),
-                    OperandField("pixel_repeats", offset=8, width=cfg.dim.bit_length()),
-                    OperandField("block_stride", offset=16, width=cfg.row_bits),
+                    layout.OperandField("pixel_repeats", offset=8, width=cfg.dim.bit_length()),
+                    layout.OperandField("block_stride", offset=16, width=cfg.row_bits),
                     bits("scale", 63, 32),
                 ),
                 rs2=whole("byte_stride"),
@@ -171,7 +137,7 @@ class MxGemminiEncoding(ConfiguredEncoding):
         store = SourceRegisters.selected(
             selector, 2,
             rs1=pool + shape,
-            rs2=words("byte_stride", "scale"),
+            rs2=layout.words("byte_stride", "scale"),
         )
         normalization = SourceRegisters.selected(
             selector, 3,
@@ -180,74 +146,79 @@ class MxGemminiEncoding(ConfiguredEncoding):
                 *packed("act_msb", "stat_id_only", "q_const_type", width=1, offset=16),
                 bits("q_const", 63, 32),
             ),
-            rs2=words("qb", "qc"),
+            rs2=layout.words("qb", "qc"),
         )
 
     class Tiles:
         """Start with the preloaded array, then fill the MX fields in its unused bits."""
 
         def __init__(self, cfg: MxGemminiConfig) -> None:
-            row_bits = cfg.row_bits
-
-            class LocalAddress(BitLayout):
-                row            = Bits(row_bits - 1, 0)
-                garbage        = Bit(row_bits)
-                norm_command   = Bits(28, 26)
-                read_full      = Bit(29)
-                accumulate     = Bit(30)
-                is_accumulator = Bit(31)
-
-            address = LocalAddress.fields()
+            address = (
+                bits("row", cfg.row_bits - 1, 0), bits("garbage", cfg.row_bits),
+                bits("norm_command", 28, 26), bits("read_full", 29),
+                bits("accumulate", 30), bits("is_accumulator", 31),
+            )
             # DMA can move a double-height tile. A mesh operand spans one tile.
             move_rows = (2 * cfg.dim).bit_length()
             move_cols = max(cfg.dma.max_bytes, cfg.dim).bit_length()
             side = cfg.dim.bit_length()
-            move = (*address, OperandField("columns", 32, move_cols), OperandField("rows", 48, move_rows))
-            mesh = (*address, OperandField("columns", 32, side), OperandField("rows", 48, side))
+            move = (*address, layout.OperandField("columns", 32, move_cols), layout.OperandField("rows", 48, move_rows))
+            mesh = (*address, layout.OperandField("columns", 32, side), layout.OperandField("rows", 48, side))
             # gemmini.h uses GARBAGE_ADDR for an absent mesh operand. Transfers require zero padding.
-            base = TileRegisters(host=whole("host_address"), move=move, mesh=mesh, absent=0xFFFFFFFF)
+            self.base = layout.TileRegisters(host=whole("host_address"), move=move, mesh=mesh, absent=0xFFFFFFFF)
 
-            self.move_in = base.move_in
-            self.compute = base.compute
-            self.move_out = base.move_out.extend(
+            self.move_out = self.base.move_out.extend(
                 rs2=packed(mx_chunk_id=3, reuse_tiled=1, offset=48 + move_rows),
             )
             # A flat program leaving these zero reuses tile (0, 0, 0)'s scales.
-            self.preload = base.preload.extend(
+            self.preload = self.base.preload.extend(
                 rs1=(bits("preload_tile_k", 63, 55),),
                 rs2=(bits("destination_tile_j", 47, 39), bits("destination_tile_i", 63, 55)),
             )
 
             # Local stores share the MX output controls and add a BF16 bypass.
-            scratchpad = limit(prefixed("destination", address), "destination_is_accumulator", maximum=0)
+            scratchpad = layout.limit(layout.prefixed("destination", address), "destination_is_accumulator", maximum=0)
             self.store_scratchpad = SourceRegisters(
                 rs1=(*scratchpad, bits("stride", 63, 32)),
                 rs2=self.move_out.rs2,
             ).extend(rs2=(bits("source_bf16", 63),))
 
-    class MatrixLoop:
+    class MatrixLoop(layout.ConfiguredEncoding):
         """Same A, B, D and C ports, with tile reuse and per-block codebook selection."""
 
-        options = (*flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8, maximum=NO_ACTIVATION))
+        options = (*layout.flags("accumulate", "full_c", "low_d"), bits("activation", 10, 8, maximum=NO_ACTIVATION))
         control = (
-            *flags("transpose_a", "transpose_b", "resadd"), SKIP.field,
+            *layout.flags("transpose_a", "transpose_b", "resadd"), SKIP.field,
             bits("inc_acc_address", 8), bits("spad_only", 9),
         )
-        counts = halfwords("i", "j", "k")
-        bounds = SourceRegisters(rs1=prefixed("pad", counts), rs2=counts)
+        counts = layout.halfwords("i", "j", "k")
 
         def __init__(self, scratchpad_rows: int) -> None:
-            halves = limit(SCRATCHPAD_IDS, "a_half", "b_half", maximum=2)
+            halves = layout.limit(SCRATCHPAD_IDS, "a_half", "b_half", maximum=2)
             launch = SourceRegisters(
                 rs1=self.options + halves,
                 rs2=(*self.control, bits("c_spad_row", 63, 32, maximum=scratchpad_rows - 1)),
             )
-            self.launch = launch.extend(rs2=(bits("reuse_tiled", 10), bits("lut_per_k_block", 12)))
-            # A names the first row. B names the exclusive end row.
-            self.scratchpad_bounds = SourceRegisters(
-                rs1=(OperandField.row("a", XLEN, "scratchpad", scratchpad_rows),),
-                rs2=(OperandField.row("b", XLEN, "scratchpad", scratchpad_rows, exclusive_end=True),),
+            self.LOOP_WS = Command(
+                8, launch.extend(rs2=(bits("reuse_tiled", 10), bits("lut_per_k_block", 12))),
+                description="Launch the configured weight-stationary loop.",
             )
+            self.LOOP_WS_CONFIG_BOUNDS = Command(
+                9, port="bounds", description="Set matrix tile counts and padding.",
+                rs1=layout.prefixed("pad", self.counts), rs2=self.counts,
+            )
+            self.LOOP_WS_CONFIG_ADDRS_AB   = Command.pair(10, "a", "b", port="operands")
+            self.LOOP_WS_CONFIG_ADDRS_DC   = Command.pair(11, "d", "c", port="result")
+            self.LOOP_WS_CONFIG_STRIDES_AB = Command.pair(12, "a_stride", "b_stride", port="operand_strides")
+            self.LOOP_WS_CONFIG_STRIDES_DC = Command.pair(13, "d_stride", "c_stride", port="result_stride")
+
+            # A names the first row. B names the exclusive end row.
+            self.LOOP_WS_CONFIG_SPAD_AB = Command(
+                24,
+                rs1=(layout.OperandField.row("a", XLEN, "scratchpad", scratchpad_rows),),
+                rs2=(layout.OperandField.row("b", XLEN, "scratchpad", scratchpad_rows, exclusive_end=True),),
+            )
+            self.LOOP_WS_CONFIG_SPAD_C = Command(25, SourceRegisters())
 
     class ConvolutionLoop:
         """Word 1 describes the whole image. Words 2 through 4 bound the current tile."""
@@ -257,61 +228,86 @@ class MxGemminiEncoding(ConfiguredEncoding):
             "rotate_weights", "transpose_output", "transpose_weights_1203",
             "transpose_weights_0132", "transpose_input",
         )
-        transforms = limit(flags("no_bias", *disabled, "depthwise"), *disabled, maximum=0)
-        launch = SourceRegisters(
+        transforms = layout.limit(layout.flags("no_bias", *disabled, "depthwise"), *disabled, maximum=0)
+        LOOP_CONV_WS = Command(
+            15, description="Launch the configured convolution.",
             rs1=(*transforms, bits("pixels_per_row", 15, 8), *SCRATCHPAD_IDS),
             rs2=(
                 bits("no_pool", 0, minimum=1), bits("downsample", 1), bits("input_dilated", 2, maximum=0),
                 bits("activation", 4, 3, maximum=NO_ACTIVATION),
             ),
         )
-        tensor_shape = SourceRegisters(
-            rs1=halfwords("batch", "input_rows", "input_channels", "output_channels"),
+        LOOP_CONV_WS_CONFIG_1 = Command(
+            16, port="image", description="Set input and output geometry.",
+            rs1=layout.halfwords("batch", "input_rows", "input_channels", "output_channels"),
             rs2=packed(output_rows=16, pool_output_rows=16, output_columns=16, stride=8, padding=8),
         )
-        pool_bounds = SourceRegisters(
-            rs1=packed(pool_padding=8, pool_stride=8, pool_size=16, pool_output_columns=16, kernel_size=16),
-            rs2=halfwords("channels", "columns", "rows", "batches"),
+        LOOP_CONV_WS_CONFIG_2 = Command(
+            17, port="tile", description="Set pooling, kernel and output tile extents.",
+            rs1=packed(pool_padding=8, pool_stride=8, pool_size=16, pool_output_columns=16, kernel_dim=16),
+            rs2=layout.halfwords("channels", "columns", "rows", "batches"),
+            exported={"kernel_dim": "kernel_size"},
         )
-        kernel_bounds = SourceRegisters(
-            rs1=halfwords("left_pad", "kernel_channels", "kernel_cols", "kernel_rows"),
-            rs2=packed(input_cols=16, pool_left_pad=8, down_pad=8, up_pad=16, right_pad=16),
+        LOOP_CONV_WS_CONFIG_3 = Command(
+            18, port="kernel", description="Set kernel tile extents and padding.",
+            rs1=layout.halfwords("left_padding", "kernel_channels", "kernel_columns", "kernel_rows"),
+            rs2=packed(input_columns=16, pool_left_padding=8, down_padding=8, up_padding=16, right_padding=16),
+            exported={
+                "left_padding": "left_pad", "kernel_columns": "kernel_cols",
+                "input_columns": "input_cols", "pool_left_padding": "pool_left_pad",
+                "down_padding": "down_pad", "up_padding": "up_pad",
+                "right_padding": "right_pad",
+            },
         )
-        tensor_strides = SourceRegisters(
-            rs1=packed(kernel_dilation=10, pool_down_pad=11, pool_up_pad=11, pool_right_pad=16, output_rows=16),
-            rs2=halfwords("output_cols", "output_stride", "weight_stride", "input_stride"),
+        LOOP_CONV_WS_CONFIG_4 = Command(
+            19, port="strides", description="Set output bounds, kernel dilation and strides.",
+            rs1=packed(
+                kernel_dilation=10, pool_down_padding=11, pool_up_padding=11,
+                pool_right_padding=16, output_rows=16,
+            ),
+            rs2=layout.halfwords("output_columns", "output_stride", "weight_stride", "input_stride"),
+            exported={
+                "pool_down_padding": "pool_down_pad", "pool_up_padding": "pool_up_pad",
+                "pool_right_padding": "pool_right_pad", "output_columns": "output_cols",
+            },
+        )
+        LOOP_CONV_WS_CONFIG_5 = Command.pair(
+            20, "weight_address", "output_address", port="outputs", exported=("weights", "output"),
+        )
+        LOOP_CONV_WS_CONFIG_6 = Command.pair(
+            21, "bias_address", "input_address", port="inputs", exported=("bias", "input"),
         )
 
     class Control:
         flush = SourceRegisters(rs1=(bits("skip", 0),))
         clock_gate = SourceRegisters(rs1=(bits("enable", 0),))
         counter = SourceRegisters(rs1=(
-            *flags("reset_counters", "reset_snapshot", "snapshot", "configure"),
+            *layout.flags("reset_counters", "reset_snapshot", "snapshot", "configure"),
             bits("counter", 6, 4), bits("event", 17, 12), bits("external", 31),
         ))
 
     class ScaleMemory:
-        read_bf16 = SourceRegisters(rs1=whole("dram"), rs2=words("bf16_offset", "bf16_count"))
+        read_bf16 = SourceRegisters(rs1=whole("dram"), rs2=layout.words("bf16_offset", "bf16_count"))
         format = SourceRegisters(
             rs1=packed("a", "b", "output", width=3),
             rs2=packed("a_base", "b_base", "output_base", width=8),
         )
 
         # LOOP_WS supplies rs2[24:19]. Only the low five bits of lut_log2_rows are live.
-        layout = packed(
+        dimensions = packed(
             lut_log2_rows=16, wait=1, managed=1, act_in_place=1, shared_accumulator=1,
             act_codebooks_in_half=1, weight_codebooks_in_half=1, weight_codebooks_per_k_block=1,
             weight_mixed_k=1, act_mixed_k=1,
         )
         configure = SourceRegisters(
             rs1=packed(dram=33, i=9, j=9, k=9, act_half=1, weight_half=1, counter_reset=1, resident=1),
-            rs2=limit(layout, "lut_log2_rows", maximum=(1 << LUT_GROUP_BITS) - 1),
+            rs2=layout.limit(dimensions, "lut_log2_rows", maximum=(1 << LUT_GROUP_BITS) - 1),
         )
         source = packed(dram=ADDRESS_BITS, pitch=XLEN - ADDRESS_BITS)
         window = packed(row_bytes=32, select=1, destination=13, rows=8, gated=1)
         load_scales = SourceRegisters(
-            rs1=limit(source, "dram", "pitch", step=SCALE_WORD_BYTES),
-            rs2=limit(window, "row_bytes", "destination", step=SCALE_WORD_BYTES),
+            rs1=layout.limit(source, "dram", "pitch", step=SCALE_WORD_BYTES),
+            rs2=layout.limit(window, "row_bytes", "destination", step=SCALE_WORD_BYTES),
         )
 
         def __init__(self, codebook_tables: int) -> None:
@@ -332,31 +328,26 @@ class MxGemminiEncoding(ConfiguredEncoding):
 
     class Vector:
         operation = (
-            OperandField("op", offset=0, width=VPU_SELECTOR_BITS, maximum=len(VPU_OPS) - 1),
-            bits("broadcast", 4),
-            OperandField("row_length", offset=5, width=VECTOR_ROW_LENGTH_BITS),
-            OperandField("immediate", offset=16, width=RESULT_BITS),
+            bits("op", 3, 0, maximum=len(VPU_OPS) - 1), bits("broadcast", 4),
+            bits("row_length", 14, 5), bits("immediate", 31, 16),
         )
 
         def __init__(self, cfg: MxGemminiConfig) -> None:
             # Both vector commands reserve at least 14 bits per scratchpad row.
             row = max(14, cfg.scratchpad.address_bits)
             last = cfg.scratchpad.rows - 1
-            operands = packed(src1=row, src2=row, dst=row, rows=VECTOR_ROWS_BITS)
+            operands = packed(src1=row, src2=row, dst=row, rows=16)
             addresses = packed(src=row, dst=row, tiled=1, resident=1, scale_dram=min(33, 62 - 2 * row))
             if row > cfg.scratchpad.address_bits:
-                operands = limit(operands, "src1", "src2", "dst", maximum=last)
-                addresses = limit(addresses, "src", "dst", maximum=last)
-            self.execute = SourceRegisters(
-                rs1=operands,
-                rs2=self.operation,
-            )
+                operands = layout.limit(operands, "src1", "src2", "dst", maximum=last)
+                addresses = layout.limit(addresses, "src", "dst", maximum=last)
+            self.execute = SourceRegisters(rs1=operands, rs2=self.operation)
             # MxGeom.scala and SpadRequant.scala require complete beats of one or two scale blocks.
             self.requantize = SourceRegisters(
-                rs1=limit(addresses, "scale_dram", step=SCALE_DMA_BYTES, maximum=(1 << PHYSICAL_BITS) - 1),
+                rs1=layout.limit(addresses, "scale_dram", step=SCALE_DMA_BYTES, maximum=(1 << PHYSICAL_BITS) - 1),
                 rs2=(
-                    OperandField("m", offset=0, width=16, step=SCALE_WORD_BYTES),
-                    OperandField("n", offset=16, width=16, step=cfg.result_columns),
+                    bits("m", 15, 0, step=SCALE_WORD_BYTES),
+                    bits("n", 31, 16, step=cfg.result_columns),
                     *packed(fp4=1, lut=1, fp6=1, alt=1, lut_log2_rows=LUT_GROUP_BITS, offset=32),
                 ),
             )

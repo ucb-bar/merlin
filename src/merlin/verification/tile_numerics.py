@@ -1,10 +1,10 @@
 """Concrete raw-word execution of instruction equations for observable command probes."""
 
 from merlin.contracts.numerics.arithmetic import ScalarEvaluator
-from merlin.contracts.numerics.elementwise import reference_table
+from merlin.contracts.numerics.elementwise import BINARY, ROWS, reference_table
 
 from .command_stream import Abstained
-from .row_programs import _bits, _key, _reduce, _wide
+from .row_programs import _bits, _key, _reduce, _tree_sum, _wide
 
 
 class ConversionDisagreement(Abstained):
@@ -159,10 +159,74 @@ def _encoded(y, block, table, read, *, magnitude_bits=None, poison=None):
     return values.astype("u1")
 
 
+def _fold_rows(words, operation, group):
+    """Broadcast one result per complete group, with no intermediate BF16 round."""
+    import numpy as np
+
+    count, width = words.shape
+    groups = count // group
+    full = words[:groups * group]
+    if operation == "row_max_total_broadcast":
+        rows = full.reshape(groups, group * width)
+        best = np.argmax(_key(rows), axis=1)
+        value = rows[np.arange(groups), best]
+    elif operation == "row_sum_f32_tree_broadcast":
+        if width & (width - 1):
+            raise Abstained("balanced reduction requires a power of two")
+        with np.errstate(invalid="ignore", over="ignore"):
+            subtotals = _tree_sum(full).reshape(groups, group)
+            # Seed with the first subtotal to preserve an all-negative-zero sum.
+            value = _bits(np.add.accumulate(subtotals, axis=1)[:, -1])
+    else:
+        raise Abstained("expected a row reduction")
+    return np.broadcast_to(value[:, None], (groups, width))
+
+
+def evaluate_rows(numerics, spec, args, *, group=1, broadcast=False):
+    """Execute a stream of BF16 rows with a decoded group size and optional second result."""
+    import numpy as np
+
+    if type(group) is not int or group <= 0:
+        raise Abstained("expected a positive group size")
+    x, *rest = args
+    if np.ndim(x) != 2 or not x.shape[1] or x.dtype != np.uint16:
+        raise Abstained("expected physical rows of BF16 words")
+    count, width = x.shape
+    rules = numerics.get("elementwise", {})
+    rule = rules[spec["rule"]] if "rule" in spec else spec
+    op, = rule["operations"]
+    if len(rest) != int(op in BINARY):
+        raise Abstained("source count disagrees with lane operation")
+    if spec.get("magnitude"):
+        x = x & 0x7fff
+    if op in ROWS:
+        return (_fold_rows(x, op, group),)
+    if rest and np.ndim(rest[0]):
+        y, = rest
+        rows = (count + group - 1) // group if broadcast else count
+        if y.shape != (rows, width) or y.dtype != np.uint16:
+            raise Abstained("second source does not span the declared row groups")
+        rest = [y[np.arange(count) // group] if broadcast else y]
+    primary = evaluate(numerics, rule, [x, *rest], x.shape)
+    if then := spec.get("then"):
+        primary = evaluate(numerics, rules[then], [primary], x.shape)
+    if secondary := spec.get("secondary"):
+        reduction, = rules[secondary]["operations"]
+        return primary, _fold_rows(primary, reduction, group)
+    return (primary,)
+
+
 def evaluate(numerics, spec, args, shape):
     """Apply only a directly bound rule. A program containing the instruction is insufficient."""
     import numpy as np
 
+    if "secondary" in spec:
+        raise Abstained("a secondary result requires two destinations")
+    if "then" in spec or "magnitude" in spec:
+        result, = evaluate_rows(numerics, spec, args)
+        if result.shape != shape:
+            raise Abstained("numerical result does not fill destination")
+        return result
     rule = numerics["elementwise"][spec["rule"]] if "rule" in spec else spec
     op, = rule["operations"]
     x, *rest = args

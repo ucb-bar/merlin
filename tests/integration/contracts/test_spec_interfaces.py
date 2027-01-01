@@ -106,7 +106,7 @@ def test_unavailable_unary_data_blocks_only_its_consumers(tmp_path, monkeypatch)
 @pytest.mark.skipif(not os.getenv("MERLIN_TEST_HOST_PROBES"), reason="set MERLIN_TEST_HOST_PROBES=1 once the RISC-V toolchain and the spike and spike-mx engines of examples/designs/*/sims are installed")
 @pytest.mark.parametrize("target, engine, count, seed", [
     ("gemmini", "spike", 19, 1),
-    ("mx_gemmini", "spike-mx", 24, 48),
+    ("mx_gemmini", "spike-mx", 34, 48),
 ])
 def test_host_command_and_omission_pairs(tmp_path, target, engine, count, seed):
     design = DESIGNS / target

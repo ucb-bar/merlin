@@ -21,8 +21,9 @@ class Fields:
             if registers.registers is None:
                 raise ValueError(f"{registers.name}: choose one register layout")
             registers = registers.registers
+        self._aliases = dict(registers.aliases)
         self._words = registers.rs1 or (), registers.rs2 or ()
-        self._fields = {item.name for word in self._words for item in word}
+        self._fields = {item.name for item in registers.fields}
         self._prefix = (scope + "." if scope else "") + (operand + "_" if operand else "")
         self._operand = operand
 
@@ -35,6 +36,7 @@ class Fields:
         return self[field]
 
     def __getitem__(self, field: str) -> Formula:
+        field = self._aliases.get(field, field)
         name = f"{self._operand}_{field}" if self._operand else field
         if name not in self._fields:
             raise ValueError(f"{name}: no such field in the bound layout")

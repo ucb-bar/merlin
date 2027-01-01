@@ -28,7 +28,7 @@ The [kernel manifests](kernels/) cover the design revision and a newer source in
 
 `WSPAWN` starts fresh warps at the entry PC with only lane zero active. To work at full width, each warp enables its threads with `TMC`. Replay checks the active mask and the drain signals at each blocking `BAR`. It conservatively waits for a fence to retire before issuing another instruction from that warp.
 
-Warp reuse, concurrent launches, nonblocking and global synchronization, IO, floating point and tensor instructions remain open. Register banking and cache capacities need evidence from a build.
+Warp reuse, concurrent launches, nonblocking and global **synchronization**, IO, floating point and tensor instructions remain open. Register banking and cache capacities need evidence from a build.
 
 | To check | Page |
 |---|---|

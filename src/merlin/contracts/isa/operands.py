@@ -196,9 +196,12 @@ class Tile:
     def __sub__(self, other): return Result("sub", self, other)
     def __mul__(self, other): return Result("muls" if isinstance(other, Value) else "mul", self, other)
 
-    def write(self, value: Tile | Result, description: str) -> TileWrite:
+    def write(self, value: Tile | Result, description: str | None = None) -> TileWrite:
         """Declare a register equation. A tile alone is a bit-preserving move."""
-        return TileWrite(self, Result("move", value) if isinstance(value, Tile) else value, description)
+        result = Result("move", value) if isinstance(value, Tile) else value
+        if description is None:
+            description = (result.identity or result.op or "").replace("_", " ")
+        return TileWrite(self, result, description)
 
     def __setitem__(self, everything, value):
         _way.write(self, value)
@@ -233,6 +236,10 @@ class TileWrite:
     value: Result
     description: str
 
+    def reads(self, source: Tile) -> bool:
+        """Compare operands by identity. Equality on a command field would branch on its value."""
+        return any(operand is source for operand in self.value.reads)
+
     @property
     def operation(self) -> str:
         operation = self.value.identity or self.value.op
@@ -254,7 +261,19 @@ class TileWrite:
         return write
 
 
-def select_tile(selector: Value, codes: tuple[str, ...], table: type, *, numerics: Mapping[str, Record]) -> None:
+def selector_cases(variants: list[Record], selector: str) -> dict[int, Record]:
+    """The same selector must identify a single equation in the spec and the exported ISA."""
+    result = {}
+    for case in variants:
+        codes = [expr[2] for expr, truth in case["when"]
+                 if truth and len(expr) == 3 and expr[:2] == ["==", ["this", selector]]]
+        if len(codes) != 1 or type(codes[0]) is not int or codes[0] in result:
+            raise ValueError("expected a unique selector for each row operation")
+        result[codes[0]] = case
+    return result
+
+
+def select_tile(selector: Value, codes: tuple[str, ...], table: type, *, numerics: Mapping[str, Record]) -> TileWrite:
     """Issue one equation inside a command. An encoded selector without a body stays undescribed."""
     equations = {name: write for name, write in vars(table).items() if not name.startswith("_")}
     if len(set(codes)) != len(codes) or not equations or not equations.keys() <= set(codes):
@@ -267,8 +286,8 @@ def select_tile(selector: Value, codes: tuple[str, ...], table: type, *, numeric
             raise TypeError(f"{name}: expected a tile write")
         if selector == index:
             write.body(numerics.get(write.operation))()
-            return
-    assume(False)
+            return write
+    raise _Undescribed
 
 
 def write_outputs(*pairs: tuple[Tile, Result], block: dict | None = None) -> None:
@@ -687,10 +706,12 @@ def validate(isa, memories, formats, numerics=None):
                     raise ValueError(f"{key}: invalid numerical binding")
                 if numerics is not None:
                     rule = numerics.get("elementwise", {}).get(binding["rule"]) if "rule" in binding else binding
-                    if (not rule or len(rule.get("operations", [])) != 1
-                            or rule.get("rounding") not in {"function", "table", "truncate", "nearest_even", "exact"}
-                            or rule["rounding"] == "function" and rule.get("function") not in numerics["functions"]):
-                        raise ValueError(f"{key}: missing or ambiguous numerical rule")
+                    if not rule or len(rule.get("operations", [])) != 1:
+                        raise ValueError(f"{key}: a numerical rule must declare one operation")
+                    if rule.get("rounding") not in {"function", "table", "truncate", "nearest_even", "exact"}:
+                        raise ValueError(f"{key}: unknown rounding mode")
+                    if rule["rounding"] == "function" and rule.get("function") not in numerics["functions"]:
+                        raise ValueError(f"{key}: missing numerical function")
             if "scaler_driver" in case and (case["op"] != "rescale" or not isinstance(case["scaler_driver"], str)
                                              or not case["scaler_driver"]):
                 raise ValueError(f"{key}: invalid simulator scaler")

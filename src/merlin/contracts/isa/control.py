@@ -9,13 +9,13 @@ from ..views import Record
 @dataclass(frozen=True, kw_only=True)
 class CounterAccess:
     bank: str
-    index: str
+    index: str = "index"
     reset: str
     release: str
     capture: str
-    configure: str
-    event: str
-    external: str
+    configure: str = "configure"
+    event: str = "event"
+    external: str = "external"
     read: Literal["before", "after"]
     after_update_drivers: tuple[str, ...] = ()
 
@@ -27,7 +27,7 @@ class QueueVacancy:
 
 @dataclass(frozen=True)
 class TranslationFlush:
-    skip: str
+    skip: str = "skip"
 
 
 def validate_control(rule: Record, fields: set[str]) -> None:

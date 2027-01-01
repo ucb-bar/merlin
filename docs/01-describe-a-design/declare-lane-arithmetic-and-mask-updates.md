@@ -1,6 +1,6 @@
 # Declare lane arithmetic and mask updates
 
-A [lane](declare-vector-lanes-and-thread-groups.md) computes one result per active thread. A mask selects the threads that run.
+A [lane](declare-vector-lanes-and-thread-groups.md) computes one result per **active thread**. A mask selects the threads that run.
 
 ## Arithmetic on each lane
 
@@ -19,7 +19,7 @@ self.issue.lanes(name, LaneEquation(WordOp.SUB, "z", "x", "y", bits=8))
 
 The three operands are destination, left and right. They must differ. `bits` is 8, 16 or 32.
 
-Muon reads floating values from the same registers. In [`nums.py`](../../examples/designs/muon/spec/nums.py) the binary32 view rounds once, to nearest even by default. In `isa.py` each mnemonic selects its arithmetic.
+Muon reads floating values from the same registers. In [`nums.py`](../../examples/designs/muon/spec/nums.py) the binary32 view rounds once, to nearest even by default. In **`isa.py`** each mnemonic selects its arithmetic.
 
 ```python
 class Floating:

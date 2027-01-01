@@ -215,7 +215,7 @@ class Machine:
         self.live = LiveSettings.from_isa(design.isa)
         writers = design.software["programming"].get("row_writers")
         self.writers = RowWriters.read(writers) if writers is not None else None
-        self.pending_writes: dict[tuple[range, range], int] = {}
+        self.pending_writes: dict[tuple[tuple[range, ...], range], int] = {}
         self.planes, self.flags = {}, set()
         self.unavailable = {k: f["unavailable_drivers"] for k, _, _, f in commands(design.isa)
                             if "unavailable_drivers" in f}
@@ -592,18 +592,20 @@ class Machine:
         writers = self.writers
         if not writers or command.partition(".")[0] != writers.command:
             return
-        if len(touch.reads) != 1 or len(touch.writes) != 1:
+        if not touch.reads or len(touch.writes) != 1:
             raise Abstained(f"{command}: unknown queue access pattern")
-        source, dest = touch.reads[0], touch.writes[0]
-        for place in (source, dest):
+        dest, = touch.writes
+        for place in (*touch.reads, dest):
             if (place.name != writers.memory or place.bands or place.transposed or place.stride not in (None, 1)
                     or not place.rows or place.columns not in (None, place.width)):
                 raise Abstained(f"{command}: write queues require contiguous rows")
-        access = (range(source.first, source.first + source.rows), range(dest.first, dest.first + dest.rows))
-        for previous, issued in self.pending_writes.items():
-            if writers.contend(self.bank_rows, previous, access):
+        reads = tuple(range(p.first, p.first + p.rows) for p in touch.reads)
+        write = range(dest.first, dest.first + dest.rows)
+        for (sources, target), issued in self.pending_writes.items():
+            # A dependency or interlock on any read port serializes the two commands.
+            if all(writers.contend(self.bank_rows, (a, target), (b, write)) for a in sources for b in reads):
                 raise Abstained(f"{command}: commands {issued} and {at} may overflow a write queue on the same bank")
-        self.pending_writes[access] = at
+        self.pending_writes[reads, write] = at
 
     def touch(self, command: str, this: dict[str, int], *, at: int | None = None) -> Touch:
         """Where a command reads and writes, without running it."""

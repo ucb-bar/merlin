@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass
+from typing import TypeVar
 
 from ..formulas import Formula
 from ..views import Record
 from .control import CounterAccess, QueueVacancy, TranslationFlush
 from .lane_ops import LaneEquation
 from .operands import Value, record
+
+Selectors = TypeVar("Selectors", bound=tuple[int, ...])
 
 
 @dataclass(frozen=True)
@@ -66,7 +69,7 @@ class LoadSetting:
 class Acquire:
     setting: str
     enabled: str
-    wait: str
+    wait: str = "wait"
     selectors: tuple[str, ...]
     resident: tuple[str | None, ...]
     unsupported: tuple[str, ...] = ()
@@ -79,12 +82,12 @@ class LoadPlane:
     base: str
     address_bits: int
     width: str
-    pitch: str
-    rows: str
+    pitch: str = "pitch"
+    rows: str = "rows"
     start: str
     capacity: int
     alignment: int
-    gated: str
+    gated: str = "gated"
     banks: int
     acquire: Acquire
 
@@ -129,10 +132,22 @@ class IssueRules:
                 self._add(command, form, key, field)
 
     def reductions(self, *commands: str, select: tuple[Value, ...] = (),
-                   cases: dict[tuple[int, ...], ProductMode]) -> None:
-        """Select a reduction using instruction fields or persistent settings. Missing cases stay unknown."""
-        binding = {"select": [record(field) for field in select],
-                   "cases": [{"values": list(k), **asdict(v)} for k, v in cases.items()]}
+                   cases: Mapping[Selectors, ProductMode],
+                   readout: tuple[Value, Mapping[int, str | None]] | None = None) -> None:
+        """An independent readout selector applies to every product. Omitted codes remain unknown."""
+        if any(len(key) != len(select) for key in cases):
+            raise ValueError("expected one code for each product selector")
+        rows: list[Record] = [{"values": list(key), **asdict(mode)} for key, mode in cases.items()]
+        if readout is not None:
+            field, outputs = readout
+            if not outputs or any(row["readout"] is not None for row in rows):
+                raise ValueError("expected independent readouts on products without a fixed readout")
+            select = (*select, field)
+            rows = [
+                {**row, "values": [*row["values"], code], "readout": name}
+                for row in rows for code, name in outputs.items()
+            ]
+        binding = {"select": [record(field) for field in select], "cases": rows}
         for command in commands:
             self._add(command, None, "reductions", binding)
 

@@ -2,13 +2,9 @@
 
 from dataclasses import replace
 
+from merlin.contracts.isa import lane_memory as mem
 from merlin.contracts.isa.encoding import Padding
-from merlin.contracts.isa.lane_memory import (
-    AccessType,
-    LaneFence,
-    LaneMemory,
-    LaneSpace,
-)
+from merlin.contracts.isa.lane_memory import LaneFence
 from merlin.contracts.isa.lane_ops import WarpControl, WarpOp
 from merlin.contracts.isa.rv32 import InstructionCatalog
 
@@ -16,9 +12,12 @@ from .config import CONFIG, PORT_BITS, SHARED_BASE, SHARED_BYTES
 from .isa_encoding import MuonEncoding, imm, offset, rd, rs1, rs2, rs3
 from .nums import Binary32, fp32
 
-external = LaneMemory(LaneSpace("global", rs1.name, bits=32, port_bits=PORT_BITS))
-shared = LaneMemory(LaneSpace("shared", rs1.name, bits=32, port_bits=PORT_BITS, ram_bytes=SHARED_BYTES, prefix=SHARED_BASE))
-I32 = AccessType.I32
+global_space = mem.LaneSpace("global", rs1.name, bits=32, port_bits=PORT_BITS)
+external = mem.LaneMemory(global_space)
+shared = mem.LaneMemory(replace(global_space, name="shared", ram_bytes=SHARED_BYTES, prefix=SHARED_BASE))
+load_address = rs1 + imm
+store_address = rs1 + offset
+I32 = mem.AccessType.I32
 warp = WarpControl()
 fd = Binary32(rd)
 fs1, fs2, fs3 = fp32(rs1), fp32(rs2), fp32(rs3)
@@ -40,22 +39,22 @@ class MuonISA(InstructionCatalog):
         FMADD_S_DYN = fd.fma(fs1, fs2, fs3, dynamic=True)
 
     class Memory:
-        LW        = rd.write(external.load(rs1 + imm, I32))
-        LW_SHARED = rd.write(shared.load(rs1 + imm, I32))
-        SW        = external.store(rs1 + offset, rs2, I32)
-        SW_SHARED = shared.store(rs1 + offset, rs2, I32)
+        LW        = rd.write(external.load(load_address, I32))
+        LW_SHARED = rd.write(shared.load(load_address, I32))
+        SW        = external.store(store_address, rs2, I32)
+        SW_SHARED = shared.store(store_address, rs2, I32)
 
     class Branches:
-        BEQ   = WarpOp.EQ
-        BNE   = WarpOp.NE
-        BLT   = WarpOp.LT
-        BGE   = WarpOp.GE
-        BLTU  = WarpOp.LTU
-        BGEU  = WarpOp.GEU
+        BEQ   = WarpOp.EQ(rs1, rs2, offset)
+        BNE   = WarpOp.NE(rs1, rs2, offset)
+        BLT   = WarpOp.LT(rs1, rs2, offset)
+        BGE   = WarpOp.GE(rs1, rs2, offset)
+        BLTU  = WarpOp.LTU(rs1, rs2, offset)
+        BGEU  = WarpOp.GEU(rs1, rs2, offset)
 
-        AUIPC = WarpOp.PC_RELATIVE
-        JAL   = WarpOp.JUMP
-        JALR  = WarpOp.INDIRECT
+        AUIPC = WarpOp.PC_RELATIVE(rd, imm)
+        JAL   = WarpOp.JUMP(rd, imm)
+        JALR  = WarpOp.INDIRECT(rd, rs1, imm)
 
     class Warps:
         TMC    = warp.activate(rs1)
@@ -70,7 +69,7 @@ class MuonISA(InstructionCatalog):
 
         # Cyclotron uses tasks 0..7 as barriers. Higher IDs use dependency operands.
         NU_SYNC_WARPS = warp.barrier(rs1, rs2, id_shift=0, slots=8)
-        READ_TMASK    = WarpOp.ACTIVE
+        READ_TMASK    = WarpOp.ACTIVE(rd)
 
     class Fences:
         FENCE_RW     = sweep

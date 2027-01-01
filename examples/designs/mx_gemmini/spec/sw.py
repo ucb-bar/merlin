@@ -20,8 +20,8 @@ DMA = ctrl.TileDMA(
     accumulator_bytes=config.ACCUMULATOR_LANE_BYTES, offset_bits=config.OFFSET_BITS,
 )
 FULL_TABLES, HALF_TABLES = ctrl.PackedTable.banks(
-    nums.FP6_TABLE, beat_bytes=config.SCALE_WORD_BYTES, address_bits=config.PHYSICAL_BITS, count_bits=7,
-    full=v.config.CODEBOOK_TABLES, half=v.config.CODEBOOKS_PER_HALF,
+    nums.FP6_TABLE, beat_bytes=config.LUT_WORD_BYTES, count_bits=Transfers.lut_words.bit_length(),
+    full=v.config.CODEBOOK_TABLES, half=v.config.CODEBOOKS_PER_HALF, address_bits=config.PHYSICAL_BITS,
 )
 MODE = ctrl.Retained.from_catalog(CATALOG, "CONFIG", "execute")
 OUTPUT = ctrl.InterleavedStore(
@@ -105,21 +105,19 @@ class MxGemminiSoftware(hw.SystolicArchitecture[MxGemminiConfig, MxGemminiISA]):
         )
 
 
-class MatrixLoop(ctrl.Schedule, command="LOOP_WS", source=config.controller("LoopMatmul")):
+class MatrixLoop(LoopWS, ctrl.Schedule, command="LOOP_WS", source=config.controller("LoopMatmul")):
     """Each weight tile stays in the array across I."""
 
     domain = ctrl.Matmul(v.I, v.J, v.K, tile=v.DIM, stationary="rhs", offset_limit=DMA.offset_limit)
     resident = domain.resident(LOCAL.backing, left_base=v.A_spad, right_end=v.B_spad_end)
     blocks = domain.grouped_along(v.K, elements=v.sw.scale_block, step=v.T)
-    output = domain.paired(rows=v.ipair, columns=v.pair, columns_per_unit=2, address_limit=DMA.loop_end, fold=Packing.fold)
+    tiles = domain.paired(rows=v.ipair, columns=v.pair, columns_per_unit=2, address_limit=DMA.loop_end, fold=Packing.fold)
     scales = blocks.planes(
         ctrl.PlaneLoad.pitched(CATALOG, "MX_LOAD_SCALES"), rows=v.scale_rows, beat_bytes=config.SCALE_WORD_BYTES,
         lhs=ctrl.ScalePlane("A scales", v.A_scale, shift=v.narrow_act, when=v.A_scales_loaded),
         rhs=ctrl.ScalePlane("B scales", v.B_scale, shift=v.narrow_type, when=v.scale_managed),
     )
     constants = Equations(DMA.geometry, blocks.constants)
-    when = LoopWS.launch
-    product_when = LoopWS.valid
     overwrites = ctrl.invalidates(*LoopWS.updates)
     local_rows = resident.footprint(
         requires=LoopWS.local, complete=Packing.full_groups, sums=("accumulator", Packing.accumulator_rows),
@@ -136,26 +134,28 @@ class MatrixLoop(ctrl.Schedule, command="LOOP_WS", source=config.controller("Loo
             r.bounds, r.local, operands=(r.operands, r.operand_strides), results=(r.result, r.result_stride),
             scales=(r.bind_scales, r.bind_scale_strides), tables=r.bind_weight_codebooks,
         )
-        MVIN, MVIN2, MVIN3 = self.load_ports("MVIN", "MVIN2", "MVIN3")
-        A = DMA.input(v.A).via(MVIN, transpose=v.transpose_a)
-        B = DMA.input(v.B).via(MVIN2, transpose=v.transpose_b, trim=False)
-        D = DMA.input(v.D, narrow=v.low_d).via(MVIN3, requires=v.bias_width_matches)
+        A = DMA.input(v.A).via(self.load_port("MVIN"), transpose=v.transpose_a)
+        B = DMA.input(v.B).via(self.load_port("MVIN2"), transpose=v.transpose_b, trim=False)
+        D = DMA.input(v.D, narrow=v.low_d).via(self.load_port("MVIN3"), requires=v.bias_width_matches)
+        C = self.domain.output(v.C, self.tiles)
+        product = C.write(A @ B + D)
+
         layout = Equations(
-            Packing.pairing, self.output.geometry(r.bounds.pad_i), Packing.pitches,
-            bias_width_matches=v.low_d == MVIN3.flag("shrunk"),
-            store_aligned=self.output.aligned(skip=v.skip_store), layernorm=LoopWS.layernorm,
+            Packing.pairing, self.tiles.geometry(r.bounds.pad_i), Packing.pitches,
+            bias_width_matches=v.low_d == D.via.flag("shrunk"),
+            store_aligned=self.tiles.aligned(skip=v.skip_store), layernorm=self.layernorm,
         )
-        setup = Stage(equations=Equations(LoopWS.flags, OUTPUT.host, layout, DMA.bursts))
-        fetch = self.domain.loads(A @ B + D).fetch(
-            limit=self.output.address_limit, requires=LoopWS.active, MX_LOAD_SCALES=self.scales.requests,
+        setup = Stage(equations=Equations(self.flags, OUTPUT.host, layout, DMA.bursts))
+        fetch = product.fetch(
+            requires=self.active, MX_LOAD_SCALES=self.scales.requests,
             MX_LOAD_LUT=tuple(HALF_TABLES.request(*table) for table in Packing.lookups),
         )
-        mux = Equations(LoopWS.issue, Packing.tables(self.blocks.complete), self.scales.equations, ScaleWindow.selected)
-        scale = Stage(equations=mux, counts=LoopWS.counts)
-        multiply = self.domain.issue(self.products, enabled=v.executes)
+        mux = Equations(self.issue, Packing.tables(self.blocks.complete), self.scales.equations, ScaleWindow.selected)
+        scale = Stage(equations=mux, counts=self.counts)
+        multiply = product.issue(self.products, enabled=v.executes)
         host, local = self.issued("MVOUT", "STORE_SPAD")
         store = OUTPUT.tiles(
-            self.output, host, v.C, when=v.stores_C, valid=LoopWS.store, local=(local, v.stores_spad, v.tsplit),
+            product, host, when=v.stores_C, valid=self.store, local=(local, v.stores_spad, v.tsplit),
             pitches=(v.C_row_tile, v.C_col_tile), paired=v.tag_paired, split=v.tag_split,
         )
         return inputs, (setup, fetch, scale, multiply, store)
@@ -167,7 +167,7 @@ RESIDENT = ctrl.ResidentProduct(
     accumulate="accumulate", destination="c_spad_row", advance="inc_acc_address", tiled="reuse_tiled",
     format=FP8_SINGLE, scale=nums.E8M0_SCALE, dma_alignment=config.SCALE_DMA_BYTES,
     outputs={FP8_SINGLE.config_code: "tiled E4M3", FULL_PRECISION: "BF16"},
-    accumulator_group=config.ACCUMULATOR_GROUP, accumulator_bits=8 * config.ACCUMULATOR_LANE_BYTES,
+    accumulator_group=config.ACCUMULATOR_GROUP, accumulator_bits=config.ACCUMULATOR_BITS,
     unused_addresses=("A_lut", "B_lut", "A_scale", "B_scale"), **MatrixLoop.resident.ports,
 )
 
@@ -184,17 +184,17 @@ class ConvolutionLoop(ctrl.Schedule, command="LOOP_CONV_WS", source=config.contr
     def schedule(self, r: ctrl.Registers) -> tuple[ctrl.LoopInputs, Stage]:
         image, tile, kernel, layout = r.image, r.tile, r.kernel, r.strides
         inputs = self.sweep.bind(
-            image=(image.batch, image.input_rows, kernel.input_cols, image.input_channels),
+            image=(image.batch, image.input_rows, kernel.input_columns, image.input_channels),
             result=(image.output_rows, image.output_columns, image.output_channels),
-            tile=(tile.batches, layout.output_rows, layout.output_cols, tile.channels),
-            reduction=(kernel.kernel_rows, kernel.kernel_cols, kernel.kernel_channels),
-            kernel=tile.kernel_size, stride=image.stride, padding=image.padding,
+            tile=(tile.batches, layout.output_rows, layout.output_columns, tile.channels),
+            reduction=(kernel.kernel_rows, kernel.kernel_columns, kernel.kernel_channels),
+            kernel=tile.kernel_dim, stride=image.stride, padding=image.padding,
             pitches=(layout.input_stride, layout.weight_stride, layout.output_stride),
             bias_activation=ctrl.register_pair(r.inputs), filter_output=ctrl.register_pair(r.outputs),
         )
         return inputs, self.sweep.filter_stationary(
             self.products, taps=v.pixels_per_row, dilation=layout.kernel_dilation,
-            vertical=(kernel.up_pad, kernel.down_pad), horizontal=(kernel.left_pad, kernel.right_pad),
+            vertical=(kernel.up_padding, kernel.down_padding), horizontal=(kernel.left_padding, kernel.right_padding),
             commands=self.issued("MVIN2", "MVIN3", "MVOUT", "CONFIG"),
             contiguous=negate(v.downsample), depthwise=v.depthwise, use_bias=negate(v.no_bias), output=OUTPUT,
         )
