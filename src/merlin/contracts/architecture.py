@@ -14,23 +14,34 @@ from .hardware.bank_ports import BankPort, RowWriters
 from .hardware.completion import WritebackPool
 from .hardware.configuration import DMA, BankedMemory
 from .hardware.divergence import Warp
-from .hardware.families import LaneFamily, MatrixProduct
+from .hardware.families import (
+    BlockScaledArray,
+    LaneFamily,
+    MatrixProduct,
+    SystolicArray,
+)
 from .hardware.lanes import SIMD, Vector
 from .hardware.ports import RowPorts
 from .hardware.profile import Selection
 from .hardware.read_packets import GreedyReads
 from .hardware.schedule import Resource
 from .hardware.storage import SRAM
+from .hardware.windows import ProductWindows
 from .indexed import Equation
 from .isa import packets, rocc, rv32
+from .isa.contraction import ElementWidths
 from .isa.effects import binding, footprint
 from .isa.equations import Transfer
 from .isa.lane_memory import AccessBinding
+from .isa.operands import Registers
 from .isa.pipeline import Pipeline
+from .isa.row_products import ScaledRows
 from .kernels import Kernel
+from .numerics.blocks import PackedFormat
 from .numerics.declarations import BinaryFloat
-from .numerics.integer import ThreadMath
+from .numerics.integer import Int, ThreadMath
 from .numerics.lanes import LaneOps
+from .numerics.scaled import BlockProduct
 from .programming import (
     PRODUCT_INDEXING,
     AddressSpace,
@@ -50,6 +61,7 @@ from .programming import (
     Step,
     fenced_queues,
     reservation_station,
+    signed_result,
     tagged_dma,
 )
 from .views import Record
@@ -198,6 +210,33 @@ class MatrixEngine:
             if self.isa[op.name] is not op:
                 raise ValueError(f"{op.name} belongs to a different catalog")
         return {key: command.name for key, command in commands.items()}
+
+    def scaled(
+        self, modes: tuple[BlockProduct, ...], *, tile: int, windows: ProductWindows,
+        names: dict[PackedFormat, str], direct_retains: tuple[str, ...] = (),
+        table_state: dict[str, rocc.Instruction] | None = None, table_settings: dict[str, rocc.Instruction] | None = None,
+    ) -> Compute:
+        """Symmetric products. Only indexed modes sample the table configuration."""
+        if not modes or len({mode.format for mode in modes}) != len(modes):
+            raise ValueError("expected distinct enabled product formats")
+        products = []
+        for mode in modes:
+            fmt = mode.format
+            if fmt not in names:
+                raise ValueError(f"no mapping for {fmt.name}")
+            density = fmt.elements_per_byte
+            array = BlockScaledArray(tile=tile, block=windows.group, packing=(density, density), panels=windows.panels)
+            if fmt.native is not None:
+                if not table_state and not table_settings:
+                    raise ValueError("an indexed product needs its table source")
+                product = array.packed(mode.name, group=fmt.native.group_size)
+                mapping = self.bind(names[fmt], product, state=table_state, settings=table_settings)
+            elif density == 1:
+                mapping = self.bind(names[fmt], array.native(mode.name), retained=direct_retains)
+            else:
+                mapping = self.bind(names[fmt], array.packed(mode.name))
+            products.append(mapping)
+        return Compute(tuple(products))
 
     def bind(
         self,
@@ -634,10 +673,57 @@ class SystolicArchitecture(Architecture[ArrayConfig, CatalogT]):
     scratchpad_mapping: str | None = None
     dma_unordered: tuple[str, ...]
     whole_rows: bool = False
+    auxiliary: tuple[str, ...] = ()
+
+    @property
+    def widths(self) -> ElementWidths:
+        """Element sizes when loading an operand or reading a full accumulator."""
+        def bits(fmt: ElementFormat | int) -> int:
+            return fmt if isinstance(fmt, int) else fmt.bits
+
+        return ElementWidths(bits(self.scratchpad_format[1]), bits(self.accumulator_format[1]))
+
+    def sequenced(
+        self, launch: str, *, result: Record, state: dict[str, rocc.Instruction], settings: dict[str, rocc.Instruction],
+    ) -> MatrixEngine:
+        """The controller stages both panels and names the destination in the accumulator."""
+        if not isinstance(self.isa, rocc.InstructionCatalog) or launch not in self.isa.controllers:
+            raise ValueError("expected a matrix launch in the selected catalog")
+        operands = MatrixOperands(self.memory["scratchpad"], None, self.memory["accumulator"])
+        return MatrixEngine(
+            isa=self.isa, launch=self.isa[launch], operands=operands, result=result, state=state, settings=settings,
+        )
+
+    def preloaded(
+        self, name: str, arithmetic: str, *, rows: ScaledRows, registers: Registers,
+        accumulate: str, vector: Iterable[str] = (), result: Record | None = None,
+    ) -> Compute:
+        """A square, weight-stationary array with raw and scaled readout of the same accumulator."""
+        if rows.isa is not self.isa or registers.rows != registers.lanes:
+            raise ValueError("expected a square weight tile and row commands from this catalog")
+        if result is None:
+            fmt = self.accumulator_format[1]
+            if not isinstance(fmt, Int):
+                raise ValueError("declare the result format for a non-integer accumulator")
+            result = signed_result(fmt.bits)
+        sums = self.memory["accumulator"]
+        array = SystolicArray(tile=registers.lanes, arithmetic=arithmetic, stationary="rhs")
+        product = rows.mapping(
+            name, product=array, registers=registers, operand=self.memory["scratchpad"], accumulator=sums,
+            accumulate=accumulate, result=result, readout=rows.raw,
+        )
+        return Compute((product,), VectorUnit.local(sums, *vector), readouts={name: rows.scaled(product)})
 
     @property
     def managed(self) -> tuple[tuple[str, BankedMemory], ...]:
-        return ()
+        """Controller-owned banks retain the names and geometry of the configuration."""
+        memories = []
+        for name in self.auxiliary:
+            memory = getattr(self.cfg, name, None)
+            if not isinstance(memory, BankedMemory):
+                raise TypeError(f"expected a banked memory for {name}")
+            memories.append((name, memory))
+        return tuple(memories)
 
     @final
     def storage(self) -> Storage:
@@ -651,8 +737,9 @@ class SystolicArchitecture(Architecture[ArrayConfig, CatalogT]):
 
         inputs = view("scratchpad", self.cfg.scratchpad, self.scratchpad_format, self.scratchpad_mapping)
         sums = view("accumulator", self.cfg.accumulator, self.accumulator_format)
-        managed = dict(self.managed)
-        if len(managed) != len(self.managed):
+        banks = self.managed
+        managed = dict(banks)
+        if len(managed) != len(banks):
             raise ValueError("duplicate managed memory")
         return Storage((inputs, sums), managed=managed)
 

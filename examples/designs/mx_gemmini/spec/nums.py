@@ -11,12 +11,14 @@ from merlin.contracts.formulas import (
     all_of,
     any_of,
     ceil_div,
+    implies,
     maximum,
     negate,
     select,
 )
 from merlin.contracts.isa.equations import Equations
 from merlin.contracts.isa.rocc_binding import Fields
+from merlin.contracts.numerics import declarations as fmt
 from merlin.contracts.numerics.blocks import E8M0, PackedFormat, PackedLayout
 from merlin.contracts.numerics.declarations import LUT, Float, ScalarArithmetic
 from merlin.contracts.numerics.scaled import (
@@ -32,17 +34,14 @@ from merlin.contracts.numerics.scaled import (
 )
 from merlin.contracts.views import Numerics
 
+from . import config
 from .app import decoder_study
 from .config import CONFIG, FP8_MESHES, PACKED_MESHES, PROJECTION, SCALE_BLOCK
 from .isa_encoding import FULL_PRECISION, MX_FP4, MX_FP6, MX_FP8
 
+FP8, FP6, FP4 = fmt.E4M3, fmt.E3M2, fmt.E2M1
+BF16, FP32 = fmt.BF16, fmt.FP32
 IDENTITY_SCALE = 0x3F800000  # Binary32.
-
-FP8  = Float(e=4, m=3, name="fp8.e4m3.raw")
-FP6  = Float(e=3, m=2)
-FP4  = Float(e=2, m=1)
-BF16 = Float(e=8, m=7, name="bf16.raw")
-FP32 = Float(e=8, m=23, name="fp32.raw")
 
 E8M0_SCALE = E8M0(block=SCALE_BLOCK, minimum_absmax=2.0**-23)
 
@@ -65,9 +64,6 @@ FP4_QUAD = PackedFormat(
 )
 
 RAW = "raw"
-FP8_PRODUCT = "mx_fp8"
-FP4_PRODUCT = "mx_fp4"
-LUT_PRODUCT = "mx_fp6_lut"
 PACKED = "mx_packed_block_reference"
 TILE_REFERENCE = "The block-scaled recurrence is evaluated by the typed tile reference."
 
@@ -103,19 +99,19 @@ class MxGemminiMath:
         "verilator": BlockRounding(magnitude_bits=9, poison=0x7F),
     })
 
+    single = BlockProduct(
+        "mx_fp8", FP8_SINGLE, fp8, engine="mx_fp8_block_reference",
+        unsupported="MX block-scaled arithmetic uses the selected packed block contract. "
+                    "The scalar integer reference does not evaluate it.",
+    )
+    quad = BlockProduct("mx_fp4", FP4_QUAD, fp4, PACKED, TILE_REFERENCE)
+    indexed = BlockProduct("mx_fp6_lut", FP6_LUT, fp6, PACKED, TILE_REFERENCE)
+
     # FP4 packing rounds to E3M1 first. The multiplier still receives E2M1.
     dot = ScaledDot(
         accumulator=BF16, scale=E8M0_SCALE, intermediate=Float(e=3, m=1),
         lanes=lanes, conversion=conversion,
-        direct=BlockProduct(
-            FP8_PRODUCT, FP8_SINGLE, fp8, engine="mx_fp8_block_reference",
-            unsupported="MX block-scaled arithmetic uses the selected packed block contract. "
-                        "The scalar integer reference does not evaluate it.",
-        ),
-        pairs=(
-            BlockProduct(LUT_PRODUCT, FP6_LUT, fp6, PACKED, TILE_REFERENCE),
-            BlockProduct(FP4_PRODUCT, FP4_QUAD, fp4, PACKED, TILE_REFERENCE),
-        ),
+        direct=single, pairs=(indexed, quad),
         mixed_with=FP6_LUT, alternate_codecs_require="mx_flex_scales",
     )
 
@@ -154,6 +150,10 @@ class Code:
     def table_bits(self) -> Formula:
         indexed = all_of(self.format == FP6_LUT.config_code, self.lookup)
         return select(indexed, FP6.bits, FP8.bits)
+
+    def accepts_table(self, base: Formula) -> Formula:
+        """A nonzero table address forces the index decoder on this operand."""
+        return implies(base != 0, all_of(self.lookup, self.format == FP6_LUT.config_code))
 
     def primary_fp8(self, *conditions: Formula) -> Formula:
         """FP8 output can contain sub-byte indices if the codebook remains enabled."""
@@ -206,12 +206,27 @@ class Packing:
         ipair=negate(v.narrow_act), pair=negate(v.narrow_type),
     )
 
-    matching_primary = (
-        v.fmt_a == v.fmt_w, negate(v.alt), negate(v.alt_w),
-        negate(v.uselut), v.A_lut == 0, v.B_lut == 0,
+    lookups = (
+        ("activation codebooks", v.A_lut, v.act_books, v.lut_bits_a),
+        ("weight codebooks", v.B_lut, v.weight_books, v.lut_bits_b),
     )
+    tables_valid = activation.accepts_table(v.A_lut), weight.accepts_table(v.B_lut)
+    no_tables = v.A_lut == 0, v.B_lut == 0, negate(v.uselut)
     dim = v.DIM
+    # MxGeom.W column groups occupy one physical accumulator row.
+    fold = maximum(dim, v.sw.scale_block // config.ACCUMULATOR_GROUP) // dim
     bf16_rows_per_tile = bf16_rows_per_tile(dim, v.narrow_act, v.narrow_type)
+
+    # One accumulator row holds a quad or four singles. The 16-lane store
+    # groups four single-width column tiles into two complete chunks.
+    singles_per_entry = config.ACCUMULATOR_GROUP ** 2
+    accumulator_rows = select(v.narrow_type, dim, dim // singles_per_entry)
+    singles = all_of(v.fmt_w == FP8_SINGLE.config_code, v.I % v.T == 0, v.J % 4 == 0)
+    full_groups = all_of(
+        dim == 16, v.fmt_a == v.fmt_w, negate(v.alt), negate(v.alt_w),
+        negate(v.uselut), v.A_lut == 0, v.B_lut == 0, negate(v.reuse_tiled), negate(v.layernorm),
+        any_of(v.fmt_w == FP4_QUAD.config_code, singles),
+    )
 
     # Byte offsets for advancing one output tile along I or J.
     row = dim * v.C_stride
@@ -223,6 +238,9 @@ class Packing:
         tag_split=any_of(v.act_quad, v.weight_quad, v.shared),
         P=(1 + v.tag_paired) * v.S,
     )
+
+    store = Equations(byte_codes=byte_codes, tsplit=all_of(v.reuse_tiled, v.stores_spad, v.ipair, v.byte_codes))
+    mirror = output.primary_fp8(negate(v.uselut))
 
     @classmethod
     def tables(cls, groups: Formula) -> Equations:
@@ -254,7 +272,7 @@ class Packing:
 
 def numerics(dim: int = CONFIG.dim, projection: PackedFormat = SELECTED) -> Numerics:
     return DOT.contract(
-        "mx_gemmini", dim, projection, vector=BF16, zero_seed=(DOT.direct,),
+        config.IMAGE.namespace, dim, projection, vector=BF16, zero_seed=(DOT.direct,),
         study=decoder_study(FP8_SINGLE, FP4_QUAD), raw_readout=RAW,
         lane_bits=BF16.bits, extra_formats={"reference": FP32, "packed_byte": unsigned(8), "scale_byte": unsigned(8)},
         unresolved=(

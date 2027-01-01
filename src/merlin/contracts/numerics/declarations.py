@@ -89,7 +89,8 @@ E4M3 = BinaryFloat("fp8.e4m3.raw", 4, 3, 7)
 BF16 = BinaryFloat("bf16.raw", 8, 7, 127)
 E3M2 = BinaryFloat("e3m2", 3, 2, 3)
 E2M1 = BinaryFloat("e2m1", 2, 1, 1)
-STANDARD_FLOATS = {fmt.name: fmt for fmt in (E4M3, BF16, E3M2, E2M1, BinaryFloat("fp32.raw", 8, 23, 127))}
+FP32 = BinaryFloat("fp32.raw", 8, 23, 127)
+STANDARD_FLOATS = {fmt.name: fmt for fmt in (E4M3, BF16, E3M2, E2M1, FP32)}
 
 
 def Float(*, e: int, m: int, name: str | None = None) -> BinaryFloat:

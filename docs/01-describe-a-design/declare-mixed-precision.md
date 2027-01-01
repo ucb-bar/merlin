@@ -3,12 +3,12 @@
 ## Floating formats and rounding
 
 [Atlas](../../examples/designs/atlas/spec/nums.py) uses the same input and
-accumulator formats on both engines.
+accumulator formats on both engines. The shared
+[format declarations](../../src/merlin/contracts/numerics/declarations.py)
+supply their field widths and biases.
 
 ```python
-E4M3 = Float(e=4, m=3, name="fp8.e4m3.raw")
-FP32 = Float(e=8, m=23, name="fp32.raw")
-BF16 = Float(e=8, m=7, name="bf16.raw")
+E4M3, BF16, FP32 = fmt.E4M3, fmt.BF16, fmt.FP32
 ```
 
 The systolic array rounds a running sum after each **multiply-add**. The tree
@@ -79,10 +79,8 @@ Each `BlockProduct` pairs a decoder with its truncation rule. Packing FP4
 first rounds the BF16 value to E3M1. The FP4 multiplier consumes E2M1.
 
 ```python
-pairs=(
-    BlockProduct(LUT_PRODUCT, FP6_LUT, fp6, PACKED, TILE_REFERENCE),
-    BlockProduct(FP4_PRODUCT, FP4_QUAD, fp4, PACKED, TILE_REFERENCE),
-),
+quad = BlockProduct("mx_fp4", FP4_QUAD, fp4, PACKED, TILE_REFERENCE)
+indexed = BlockProduct("mx_fp6_lut", FP6_LUT, fp6, PACKED, TILE_REFERENCE)
 ```
 
 Next → [Share lookup tables between designs](share-lookup-tables.md)

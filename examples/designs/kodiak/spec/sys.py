@@ -16,12 +16,13 @@ PARENT = "saturn"
 # Bit 4 of rd selects column transfers. Only row transfers are declared here.
 slot, index = bits("slot", 10, 7), bits("index", 19, 15)
 source = bits("vector", 24, 20)
+destination = bits("vector", 10, 7)
 words = TileEncoding(
     update=TileWord(0xA2002057, (slot, bits("lhs", 19, 15), bits("rhs", 24, 20))),
     write_row=TileWord(0xAA006057, (slot, index, source)),
     # Row broadcast writes every row regardless of the scalar index.
     broadcast=TileWord(0xB2006057, (slot, source), ignored=(index,)),
-    read_row=TileWord(0xBA006057, (bits("vector", 10, 7), index, bits("slot", 24, 20))),
+    read_row=TileWord(0xBA006057, (destination, index, source.renamed("slot"))),
 )
 
 OPU = OuterAccumulator(
@@ -32,7 +33,7 @@ OPU = OuterAccumulator(
     panel_reads=PanelReads(inner="rhs", lhs_release="first"),
     row_writes=RowWrites(return_stages=2, reserved_registers=1, track_last=False),
     update="OPMACC", write_row="OPMVIN", broadcast="OPMVINBCAST", read_row="OPMVOUT",
-    row_register_limit=16,  # bit 4 selects column transfers
+    row_register_limit=1 << destination.bit_width,  # bit 4 selects column transfers
 )
 
 

@@ -6,6 +6,8 @@ from merlin.contracts.hardware.configuration import Dimensions
 from merlin.contracts.hardware.storage import KiB
 from merlin.contracts.views import Configuration
 
+LINE_BYTES = 64
+
 
 @dataclass(frozen=True)
 class VortexConfig(Dimensions):
@@ -21,8 +23,8 @@ class VortexConfig(Dimensions):
     stack_bytes: int = field(default=16 * KiB, init=False)
     shared_base: int = field(default=0xDFF8_0000, init=False)
     shared_bytes: int | None = None  # One 2 KiB bank per LSU lane, at least 16 KiB.
-    line_bytes: int = field(default=64, init=False)
-    shared_alignment: int = field(default=64, init=False)  # One line per allocation unit.
+    line_bytes: int = field(default=LINE_BYTES, init=False)
+    shared_alignment: int = field(default=LINE_BYTES, init=False)  # One line per allocation unit.
 
     def __post_init__(self) -> None:
         lanes = self.threads if self.lanes is None else self.lanes

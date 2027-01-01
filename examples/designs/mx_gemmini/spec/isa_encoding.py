@@ -21,6 +21,7 @@ from merlin.contracts.isa.rocc import (
 from .config import (
     ADDRESS_BITS,
     PHYSICAL_BITS,
+    RESULT_BITS,
     ROCC_OPCODE,
     SCALE_DMA_BYTES,
     SCALE_WORD_BYTES,
@@ -42,7 +43,6 @@ VPU_SELECTOR_BITS = (len(VPU_OPS) - 1).bit_length()
 
 VECTOR_ROWS_BITS = 16
 VECTOR_ROW_LENGTH_BITS = 10
-BF16_BITS = 16
 
 # CONFIG.execute operand and result format field.
 MX_FP8, MX_FP6, MX_FP4, FULL_PRECISION = range(4)
@@ -137,9 +137,7 @@ class MxGemminiEncoding(ConfiguredEncoding):
                 bits("activation", 4, 3, maximum=NO_ACTIVATION),
                 bits("lut", 5),
                 bits("alt_format", 6),
-                bits("strides_only", 7),
-                bits("transpose_a", 8),
-                bits("transpose_b", 9),
+                *packed("strides_only", "transpose_a", "transpose_b", width=1, offset=7),
                 *packed("a_format", "b_format", "out_format", width=FORMAT_SELECTOR_BITS, offset=10),
                 bits("a_stride", 30, 16, minimum=1, maximum=1),
                 bits("weight_alt_xor", 31),
@@ -179,9 +177,7 @@ class MxGemminiEncoding(ConfiguredEncoding):
             selector, 3,
             rs1=(
                 bits("stat_id", 15, 8),
-                bits("act_msb", 16),
-                bits("stat_id_only", 17),
-                bits("q_const_type", 18),
+                *packed("act_msb", "stat_id_only", "q_const_type", width=1, offset=16),
                 bits("q_const", 63, 32),
             ),
             rs2=words("qb", "qc"),
@@ -339,7 +335,7 @@ class MxGemminiEncoding(ConfiguredEncoding):
             OperandField("op", offset=0, width=VPU_SELECTOR_BITS, maximum=len(VPU_OPS) - 1),
             bits("broadcast", 4),
             OperandField("row_length", offset=5, width=VECTOR_ROW_LENGTH_BITS),
-            OperandField("immediate", offset=16, width=BF16_BITS),
+            OperandField("immediate", offset=16, width=RESULT_BITS),
         )
 
         def __init__(self, cfg: MxGemminiConfig) -> None:
@@ -356,12 +352,11 @@ class MxGemminiEncoding(ConfiguredEncoding):
                 rs2=self.operation,
             )
             # MxGeom.scala and SpadRequant.scala require complete beats of one or two scale blocks.
-            lanes_per_beat = 2 * cfg.accumulator_entries
             self.requantize = SourceRegisters(
                 rs1=limit(addresses, "scale_dram", step=SCALE_DMA_BYTES, maximum=(1 << PHYSICAL_BITS) - 1),
                 rs2=(
                     OperandField("m", offset=0, width=16, step=SCALE_WORD_BYTES),
-                    OperandField("n", offset=16, width=16, step=lanes_per_beat),
+                    OperandField("n", offset=16, width=16, step=cfg.result_columns),
                     *packed(fp4=1, lut=1, fp6=1, alt=1, lut_log2_rows=LUT_GROUP_BITS, offset=32),
                 ),
             )

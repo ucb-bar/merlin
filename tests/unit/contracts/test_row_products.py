@@ -182,6 +182,7 @@ def test_latched_product_uses_its_own_operand_constraints():
 
 
 def test_project_ordered_axes_without_reserving_field_names():
+    from merlin.contracts.controllers import panel_pair
     from merlin.contracts.isa.rocc_binding import Fields, axis_fields
 
     setup = Fields(SourceRegisters(rs1=(bits("bank", 0), bits("w", 1))), scope="TILE")
@@ -191,3 +192,11 @@ def test_project_ordered_axes_without_reserving_field_names():
         axis_fields(setup, "missing")
     with pytest.raises(ValueError, match="distinct"):
         axis_fields(setup, "w", "w")
+
+    addresses = Fields(SourceRegisters(rs1=(bits("z", 0),), rs2=(bits("a", 0),)), scope="BASE")
+    pitches = Fields(SourceRegisters(rs1=(bits("y", 0),), rs2=(bits("b", 0),)), scope="STEP")
+    first, second = panel_pair(addresses, pitches)
+    assert tuple(map(str, first)) == ("BASE.z", "STEP.y")
+    assert tuple(map(str, second)) == ("BASE.a", "STEP.b")
+    with pytest.raises(ValueError, match="single-field"):
+        panel_pair(addresses, setup)

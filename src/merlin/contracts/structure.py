@@ -28,7 +28,18 @@ def _check_software(path: Path, tree: ast.Module, prefix: str) -> None:
     if len(declarations) != 1 or declarations[0].name != prefix + "Software":
         raise ValueError(f"{path}: expected one {prefix}Software declaration")
     node = declarations[0]
-    bases = [ast.unparse(b) for b in node.bases]
+    # A qualified name must resolve to the same public module as a direct import.
+    modules = {
+        a.asname or a.name for n in tree.body if isinstance(n, ast.ImportFrom)
+        and not n.level and n.module == "merlin.contracts" for a in n.names if a.name == "architecture"
+    }
+
+    def section_type(expr: ast.expr) -> str:
+        if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and expr.value.id in modules:
+            return expr.attr
+        return ast.unparse(expr)
+
+    parent = node.bases[0] if len(node.bases) == 1 else None
     parameters = f"[{prefix}Config, {prefix}ISA]"
     forms = {
         "Architecture": SECTIONS,
@@ -37,16 +48,17 @@ def _check_software(path: Path, tree: ast.Module, prefix: str) -> None:
         "PacketArchitecture": REGISTER_SECTIONS,
         "LaneArchitecture": ("lanes",),
     }
-    base = next((name for name in forms if bases == [name + parameters]), None)
-    if base is None:
+    if (not isinstance(parent, ast.Subscript) or section_type(parent.value) not in forms
+            or ast.unparse(parent.slice) != f"({prefix}Config, {prefix}ISA)"):
         raise ValueError(f"{path}: expected {prefix}Software(Architecture{parameters}) or a supported architecture family")
+    base = section_type(parent.value)
     sections = forms[base]
     direct = base in ("LaneArchitecture", "RegisterArchitecture")
     imports = {
         a.name for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == "merlin.contracts.architecture"
         for a in n.names if not a.asname
     }
-    if base not in imports:
+    if not isinstance(parent.value, ast.Attribute) and base not in imports:
         raise ValueError(f"{path}: import {base} from merlin.contracts.architecture")
     keys: tuple[str, ...] = ("name", "unresolved", "port") if direct else ("name", "unresolved")
     engine = _assignment(node, "engine")
@@ -89,7 +101,7 @@ def _check_software(path: Path, tree: ast.Module, prefix: str) -> None:
         matches = [m for m in methods if m.name == name]
         result = "Dataflow" if name == "dataflow" else name.title()
         if (len(matches) != 1 or matches[0].decorator_list or ast.unparse(matches[0].args) != "self"
-                or not matches[0].returns or ast.unparse(matches[0].returns) not in
+                or not matches[0].returns or section_type(matches[0].returns) not in
                 ((result, "None") if name == "dataflow" else (result,))):
             raise ValueError(f"{path}:{node.lineno}: expected def {name}(self) -> {result}")
     if (tuple(m.name for m in methods[:len(sections)]) != sections

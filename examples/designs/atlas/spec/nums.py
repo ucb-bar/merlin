@@ -5,11 +5,11 @@ from typing import Annotated
 
 from merlin.contracts import signed, unsigned
 from merlin.contracts.formulas import Formula, maximum, minimum, select
+from merlin.contracts.numerics import declarations as fmt
 from merlin.contracts.numerics import numerical_contract
 from merlin.contracts.numerics.arithmetic import word_equation
 from merlin.contracts.numerics.declarations import (
     BF16_LUT,
-    Float,
     external_reduction,
     lane,
     lane_function,
@@ -24,12 +24,9 @@ from merlin.contracts.numerics.rows import (
 )
 from merlin.contracts.views import Numerics, Record
 
-from .config import CONFIG, TILE
+from .config import CONFIG, IMAGE, TILE
 
-E4M3 = Float(e=4, m=3, name="fp8.e4m3.raw")
-FP32 = Float(e=8, m=23, name="fp32.raw")
-BF16 = Float(e=8, m=7, name="bf16.raw")
-
+E4M3, BF16, FP32 = fmt.E4M3, fmt.BF16, fmt.FP32
 SYSTOLIC = "fp8_bf16_systolic"
 TREE = "anchored_dot"
 EXPONENT = signed(32)
@@ -82,12 +79,15 @@ class AtlasMath:
         return DOT.anchored_sum(instruction_k=self.tile, headroom_bits=headroom, wrap_bits=width, version=47)
 
 
-Byte = Annotated[Formula, unsigned(8)]
-Word = Annotated[Formula, unsigned(16)]
+Byte = Annotated[Formula, unsigned(E4M3.bits)]
+Word = Annotated[Formula, unsigned(BF16.bits)]
 Exponent = Annotated[Formula, EXPONENT]
 
 
 # Magnitudes exclude the sign. The exponent field of all ones marks BF16 specials.
+FP8_SIGN = 1 << (E4M3.bits - 1)
+BF16_SIGN = 1 << (BF16.bits - 1)
+SIGN_SHIFT = BF16.bits - E4M3.bits
 BF16_SPECIAL = (1 << BF16.exponent_bits) - 1
 BF16_UNIT = 1 << BF16.fraction_bits
 BF16_INFINITY = BF16_SPECIAL * BF16_UNIT
@@ -97,7 +97,7 @@ FP8_UNIT = 1 << E4M3.fraction_bits
 
 @word_equation
 def relu(x: Word) -> Word:
-    return select(x >= 0x8000, 0, x)
+    return select(x >= BF16_SIGN, 0, x)
 
 
 def _pack(x: Formula, scale: Formula, *, keep_480: bool = False) -> Formula:
@@ -118,7 +118,7 @@ def _pack(x: Formula, scale: Formula, *, keep_480: bool = False) -> Formula:
     nan = special & (BF16.fraction(x) != 0)
     underflow = (exponent != BF16_SPECIAL) & (biased < 1)
     zero = (exponent == 0) | nan | underflow
-    sign = (x >> 8) & 0x80
+    sign = (x >> SIGN_SHIFT) & FP8_SIGN
     magnitude = select(special, DOT.max_code, finite)
     return select(zero, 0, sign | magnitude)
 
@@ -135,7 +135,7 @@ def narrow(x: Word, code: Byte) -> Byte:
 
 @word_equation
 def unpack(x: Byte, code: Byte) -> Word:
-    sign = (x & 0x80) * 256
+    sign = (x & FP8_SIGN) * (1 << SIGN_SHIFT)
     exponent, fraction = E4M3.exponent(x), E4M3.fraction(x)
     biased = exponent - E4M3.bias + minimum(code, E8M0_MAX_FINITE)
     nan = (exponent == FP8_MAX_EXP) & (fraction == FP8_UNIT - 1)
@@ -154,7 +154,7 @@ def pack_scaled(x: Word, exponent: Exponent) -> Byte:
 @word_equation
 def exponent(x: Word) -> Exponent:
     """Find the leading one. Ignore zero, infinity and NaN in maximum reductions."""
-    magnitude, field = x & 0x7fff, BF16.exponent(x)
+    magnitude, field = x & (BF16_SIGN - 1), BF16.exponent(x)
     leading = field + BF16.fraction_bits
     for bit in range(BF16.fraction_bits, 0, -1):
         leading = select(magnitude < 1 << bit, bit, leading)
@@ -246,7 +246,7 @@ ROW_EQUATIONS = (phase, EXP.sigmoid, EXP.silu, GELU.gelu_tanh, residual_add,
 def numerics(tile: int = CONFIG.tile) -> Numerics:
     math = AtlasMath(tile)
     return numerical_contract(
-        "atlas",
+        IMAGE.namespace,
         formats={
             "operand": E4M3, "partial_sum": BF16, "accumulator": BF16,
             "result": BF16, "exponent": EXPONENT,

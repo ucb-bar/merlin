@@ -4,8 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from ..formulas import Formula, all_of, any_of, ceil_div, maximum, minimum, negate
+from ..formulas import (
+    Formula,
+    Symbols,
+    all_of,
+    any_of,
+    ceil_div,
+    maximum,
+    minimum,
+    negate,
+)
 from ..views import Record
 from .effects import footprint
 from .equations import (
@@ -21,8 +31,13 @@ from .equations import (
     Window,
     walk,
 )
+from .matrix import TileDMA
+from .sequence import Stage
 from .spatial import FilterTile, SpatialTile, WindowAxis
 from .traversal import ProductStages
+
+if TYPE_CHECKING:
+    from .host_interface import InterleavedStore
 
 
 def clipped_span(axis: WindowAxis, stride: Formula, dilation: Formula) -> Formula:
@@ -58,6 +73,12 @@ class Raster:
     @property
     def tail(self) -> Formula:
         return self.tile.columns % self.pixels
+
+    def fits_rows(self, capacity: Formula) -> Formula:
+        """A dense accumulator row starts on a pixel group boundary, except for a single row."""
+        t = self.tile
+        rows = t.batches * t.rows * ceil_div(t.channels, self.channels)
+        return all_of(any_of(rows == 1, self.tail == 0), rows * t.columns <= capacity)
 
     @property
     def last(self) -> Bytes:
@@ -324,3 +345,87 @@ class RasterProduct:
                 self.raster.last.value < self.offset_limit,
             ),
         )
+
+
+@dataclass(frozen=True)
+class ChannelsLast(RasterProduct):
+    """NHWC activations and results, HWIO filters, and a bias per output channel.
+
+    All intermediate names belong to the traversal. Register fields enter only
+    through bind(), in tensor order. Pixel and channel group sizes are independent.
+    """
+
+    pitches: tuple[Formula, Formula, Formula]
+
+    @classmethod
+    def square(cls, dma: TileDMA, *, pitches: tuple[Formula, Formula, Formula]) -> ChannelsLast:
+        """Both operands and the output share the array width and address generator."""
+        v = Symbols()
+        return cls.tiled(
+            pitches=pitches, pixels=v.DIM, channels=v.DIM, element=Bytes(dma.element),
+            address_limit=dma.loop_end, offset_limit=dma.offset_limit,
+        )
+
+    @classmethod
+    def tiled(
+        cls, *, pixels: Formula, channels: Formula | tuple[Formula, Formula], element: Bytes,
+        pitches: tuple[Formula, Formula, Formula],
+        address_limit: Formula, offset_limit: Formula,
+    ) -> ChannelsLast:
+        """Pitches for input, filter and result are counted in bytes."""
+        if len(set(map(str, pitches))) != 3 or not all(str(p).isidentifier() for p in pitches):
+            raise ValueError("expected three named pitch ports")
+        # A square array has the same input and output channel grouping.
+        depth, columns = channels if isinstance(channels, tuple) else (channels, channels)
+        _, weights, output = pitches
+        v = Symbols()
+        raster = Raster(SpatialTile(v.batches, v.orows, v.ocols, v.pochs), (v.out_rows, v.out_cols),
+                        Bytes(output), pixels=pixels, channels=columns)
+        filters = FilterSweep(FilterTile(v.krows, v.kcols, v.kchs, v.pochs),
+                              (v.kernel_dim, v.in_channels, weights), element, lanes=depth)
+        return cls(raster, filters, v.input, v.weights, v.bias, v.output, address_limit, offset_limit, pitches)
+
+    def bind(
+        self, *, image: tuple[Formula, Formula, Formula, Formula], result: tuple[Formula, Formula, Formula],
+        tile: tuple[Formula, Formula, Formula, Formula], reduction: tuple[Formula, Formula, Formula],
+        kernel: Formula, stride: Formula, padding: Formula, pitches: tuple[Formula, Formula, Formula],
+        bias_activation: tuple[Formula, Formula], filter_output: tuple[Formula, Formula],
+    ) -> LoopInputs:
+        bias, activation = bias_activation
+        weights, output = filter_output
+        n, h, w, c = image
+        rows, cols, outputs = result
+        return self.inputs(
+            batch_size=n, in_rows=h, in_cols=w, in_channels=c,
+            out_rows=rows, out_cols=cols, out_channels=outputs,
+            kernel_dim=kernel, stride=stride, padding=padding, tile=tile, reduction=reduction,
+            activation=activation, weights=weights, bias=bias, output=output,
+            strides=dict(zip(map(str, self.pitches), pitches, strict=True)),
+        )
+
+    def filter_stationary(
+        self, stages: ProductStages, *, taps: Formula, dilation: Formula,
+        vertical: tuple[Formula, Formula], horizontal: tuple[Formula, Formula],
+        commands: tuple[str, ...], contiguous: Formula, depthwise: Formula, use_bias: Formula,
+        output: InterleavedStore,
+    ) -> Stage:
+        """Hold each filter group across the raster. Fetch and issue use the same burst widths."""
+        v = Symbols()
+        name, seed, store, configure = commands
+        columns, width = v.block_len * v.DIM, v.block_len_acc * v.DIM
+        window = self.window(stride=v.stride, dilation=dilation, vertical=vertical, horizontal=horizontal)
+        visits, counts = self.stationary(
+            stages, taps=(v.pixels_per_row_eff, taps),
+            load=(name, v.weight_och_step, columns, v.weight_loads), seed=(seed, v.bias_och_step, width),
+            groups=v.new_weights, products=v.matmuls, remainder=v.last_pixels, store=store, configure=configure,
+        )
+        reads = self.read(
+            window.shape, (v.in_rows, v.in_cols, self.pitches[0]), contiguous=contiguous,
+            depthwise=depthwise, outputs=columns, bias_bytes=Bytes(v.acc_bytes), use_bias=use_bias,
+        )
+        writes = self.write(
+            output.rows.port(v.paired, v.apart), output.sideband.write(output.emit),
+            remainder=v.last_pixels, requires=output.requires,
+        )
+        return Stage(equations=Equations(output.direct, window.equations, output.dma.bursts, visits),
+                     counts=counts, reads=reads, writes=writes)

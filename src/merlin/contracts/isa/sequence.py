@@ -87,7 +87,7 @@ class Stage:
                 raise ValueError("expected a footprint with explicit regions")
 
 
-class Sequencer(ABC):
+class Schedule(ABC):
     """A sequencer samples its own setup registers. Only silicon-defined behavior belongs here.
 
     Keep internal command counts independent of host traffic. A command with
@@ -104,6 +104,13 @@ class Sequencer(ABC):
     overwrites: ClassVar[Mapping[str, Scalar]]
     constants: ClassVar[Equations]
 
+    def __init_subclass__(cls, *, command: str | None = None, source: str | None = None) -> None:
+        super().__init_subclass__()
+        if command is not None or source is not None:
+            if not command or not command.isidentifier() or not source or not source.strip():
+                raise ValueError("name the launch and the hardware that issues it together")
+            cls.command, cls.source = command, source
+
     def __init__(self, isa: InstructionCatalog, *, products: ProductStages | None = None) -> None:
         self._isa = isa
         self._products = products
@@ -115,6 +122,11 @@ class Sequencer(ABC):
             raise ValueError("sequence has no bound product stages")
         return self._products
 
+    def issued(self, *commands: str) -> tuple[str, ...]:
+        """Internal command counts use the same physical names as direct issue."""
+        aliases = {name: rtl for rtl, name in self._isa.aliases.items()}
+        return tuple(aliases.get(self._isa[name].name, name) for name in commands)
+
     def load_port(self, command: str) -> LoadPort:
         """Resolve an explicit load's pitch and retained fields inside a sequencer."""
         return LoadPort.resolve(self._isa, command)
@@ -123,15 +135,14 @@ class Sequencer(ABC):
         return tuple(self.load_port(command) for command in commands)
 
     @abstractmethod
-    def inputs(self) -> LoopInputs: ...
-
-    @abstractmethod
-    def stages(self) -> tuple[Stage, ...]: ...
+    def schedule(self, registers: Registers) -> tuple[LoopInputs, Stage | tuple[Stage, ...]]:
+        """Sample this launch's registers and issue its stages in dependency order."""
 
     def expand(self) -> Launch:
         if not self.source or not isinstance(self.when, Formula):
             raise ValueError("expected a sourced sequence and a symbolic launch guard")
-        stages = self.stages()
+        inputs, sequence = self.schedule(self.registers)
+        stages = (sequence,) if isinstance(sequence, Stage) else sequence
         # Never flatten different guards or silently turn an omitted effect into no traffic.
         reads = [s.reads for s in stages if s.reads is not None]
         writes = [s.writes for s in stages if s.writes is not None]
@@ -152,7 +163,7 @@ class Sequencer(ABC):
             write = {**write, "requires": checked(write.get("requires"))}
         return Launch(
             source=self.source, local_rows=rows, product_when=self.product_when,
-            inputs=self.inputs(),
+            inputs=inputs,
             constants=dict(self.constants),
             equations=(Equations(*(s.equations for s in stages)),),
             when=when,
@@ -160,6 +171,19 @@ class Sequencer(ABC):
             overwrites=dict(self.overwrites),
             reads=read, writes=write,
         )
+
+
+class Sequencer(Schedule):
+    """Separate input binding and issue when the two use different register groups."""
+
+    @abstractmethod
+    def inputs(self) -> LoopInputs: ...
+
+    @abstractmethod
+    def stages(self) -> Stage | tuple[Stage, ...]: ...
+
+    def schedule(self, registers: Registers) -> tuple[LoopInputs, Stage | tuple[Stage, ...]]:
+        return self.inputs(), self.stages()
 
 
 class Sequence(Sequencer):

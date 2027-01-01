@@ -75,6 +75,8 @@ Writing each file:
 - [Check memory shared between hardware threads](03-check-a-design-against-hardware/check-memory-shared-between-hardware-threads.md)
 - [Check loads into memory in use](03-check-a-design-against-hardware/check-loads-into-memory-in-use.md)
 - [Check memory ranges of a sequencer](03-check-a-design-against-hardware/check-memory-ranges-of-a-sequencer.md)
+- [Replay resident products](03-check-a-design-against-hardware/replay-resident-products.md)
+- [Check row issue order](03-check-a-design-against-hardware/check-row-issue-order.md)
 - [Check operands held in vector registers](03-check-a-design-against-hardware/check-operands-held-in-vector-registers.md)
 
 ### 04 · [Derive tests and proofs](04-derive-tests-and-proofs/README.md)

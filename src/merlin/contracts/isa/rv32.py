@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import overload
 
 from ..indexed import Equation
@@ -305,9 +306,13 @@ class RV32Arithmetic:
             ("OR", 6, 0x00), ("AND", 7, 0x00),
         )
     })
-    immediate = alu.derive(RV32I.immediate_alu, "funct3", ADDI="ADD", SLTI="SLT", SLTIU="SLTU",
-                           XORI="XOR", ORI="OR", ANDI="AND")
-    shift = alu.derive(RV32I.shift, "funct3", "funct7", SLLI="SLL", SRLI="SRL", SRAI="SRA")
+    immediate_ops = MappingProxyType({
+        "ADDI": "ADD", "SLTI": "SLT", "SLTIU": "SLTU", "XORI": "XOR", "ORI": "OR", "ANDI": "AND",
+    })
+    shift_ops = MappingProxyType({"SLLI": "SLL", "SRLI": "SRL", "SRAI": "SRA"})
+    immediate = alu.derive(RV32I.immediate_alu, "funct3", **immediate_ops)
+    shift = alu.derive(RV32I.shift, "funct3", "funct7", **shift_ops)
+
 
 class RV32Core(RV32Arithmetic):
     """Standard RV32 integer, upper immediate, fence, trap and Zicsr words."""

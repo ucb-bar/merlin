@@ -37,6 +37,12 @@ class Platform:
     peripheral_clock: str = "core"
     system_clock: str = "core"
     monitors: bool = True
+    # Obligations at the system boundary, even when the scalar core has halted.
+    visibility: ClassVar[str] = (
+        "Bind the DRAM aperture, cache visibility and bus response guarantees or error "
+        "recovery. Drain DMA before reset or isolate all pre-reset responses, including "
+        "on the reset edge."
+    )
 
 
 PLATFORM = Platform()
@@ -87,6 +93,8 @@ class AtlasConfig:
             raise ValueError("tree pipeline cuts must be distinct positions from 0 through 3")
         if type(self.dma_outstanding) is not int or self.dma_outstanding > 1 << PLATFORM.system_source_bits:
             raise ValueError("outstanding DMA requests exceed the TileLink source IDs")
+        if self.vmem.row_bytes != PLATFORM.system_bytes:
+            raise ValueError("DMA needs exactly one transfer beat per VMEM line")
         if self.vmem_bank_bytes < self.vmem.row_bytes or self.vmem_bank_bytes & (self.vmem_bank_bytes - 1):
             raise ValueError("a VMEM bank holds a power-of-two number of bytes and at least one line")
         self.geometry()  # Check physical bank and link dimensions at construction.

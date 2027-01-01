@@ -31,6 +31,12 @@ class AddressTable:
             raise ValueError("expected an explicitly partitioned address word")
         validate_modes([self._mode()])
 
+    def strides(self, *axes: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+        """Pair each loop count with column_axis stride fields in physical column order."""
+        if len(set(axes)) != len(axes) or any(not axis.isidentifier() for axis in axes):
+            raise ValueError("expected distinct loop names")
+        return tuple((axis, tuple(f"{col.name}_{axis}" for col in self.columns)) for axis in axes)
+
     def _mode(self) -> Record:
         mode = {"id": "addresses", "encoding": "word", "width": self.width, "priority": 0,
                 "mask": 0, "match": 0, "operands": [f.record() for f in self.columns]}

@@ -44,6 +44,8 @@ $ jq -c '.checks, .minimum_tile_storage' "$OUT/three-panels/test.json"
 14. [Check memory shared between hardware threads](check-memory-shared-between-hardware-threads.md)
 15. [Check loads into memory in use](check-loads-into-memory-in-use.md)
 16. [Check memory ranges of a sequencer](check-memory-ranges-of-a-sequencer.md)
-17. [Check operands held in vector registers](check-operands-held-in-vector-registers.md)
+17. [Replay resident products](replay-resident-products.md)
+18. [Check row issue order](check-row-issue-order.md)
+19. [Check operands held in vector registers](check-operands-held-in-vector-registers.md)
 
 Next: [Compare a design with elaborated RTL](compare-a-design-with-elaborated-rtl.md)

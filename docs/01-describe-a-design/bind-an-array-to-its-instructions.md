@@ -1,28 +1,19 @@
 # Bind an array to its instructions
 
-A mapping binds a numerical equation to instructions and storage.
-The array supplies the **tile dimensions**, stationary operand and arithmetic.
-The row port supplies the instruction steps and readouts.
+Start with one tile of [Gemmini](../../examples/designs/gemmini/spec/sw.py).
+The program names a destination and a weight tile with `PRELOAD`.
+A compute instruction can replace the weights or reuse them.
 
-When migrating a spec, pass a product to `PreloadedRows.mapping` and
-`RegisterProducts.unit` in place of the separate `tile` and `equation`
-arguments. `MatrixEngine.bind` also takes a product in place of `tile` and
-`math`. For a rectangular tile or an unspecified organization, use
-`MatrixProduct(tile=(m, n, k), arithmetic=rule)`.
+`preloaded` binds that instruction pair to a square array. It takes the
+tile dimensions from the mesh registers and the result width from the
+accumulator. The matrix arithmetic, the accumulate flag and any vector
+operations on the same rows are choices for the architect.
 
 ```python
-def compute(self) -> Compute:
-    array = SystolicArray(tile=self.cfg.mesh_dim, arithmetic=MATRIX, stationary="rhs")
-    scratchpad = self.memory["scratchpad"]
-    accumulator = self.memory["accumulator"]
-    rows = self.rows
-    matmul = rows.mapping(
-        "matmul", product=array, registers=self.isa.mesh,
-        operand=scratchpad, accumulator=accumulator, accumulate="accumulate_destination",
-        result=signed_result(Accumulator.bits), readout=rows.raw,
+def compute(self) -> hw.Compute:
+    return self.preloaded(
+        "matmul", MATRIX, rows=self.rows, registers=self.isa.mesh, accumulate="accumulate_destination", vector=LANES,
     )
-    vector = VectorUnit.local(accumulator, *LANES)
-    return Compute((matmul,), vector, readouts={matmul.name: rows.scaled(matmul)})
 ```
 
 [MX-Gemmini](../../examples/designs/mx_gemmini/spec/sw.py) binds three
@@ -31,20 +22,24 @@ respective packing factors and reduce one scale block. Only the lookup
 mode needs the two extra codebook settings.
 
 ```python
-def compute(self) -> Compute:
-    array = BlockScaledArray(tile=self.cfg.dim, block=SCALE_BLOCK, packing=(2, 2))
-    loop = self.matrix_port()
-    fp8 = loop.bind("projection", array.native(nums.FP8_PRODUCT), retained=("rhs",))
-    if not self.cfg.mixed_products:
-        return Compute((fp8,))
-
-    fp4 = loop.bind("matmul_fp4", array.packed(nums.FP4_PRODUCT))
-    fp6 = loop.bind(
-        "matmul_fp6_lut", array.packed(nums.LUT_PRODUCT),
-        state={"load_activation_codebooks": self.isa["MX_LOAD_LUT"]},
-        settings=self.isa.matrix.settings("bind_weight_codebooks"),
+def compute(self) -> hw.Compute:
+    isa = self.isa
+    return self.sequenced(
+        MatrixLoop.command, result=hw.result(BF16, FP32), state={"configure": isa["CONFIG"]},
+        settings=isa.scales | isa.panels,
+    ).scaled(
+        isa.modes, tile=self.cfg.dim, windows=self.cfg.windows, direct_retains=("rhs",),
+        names={FP8_SINGLE: "projection", nums.FP4_QUAD: "matmul_fp4", nums.FP6_LUT: "matmul_fp6_lut"},
+        table_state={"load_activation_codebooks": isa["MX_LOAD_LUT"]}, table_settings=isa.luts,
     )
-    return Compute((fp8, fp4, fp6))
 ```
+
+`isa.modes` supplies the products that the selected mesh can execute.
+The names in `sw.py` tell a program how to request each product. Adding
+a name alone cannot enable a product. A lookup product also needs its
+table inputs. A direct product can retain a weight tile between launches.
+
+For a rectangular array use `MatrixProduct(tile=(m, n, k), arithmetic=rule)`
+with an explicit mapping.
 
 Next → [Declare engines and paths](declare-engines-and-paths.md)

@@ -17,6 +17,7 @@ from merlin.contracts.controllers import (
     PitchedPlane,
     RowBuffer,
     Rows,
+    Schedule,
     Sequencer,
     Stage,
     TileGrid,
@@ -160,6 +161,19 @@ def test_stages_reject_ambiguous_or_missing_effects():
         Stage(reads={})
     with pytest.raises(ValueError, match="two port groups"):
         LoopInputs.panels({"n": v.n}, src=(v.base, v.pitch), src_stride=v.stride)
+    class Stream(Schedule, command="GO", source="Other"):
+        constants = Equations()
+        when = v.n > 0
+        overwrites = invalidates()
+
+        def schedule(self, r):
+            return LoopInputs.panels({"n": r.size.length}), Stage(reads=footprint(), writes=footprint())
+
+    assert str(Stream(isa).expand().inputs.values["n"]) == "SIZE.length"
+    with pytest.raises(ValueError, match="hardware"):
+        class Incomplete(Stream, command="NEW"):
+            pass
+
     scan = Scan(isa)
     launch = scan.expand()
     assert str(launch.inputs.strides["src_stride"]) == "SIZE.step"

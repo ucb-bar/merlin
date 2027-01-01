@@ -9,65 +9,51 @@ weights or read them. The binder checks those effects against the same tile
 and resolves the physical signals from the encoding. The order in a list
 cannot select which operation replaces the weights.
 
-```python
-stages=ctrl.ProductStages.resident(self.isa, "PRELOAD"),
-```
+Both designs ask the instruction catalog for the product stages with
+`ctrl.ProductStages.resident(isa, "PRELOAD")`.
 
-In [Gemmini](../../examples/designs/gemmini/spec/sw.py), the expression
-determines the traversal. A spans I and K, B spans K and J, and the seed
-D and destination C span I and J. The launch bounds count tiles.
-
-```python
-A = lhs.via(MVIN, transpose=v.transpose_a)
-B = rhs.via(MVIN2, transpose=v.transpose_b, trim=False)
-D = bias.via(MVIN3, spacing=narrow_if(v.low_d))
-C = out.via(MVOUT, full=v.full_c)
-
-product = C.write(A @ B + D)
-```
-
-The grid binds the loop bounds, tail padding and DMA limits once. Each
-panel supplies a base address, **tile stride** and skip bit. The load command
-selects a configuration bank, which supplies the pitch and any width bit.
+For Gemmini the loop bounds count tiles. A spans I and K, B spans K and
+J, and the seed D and destination C span I and J. Each source register
+pair carries two bases or two strides in the order declared by the ISA.
 
 ```python
 loop = self.isa.registers("LOOP_WS")
 bounds = loop.bounds
-grid = MatrixLayout(
-    widths=WIDTH, tile=self.cfg.mesh_dim, offset_bits=OFFSET_BITS, burst_bytes=self.cfg.dma.max_bytes,
+grid = ctrl.MatrixLayout(
+    widths=self.widths, tile=self.cfg.mesh_dim, offset_bits=OFFSET_BITS, burst_bytes=self.cfg.dma.max_bytes,
     bounds={"i": bounds.max_i, "j": bounds.max_j, "k": bounds.max_k},
     padding=(bounds.pad_i, bounds.pad_j, bounds.pad_k),
 )
-ab, dc = loop.operands, loop.result
-inputs, outputs = loop.operand_strides, loop.result_stride
-lhs  = grid.input("A", ab.a_address, inputs.a_stride, v.skip_load_a)
-rhs  = grid.input("B", ab.b_address, inputs.b_stride, v.skip_load_b)
-bias = grid.input("D", dc.d_address, outputs.d_stride, v.skip_load_d, narrow_when="shrink")
-out  = grid.output("C", dc.c_address, outputs.c_stride, v.skip_store)
-
-rows = self.rows
-MVIN, MVIN2, MVIN3 = rows.load_ports("MVIN", "MVIN2", "MVIN3")
-MVOUT = rows.store_pitch
+lhs, rhs = ctrl.panel_pair(loop.operands, loop.operand_strides)
+seed, out = ctrl.panel_pair(loop.result, loop.result_stride)
+MVIN, MVIN2, MVIN3 = self.rows.load_ports("MVIN", "MVIN2", "MVIN3")
+A = grid.input("A", *lhs, v.skip_load_a).via(MVIN, transpose=v.transpose_a)
+B = grid.input("B", *rhs, v.skip_load_b).via(MVIN2, transpose=v.transpose_b, trim=False)
+bias = grid.input("D", *seed, v.skip_load_d, narrow_when="shrink")
+D = bias.via(MVIN3, spacing=self.widths.narrow_if(v.low_d))
+C = grid.output("C", *out, v.skip_store).via(self.rows.store_pitch, full=v.full_c)
+product = C.write(A @ B + D)
 ```
 
-The two widths come from the element and accumulator types in `nums.py`.
+The element and accumulator types determine both widths. For D,
+`shrink` controls how many bytes the load reads per element and `low_d`
+controls the spacing between elements. For B, `trim=False` keeps the
+final group of rows intact even when K has padding.
 
-```python
-WIDTH = ElementWidths(Element.bits, Accumulator.bits)
-narrow_if = WIDTH.narrow_if
-```
-
-For D, `shrink` controls how many bytes the load reads per element.
-`low_d` controls the spacing between elements. For B, `trim=False` keeps
-the final group of rows intact even when K has padding.
+`product.fits_partition` checks that each in-flight launch fits its
+share of the scratchpad and accumulator. The two storage limits come
+from the selected configuration.
 
 ## Convolution
 
-Both matrix designs bind the same six setup words in the same order.
+The six setup words have the same roles on both arrays. Gemmini
+unpacks the last two by source register order.
 
 ```python
-image, tile, kernel = loop.image, loop.tile, loop.kernel
-layout, inputs, outputs = loop.strides, loop.inputs, loop.outputs
+loop = self.isa.registers("LOOP_CONV_WS")
+image, tile, kernel, layout = loop.image, loop.tile, loop.kernel, loop.strides
+bias, source = ctrl.register_pair(loop.inputs)
+weights, destination = ctrl.register_pair(loop.outputs)
 ```
 
 The [Gemmini loop](../../examples/designs/gemmini/spec/sw.py) describes

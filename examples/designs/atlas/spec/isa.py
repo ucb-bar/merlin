@@ -240,7 +240,7 @@ class AtlasISA(InstructionCatalog):
             VTRPOSE_XLU = packed_dst.write(lanes("transpose", packed_src), "Transpose an FP8 tile.")
 
         self.vector_operations = self.tile_equations(
-            Vector, enc.binary, enc.unary, enc.pack, enc.unpack, enc.fill_pair, enc.fill_single, numerics=DIRECT,
+            Vector, enc.binary, *enc.unary_words, *enc.fills, numerics=DIRECT,
         )
         self.permutations = self.tile_equations(Permutations, self.encoding.transpose, numerics=DIRECT)
 

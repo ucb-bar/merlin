@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from merlin.contracts.hardware.bank_ports import RowWriters
 from merlin.contracts.hardware.configuration import DMA, RTL
 from merlin.contracts.hardware.geometry import Geometry
 from merlin.contracts.hardware.images import BlockImage
@@ -26,6 +27,7 @@ MODEL = "tiny"
 # The scale block counts elements. DMA widths and alignments count bytes.
 SCALE_BLOCK = 32
 ACCUMULATOR_LANE_BYTES = 8
+ACCUMULATOR_GROUP = 2  # MxGeom.numChunks. Each 64-bit entry holds a 2 × 2 tile of BF16.
 CONV_SLOTS = 2
 SCALE_DMA_BYTES = 32
 HOST_DMA = DMA(max_bytes=64, address_bits=40, beat_bytes=64, aligned_to=1)
@@ -35,7 +37,9 @@ PHYSICAL_BITS = 32
 OFFSET_BITS = 32
 SCALE_WORD_BYTES = 8
 RESULT_BITS = 16
-VPU_UNITS = 2
+# A queue per unit, with one write per bank. The fused operation adds a fifth stage.
+VPU_WRITERS = RowWriters("VPU_EXEC", "scratchpad", units=2, depth=8, stall_at=4, in_flight=5, interlock_read_banks=True)
+VISIBILITY = "Fence before host observation. Bind the selected MX hardware and platform completion event."
 
 XLEN = 64
 ROCC_OPCODE = 0x7B
@@ -73,7 +77,11 @@ class MxGemminiConfig:
     @property
     def accumulator_entries(self) -> int:
         # MxGeom.R keeps at least half a scale block of entries in a physical word.
-        return max(self.dim, SCALE_BLOCK // 2)
+        return max(self.dim, SCALE_BLOCK // ACCUMULATOR_GROUP)
+
+    @property
+    def result_columns(self) -> int:
+        return ACCUMULATOR_GROUP * self.accumulator_entries
 
     @property
     def accumulator(self) -> BankedMemory:
@@ -119,7 +127,8 @@ class MxGemminiConfig:
     def windows(self) -> ProductWindows:
         # LoopMatmul and ExecuteController share four quadrants of each result panel.
         panels = ResultPanels(
-            rows=2 * self.dim, columns=2 * self.accumulator_entries, rows_per_word=2,
+            rows=ACCUMULATOR_GROUP * self.dim, columns=self.result_columns,
+            rows_per_word=ACCUMULATOR_GROUP,
             full_column_groups=self.dim < self.accumulator_entries,
         )
         return ProductWindows(
@@ -163,6 +172,12 @@ if CIRCT.commands != (f"{CIRCT.top}:{HOST.port}_*",):
     raise ValueError("extractor pin must match the host command bus")
 
 RTL_SOURCES = Sources(CIRCT.name, "6ef699ba", "src/main/scala/gemmini")
+
+
+def controller(unit: str) -> str:
+    return f"{unit}.scala (gemmini {RTL_SOURCES.revision})"
+
+
 ISSUE = RTL_SOURCES.cite(
     "One ready grant per queue, subject to downstream readiness and dependencies",
     lines("ReservationStation.scala", (618, 646)),
@@ -199,7 +214,7 @@ def select_vpu(cfg: MxGemminiConfig, profile: Record) -> Selection:
     )
     units = resources.resource_count("vpu_config", "units")
     lanes = resources.resource_count("vpu_config", "lanes")
-    if units != VPU_UNITS or lanes != scratchpad.lanes(RESULT_BITS) or not storage:
+    if units != VPU_WRITERS.units or lanes != scratchpad.lanes(RESULT_BITS) or not storage:
         raise ValueError("MX VPU profile and selected design disagree on storage or VPU resources")
     return selected
 

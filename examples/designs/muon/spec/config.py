@@ -25,6 +25,11 @@ class MuonConfig(Dimensions):
     issue_queue_entries: int = 8
     stack_depth: int = 8  # IPDOM entries per warp, including uniform splits.
 
+    @property
+    def rename_slots(self) -> int:
+        """Rename.scala reserves x0 and signals overflow on the final counter value."""
+        return self.physical_registers - 2
+
     def __post_init__(self) -> None:
         super().__post_init__()
         if self.threads > 32:

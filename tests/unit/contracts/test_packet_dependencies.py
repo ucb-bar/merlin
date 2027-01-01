@@ -114,6 +114,9 @@ def test_table_rejects_excessive_expansion_before_iteration() -> None:
     from merlin.contracts.isa.microcode import AddressTable, Repeat
 
     table = AddressTable(8, "big", (bits("read", 7, 4), bits("write", 3, 0)))
+    assert table.strides("depth") == (("depth", ("read_depth", "write_depth")),)
+    with pytest.raises(ValueError, match="distinct"):
+        table.strides("depth", "depth")
     assert list(table.walk(b"\x91", 0, 1, Repeat(2, (-1, 2)))) == [(9, 1), (8, 3)]
     with pytest.raises(ValueError, match="budget"):
         next(table.walk(b"\x12", 0, 1, Repeat(1 << 40, (0, 0))))

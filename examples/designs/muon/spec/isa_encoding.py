@@ -36,14 +36,9 @@ def word(opcode: int, *operands: Operand, selectors: tuple[OperandField, ...] = 
 
 class MuonEncoding(RV32Arithmetic):
     alu = Commands(word(0x33, rd, rs1, rs2, selectors=(f3, f7)), RV32Arithmetic.alu.selectors)
-    immediate = alu.derive(
-        word(0x13, rd, rs1, imm, selectors=(f3,)), "funct3",
-        ADDI="ADD", SLTI="SLT", SLTIU="SLTU", XORI="XOR", ORI="OR", ANDI="AND",
-    )
-    shift = alu.derive(
-        word(0x13, rd, rs1, bits("shift", 40, 36), selectors=(f3, f7)),
-        "funct3", "funct7", SLLI="SLL", SRLI="SRL", SRAI="SRA",
-    )
+    immediate = alu.derive(word(0x13, rd, rs1, imm, selectors=(f3,)), "funct3", **RV32Arithmetic.immediate_ops)
+    shamt = bits("shift", 40, 36)
+    shift = alu.derive(word(0x13, rd, rs1, shamt, selectors=(f3, f7)), "funct3", "funct7", **RV32Arithmetic.shift_ops)
     multiply = alu.form.table(MUL=(0, 1))
 
     FP  = word(0x53, rd, rs1, rs2, selectors=(f3, f7))

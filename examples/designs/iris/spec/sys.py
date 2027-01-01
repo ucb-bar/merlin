@@ -25,10 +25,10 @@ setup = TileSetters(
 )
 words = TileEncoding(
     setup=setup,
-    update=TileWord(0xF20000F7, (slot, bits("lhs", 24, 20), bits("rhs", 19, 15))),
+    update=TileWord(0xF20000F7, (slot, bits("lhs", 24, 20), request.renamed("rhs"))),
     zero=TileWord(0x43E06057, (slot,)),
-    write_row=TileWord(0x5E006057, (bits("index", 19, 15), bits("vector", 24, 20))),
-    read_row=TileWord(0x43F06057, (bits("vector", 11, 7), bits("index", 19, 15))),
+    write_row=TileWord(0x5E006057, (request.renamed("index"), bits("vector", 24, 20))),
+    read_row=TileWord(0x43F06057, (result.renamed("vector"), request.renamed("index"))),
     selector_slot=bits("slot", 30, 29),
     discard=TileWord(0x43C06057),
 )

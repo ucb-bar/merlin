@@ -23,7 +23,7 @@ from merlin.contracts.isa.rocc import (
 from .config import CONFIG as cfg
 from .config import POOL_BITS, ROCC_OPCODE, XLEN
 
-ROW_BITS = max(1, (max(cfg.scratchpad.rows, cfg.accumulator.rows) - 1).bit_length())
+ROW_BITS = max(1, cfg.scratchpad.address_bits, cfg.accumulator.address_bits)
 COUNT_BITS = cfg.mesh_dim.bit_length()
 SCRATCHPAD_IDS = packed("b_scratchpad", "a_scratchpad", width=2, offset=16)
 
@@ -41,9 +41,7 @@ class GemminiEncoding:
             rs1=(
                 bits("dataflow", 2),
                 bits("activation", 4, 3),
-                bits("strides_only", 7),
-                bits("transpose_a", 8),
-                bits("transpose_b", 9),
+                *packed("strides_only", "transpose_a", "transpose_b", width=1, offset=7),
                 bits("a_stride", 31, 16),
                 bits("accumulator_scale_bits", 63, 32),
             ),
@@ -78,9 +76,7 @@ class GemminiEncoding:
             selector, 3,
             rs1=(
                 bits("statistics_id", 15, 8),
-                bits("activation_msb", 16),
-                bits("statistics_id_only", 17),
-                bits("constant_type", 18),
+                *packed("activation_msb", "statistics_id_only", "constant_type", width=1, offset=16),
                 bits("constant", 63, 32),
             ),
             rs2=words("qb", "qc"),
@@ -143,7 +139,7 @@ class GemminiEncoding:
         LOOP_WS_CONFIG_STRIDES_AB = Command.pair(12, "a_stride", "b_stride")
         LOOP_WS_CONFIG_STRIDES_DC = Command.pair(13, "d_stride", "c_stride")
 
-        first_bits = max(1, (cfg.scratchpad.rows - 1).bit_length())
+        first_bits = max(1, cfg.scratchpad.address_bits)
         end_bits = cfg.scratchpad.rows.bit_length()
         LOOP_WS_CONFIG_SPAD_AB = Command(
             24, description="Set local A start and exclusive B end.",

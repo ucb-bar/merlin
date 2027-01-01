@@ -29,6 +29,8 @@ PROGRAM = {
 
 
 class VtaEncoding:
+    immediate_bits = 16
+
     # LOAD selects both the destination and its issue queue.
     microcode = ("memory", 0)
     weights   = ("memory", 1)
@@ -40,7 +42,7 @@ class VtaEncoding:
         packet("STORE",  1, **MEMORY),
         packet("GEMM",   2, **PROGRAM, src_outer=INPUT, src_inner=INPUT, weight_outer=WEIGHT, weight_inner=WEIGHT),
         packet("FINISH", 3),
-        packet("ALU",    4, **PROGRAM, src_outer=ACC, src_inner=ACC, function=3, use_immediate=1, immediate_bits=16),
+        packet("ALU",    4, **PROGRAM, src_outer=ACC, src_inner=ACC, function=3, use_immediate=1, immediate_bits=immediate_bits),
     ))
 
     # Only the product consumes the third micro-op address.

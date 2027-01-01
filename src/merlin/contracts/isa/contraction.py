@@ -12,7 +12,7 @@ from ..views import Record
 from .effects import footprint
 from .equations import Address, Bytes, ConditionalTransfer, Equations, Scalar
 from .projections import LoadPort
-from .sequence import Stage
+from .sequence import Registers, Stage
 from .traversal import Bursts, ProductLoop, ProductStages, TileGrid, TilePort
 
 
@@ -311,6 +311,10 @@ class TiledProduct:
 
         if self.burst_bytes is not None and (type(self.burst_bytes) is not int or self.burst_bytes < 1):
             raise ValueError("expected a positive burst size")
+
+    def fits_partition(self, loop: Registers, *, inputs: int, sums: int) -> Formula:
+        """Every live launch occupies a disjoint partition of both stores."""
+        return self.fits(operand_rows=loop.rows_per_slot(inputs), result_rows=loop.rows_per_slot(sums))
 
     def fits(self, *, operand_rows: int, result_rows: int) -> Formula:
         """Both operand panels and the full result tile set must fit their respective partitions."""

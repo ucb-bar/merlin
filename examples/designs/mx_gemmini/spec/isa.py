@@ -3,9 +3,12 @@
 from typing import Annotated, Unpack
 
 from merlin.contracts.formulas import (
+    UNKNOWN,
+    Formula,
     Symbols,
     all_of,
     any_of,
+    bits,
     ceil_div,
     implies,
     maximum,
@@ -16,6 +19,7 @@ from merlin.contracts.formulas import (
 from merlin.contracts.isa.blocks import BlockWriter
 from merlin.contracts.isa.control import CounterAccess, QueueVacancy, TranslationFlush
 from merlin.contracts.isa.encoding import Padding
+from merlin.contracts.isa.equations import Equations
 from merlin.contracts.isa.issue_rules import Acquire, ClearFlag, LoadPlane, ProductMode
 from merlin.contracts.isa.operands import (
     HostOptions,
@@ -37,6 +41,7 @@ from merlin.contracts.isa.rocc import InstructionCatalog
 from merlin.contracts.isa.rocc_binding import Fields
 from merlin.contracts.isa.row_interface import LocalAddress
 from merlin.contracts.numerics.blocks import PackedFormat
+from merlin.contracts.programming import Step
 from merlin.contracts.views import Record
 
 from . import nums
@@ -49,8 +54,100 @@ from .config import (
     SCALE_WORD_BYTES,
     MxGemminiConfig,
 )
-from .isa_encoding import FULL_PRECISION, SKIP, VPU_OPS, MxGemminiEncoding
+from .isa_encoding import (
+    FULL_PRECISION,
+    LUT_GROUP_BITS,
+    SKIP,
+    VPU_OPS,
+    MxGemminiEncoding,
+)
 from .nums import BF16, E8M0_SCALE, FP4_QUAD, FP6_LUT, FP8_SINGLE
+
+
+class ScaleWindow:
+    """CONFIG_SCALE_MEM persists until a managed product executes. Its implicit base is zero."""
+
+    v = Symbols()
+    current = v.CONFIG_SCALE_MEM
+    layout = MxGemminiEncoding.ScaleMemory.configure
+    load = MxGemminiEncoding.ScaleMemory.load_scales
+    shape = current.i, current.j, current.k
+    group = Equations(G=bits(current.lut_log2_rows, 0, LUT_GROUP_BITS))
+    configured = Equations(scale_base=current.dram, scale_tiles_i=current.i, scale_tiles_j=current.j)
+
+    walk = Equations(configured, nums.Packing.scales)
+    preserves = all_of(negate(v.scale_managed), any_of(v.bf16, negate(current.resident)))
+    mirror = all_of(v.stores_spad, v.reuse_tiled, current.resident, v.shared, nums.Packing.mirror)
+    managed = all_of(v.scale_managed, v.executes)
+    replacement = Equations(
+        scale_base=select(managed, 0, current.dram),
+        scale_tiles_i=select(managed, layout["i"].truncate(v.I), current.i),
+        scale_tiles_j=select(managed, layout["j"].truncate(v.J), current.j),
+    )
+    selected = Equations(replacement, nums.Packing.scales)
+
+
+class Transfers:
+    """Only unpooled stores to the host have a direct row footprint."""
+
+    v = Symbols()
+    operands = ("a_format", "b_format")
+    modifiers = ("lut", "alt_format", "weight_alt_xor")
+    port = v.CONFIG_CMD.store
+    unpooled = port.pool_size == 0
+    local = all_of(negate(v.source_is_accumulator), negate(v.source_garbage), port.pool_stride == 0, unpooled)
+    load = negate(v.destination_is_accumulator), negate(v.destination_accumulate), negate(v.destination_garbage)
+    bypass = v.bf16, negate(v.full_c)
+    direct = dict.fromkeys((*modifiers, *operands, "transpose_a", "transpose_b"), 0)
+
+
+class LoopWS:
+    """State sampled by the matrix controller. A managed launch can overwrite scale and normalization state."""
+
+    v = Symbols()
+    skip = SKIP.decode()
+    progress = v.skip_stages != SKIP.mask(*SKIP.names)
+    executes = negate(skip["ex"])
+    flags = Equations(
+        Equations(kmix=v.LOOP_WS_CONFIG_KMIX, akmix=v.LOOP_WS_CONFIG_KMIX_A),
+        SKIP.decode(prefix="skip_"),
+    )
+
+    @staticmethod
+    def managed(activation_scale: Formula) -> Formula:
+        return activation_scale != 0
+
+    # A zero activation address leaves the resident scale policy unknown.
+    enables = Equations(
+        executes=negate(v.skip_ex), scale_managed=managed(v.A_scale),
+        A_scales_loaded=all_of(v.scale_managed, any_of(v.A != 0, UNKNOWN)),
+        stores_C=all_of(v.C != 0, negate(v.skip_store), negate(v.spad_only)),
+        stores_spad=all_of(negate(v.skip_store), v.spad_only),
+    )
+    issue = Equations(enables, nums.Packing.store, ScaleWindow.group)
+
+    # Loads count nonempty products. The output controller checks I and J even if K is zero.
+    active = v.I > 0, v.J > 0, v.K > 0, negate(v.resadd), negate(v.kmix), negate(v.akmix), v.store_aligned
+    launch = all_of(*active, negate(v.layernorm))
+    valid = all_of(
+        *nums.Packing.tables_valid, implies(v.loads_D, v.bias_width_matches),
+        implies(any_of(v.stores_C, v.stores_spad), v.pad_J + v.pair_pad < v.DIM),
+    )
+    updates = (
+        (ScaleWindow.current, all_of(v.executes, v.scale_managed)),
+        (v.CONFIG_CMD.norm, all_of(v.stores_C, v.layernorm)),
+    )
+    counts = Equations(CONFIG_SCALE_MEM=v.executes * v.scale_managed)
+    reuse = *active, v.executes, negate(v.scale_managed), v.B_scale == 0, *nums.Packing.no_tables
+    layernorm = any_of(v.activation == 2, v.activation == 4)
+    store = all_of(v.I > 0, v.J > 0, negate(v.resadd), negate(v.layernorm), v.store_aligned)
+    # The direct interface bypasses all three host loaders and allows only whole resident panels.
+    skip_loaders = SKIP.mask("A", "B", "D")
+    bounds = v.LOOP_WS_CONFIG_BOUNDS
+    local = all_of(
+        *active, v.spad_only, v.skip_A, v.skip_B, v.skip_D, v.executes,
+        bounds.pad_i == 0, bounds.pad_j == 0, bounds.pad_k == 0,
+    )
 
 
 class MxGemminiISA(InstructionCatalog):
@@ -182,7 +279,7 @@ class MxGemminiISA(InstructionCatalog):
         mixed = ("alt", "direct_fp6")
         self.matrix = self.sequencer(
             launch=op.LOOP_WS, slots=2,
-            progress=Symbols().skip_stages != SKIP.mask(*SKIP.names),
+            progress=LoopWS.progress,
             clear=(
                 op.LOOP_WS_CONFIG_SCALES, op.LOOP_WS_CONFIG_LUTS,
                 (op.LOOP_WS_CONFIG_KMIX, mixed), (op.LOOP_WS_CONFIG_KMIX_A, mixed),
@@ -209,8 +306,7 @@ class MxGemminiISA(InstructionCatalog):
         # LoopConv takes the mode tag from the queue head, even for stores
         # generated by an older launch. Keep operand packing stable until drain.
         self.convolution.hold_until_fence(
-            self.step("CONFIG", "execute", strides_only=0),
-            "a_format", "b_format", "lut", "alt_format", "weight_alt_xor",
+            self.step("CONFIG", "execute", strides_only=0), *Transfers.operands, *Transfers.modifiers,
         )
 
     def scratchpad_commands(self, op: MxGemminiEncoding) -> None:
@@ -265,6 +361,7 @@ class MxGemminiISA(InstructionCatalog):
 
     def lookup_tables(self, op: MxGemminiEncoding, cfg: MxGemminiConfig) -> None:
         command = self.command
+        self.lut_updates: tuple[Step, ...] = ()
         if not cfg.codebook_tables:
             reason = "This mesh has no lookup tables."
             command(op.MX_LOAD_LUT, "Load lookup tables.", availability="disabled", requirement=reason)
@@ -283,16 +380,19 @@ class MxGemminiISA(InstructionCatalog):
         command(op.MX_LUT_DISABLE, "Clear LUT mode before writing E4M3 again.")
         self.issue.on("MX_LOAD_LUT", enables="codebook_enabled")
         self.issue.on("MX_LUT_DISABLE", ClearFlag("codebook_enabled"))
-        self.convolution.hold_until_fence(self.step("MX_LOAD_LUT", gated=0))
-        self.convolution.hold_until_fence(self.step("MX_LUT_DISABLE"))
+        self.lut_updates = self.step("MX_LOAD_LUT", gated=0), self.step("MX_LUT_DISABLE")
+        for step in self.lut_updates:
+            self.convolution.hold_until_fence(step)
 
     def mixed_precision_loop(self, op: MxGemminiEncoding, cfg: MxGemminiConfig) -> None:
         loop = self.matrix
         scales = loop.setting(op.LOOP_WS_CONFIG_SCALES, port="bind_scales")
         loop.setting(op.LOOP_WS_CONFIG_SCALE_STRIDES, port="bind_scale_strides")
         luts = loop.setting(op.LOOP_WS_CONFIG_LUTS, port="bind_weight_codebooks")
+        self.scales = loop.settings("bind_scales", "bind_scale_strides")
+        self.luts = loop.settings("bind_weight_codebooks")
 
-        managed = scales.a != 0
+        managed = LoopWS.managed(scales.a)
         tables = any_of(luts.a != 0, luts.b != 0)
         loop.require(implies(tables, managed) if cfg.codebook_tables else negate(tables))
 
@@ -303,14 +403,13 @@ class MxGemminiISA(InstructionCatalog):
 
         launch = Fields(op.LOOP_WS)
         bounds = self.registers("LOOP_WS").bounds
-        skip = SKIP.decode()
-        execute = negate(skip["ex"])
+        execute = LoopWS.executes
         loop.require(implies(execute, negate(all_of(launch.transpose_a, launch.transpose_b))))
 
         # Scale DMA runs even when the product is skipped. Only a product issues CONFIG_SCALE_MEM.
         rows = bounds.k // (SCALE_BLOCK // cfg.dim)
-        loop.require(implies(managed, op.ScaleMemory.load_scales["rows"].fits(rows)))
-        window = op.ScaleMemory.configure
+        loop.require(implies(managed, ScaleWindow.load["rows"].fits(rows)))
+        window = ScaleWindow.layout
         fits = all_of(window["i"].fits(bounds.i), window["j"].fits(bounds.j), window["k"].fits(bounds.k))
         loop.require(implies(all_of(managed, execute, negate(launch.resadd)), fits))
 
@@ -323,7 +422,7 @@ class MxGemminiISA(InstructionCatalog):
         # LdA receives only the low padding bits. The B table index counts the entire K mask.
         whole_rows = bounds.pad_i % cfg.dim == 0
         loop.require(implies(mixed_a, managed))
-        loop.require(implies(all_of(mixed_a, negate(skip["A"])), all_of(whole_rows, negate(launch.transpose_a))))
+        loop.require(implies(all_of(mixed_a, negate(LoopWS.skip["A"])), all_of(whole_rows, negate(launch.transpose_a))))
         loop.require(implies(mixed_b, popcount(mask.low64) + popcount(mask.high64) <= 16))
 
     def control(self, op: MxGemminiEncoding) -> None:
@@ -389,14 +488,15 @@ class MxGemminiISA(InstructionCatalog):
 
     def product_modes(self, cfg: MxGemminiConfig) -> None:
         mode = last.execute
-        fp8, fp4, lut = FP8_SINGLE.config_code, FP4_QUAD.config_code, FP6_LUT.config_code
+        math = nums.MxGemminiMath
+        self.modes = (math.single, math.quad, math.indexed) if cfg.mixed_products else (math.single,)
         fields = mode.a_format, mode.b_format, mode.lut, mode.alt_format, mode.weight_alt_xor
-        products = {(fp8, fp8, 0, 0, 0): nums.FP8_PRODUCT}
-        outputs: tuple[int, ...] = (fp8, FULL_PRECISION)
-        if cfg.mixed_products:
-            products[fp4, fp4, 0, 0, 0] = nums.FP4_PRODUCT
-            products[lut, lut, 1, 0, 0] = nums.LUT_PRODUCT
-            outputs = (fp8, fp4, lut, FULL_PRECISION)
+        products = {}
+        for product in self.modes:
+            code = product.format.config_code
+            lookup = int(product.format.native is not None)
+            products[code, code, lookup, 0, 0] = product.name
+        outputs = (*(p.format.config_code for p in self.modes), FULL_PRECISION)
         self.issue.reductions(
             "COMPUTE_PRELOADED", "COMPUTE_ACCUMULATE", select=fields,
             cases={bits: ProductMode(product) for bits, product in products.items()},

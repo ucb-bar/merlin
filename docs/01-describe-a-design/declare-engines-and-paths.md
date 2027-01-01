@@ -1,7 +1,5 @@
 # Declare engines and paths
 
-After this page you can say which **hardware unit** can hand a value to which without going through the host.
-
 An engine is the hardware unit that executes a group of mappings. A path says one engine can produce a value another reads directly, and one value passed that way is a handoff. Test generation uses paths to build connected probes, and [CCA](../09-common-compute-abstraction/README.md) to count the handoffs an expert binary performs.
 
 [Atlas](../../examples/designs/atlas/spec/sw.py) binds the shape and arithmetic
@@ -9,24 +7,30 @@ to each engine in `compute()`. The dataflow names both producers and
 their common consumer.
 
 ```python
-def compute(self) -> Compute:
-    cfg = self.cfg
-    mxu0 = SystolicArray(tile=cfg.tile, arithmetic=nums.SYSTOLIC)
-    mxu1 = InnerProductTree(tile=cfg.tile, arithmetic=nums.TREE)
-    systolic = ARRAY.unit(
-        self.isa, "mxu0_matmul", suffix="_MXU0", product=mxu0, result=RESULT, timing=systolic_timing(cfg),
+def compute(self) -> hw.Compute:
+    cfg, n = self.cfg, self.cfg.tile
+    # The array registers every hop in both dimensions. The tree registers each cut.
+    mesh = sw.IssueTiming.pipeline(
+        n, startup=STARTUP, stages=n - 1, skew=n - 1,
+        trackers=cfg.systolic_trackers, read_ports=2, overlap_fills=True,
     )
-    tree = ARRAY.unit(
-        self.isa, "mxu1_matmul", suffix="_MXU1", product=mxu1, result=RESULT, timing=inner_product_timing(cfg),
+    tree = sw.IssueTiming.pipeline(
+        n, startup=STARTUP, stages=1 + len(cfg.inner_product_cuts),
+        trackers=cfg.inner_product_trackers, read_ports=2, overlap_fills=False,
     )
-    return Compute((systolic, tree), self.vector())
+    mxu0 = ARRAY.unit(
+        self.isa, "mxu0_matmul", suffix="_MXU0", result=RESULT, timing=mesh,
+        product=SystolicArray(tile=n, arithmetic=nums.SYSTOLIC),
+    )
+    mxu1 = ARRAY.unit(
+        self.isa, "mxu1_matmul", suffix="_MXU1", result=RESULT, timing=tree,
+        product=InnerProductTree(tile=n, arithmetic=nums.TREE),
+    )
+    return hw.Compute((mxu0, mxu1), self.vector())
 
 def dataflow(self) -> Dataflow:
     systolic, tree = self.engines.matrix
-    mxu0 = systolic.engine("systolic")
-    mxu1 = tree.engine("tree")
-    vpu = self.engines.vector.engine("vpu")
-    return (mxu0 | mxu1).feeds(vpu)
+    return (systolic.engine("systolic") | tree.engine("tree")).feeds(self.engines.vector.engine("vpu"))
 ```
 
 `|` groups alternative producers. `feeds` draws the edge.
@@ -44,7 +48,7 @@ def lanes(self) -> Lanes:
 [VTA](../../examples/designs/vta/spec/sw.py) groups the indexed operations
 with `engine = "compute"`. Sharing a unit alone grants no handoff.
 
-A path is permission to look for a handoff. [`test_dataflow.py`](../../tests/unit/contracts/test_dataflow.py) shows what it grants:
+The [dataflow example](../../tests/unit/contracts/test_dataflow.py) connects two producers to a third engine.
 
 ```python
     x = Engine("a", ("narrow",))
@@ -60,4 +64,4 @@ The edge runs one way, and only between mappings the two engines own. Formats, r
 
 `parallel=((x, y),)` says the two engines can be issued independently. Assert it only with hardware evidence. `exclusive(a, b)` declares a shared resource of capacity one, and `b.requires(a)` says a producer must have completed.
 
-Next: [Declare vector lanes and thread groups](declare-vector-lanes-and-thread-groups.md)
+Next → [Declare vector lanes and thread groups](declare-vector-lanes-and-thread-groups.md)

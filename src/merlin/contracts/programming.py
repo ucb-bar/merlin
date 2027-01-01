@@ -214,6 +214,17 @@ class IssueTiming:
     read_ports: int                 # operand tiles it can read at once, one of them for a product
     row_ii: int = 1
 
+    @classmethod
+    def pipeline(
+        cls, rows: int, *, startup: int, stages: int, skew: int = 0, trackers: int, read_ports: int, overlap_fills: bool,
+    ) -> IssueTiming:
+        """One row per cycle. Skew delays both the last weight read and the first result."""
+        if any(type(x) is not int or x < 0 for x in (startup, stages, skew)) or type(overlap_fills) is not bool:
+            raise ValueError("expected nonnegative pipeline delays and a fill policy")
+        if any(type(x) is not int or x < 1 for x in (rows, trackers, read_ports)):
+            raise ValueError("expected positive row, tracker and port counts")
+        return cls(rows, startup + stages + skew, rows + skew, trackers, not overlap_fills, not overlap_fills, read_ports)
+
     @property
     def last_row_launch(self) -> int:
         return (self.rows - 1) * self.row_ii

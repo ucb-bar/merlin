@@ -8,15 +8,16 @@ equations to instructions and derives the register views. `feedback=True`
 allows a result to feed another operation on the same engine. The
 [Relay example](../../tests/fixtures/designs/relay/spec/sw.py) explicitly
 omits this handoff. Keep the choice visible even when several designs agree.
-Muon and Vortex use `WORDS.word.bits` for storage width and `warp.width`
-for the number of logical threads. The active mask can select a subset.
+On Muon and Vortex, `Lanes.threads` takes the word size from the
+arithmetic and the thread count from the warp. The active mask can
+select a subset.
 
 Here is the [RVV](../../examples/designs/rvv/spec/sw.py) declaration.
 
 ```python
 class RvvSoftware(LaneArchitecture[RvvConfig, RvvISA]):
     name = "rvv"
-    unresolved = ("Physical vector register banking and completion are unknown.",)
+    unresolved = ("Register banking depends on the system. Completion timing remains open.",)
     port = DirectPort(registers="host")
 
     def lanes(self) -> Lanes:

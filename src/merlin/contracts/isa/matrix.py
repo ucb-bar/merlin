@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, TypedDict
 
-from ..formulas import Formula, all_of, maximum
+from ..formulas import Formula, Symbols, all_of, maximum
+from ..hardware.configuration import DMA
 from ..iteration import MATMUL, Operand
 from .contraction import MatrixOperand, Panel, PanelLoads, PanelProduct
 from .equations import Bytes, ConditionalTransfer, Equations, LoopInputs, Rows, Scalar
@@ -14,10 +15,19 @@ from .launch_rows import RowUse
 from .packing import PairAxis, PitchedPlane
 from .paired import PairedTiles, PanelFormat
 from .projections import LoadPort
+from .rocc_binding import Fields, register_pair, register_words
 from .sequence import Stage
 from .traversal import ProductStages, TileGrid
 
 Triple = tuple[Formula, Formula, Formula]
+Port = tuple[Formula, Formula]
+
+
+def panel_pair(bases: Fields, strides: Fields) -> tuple[Port, Port]:
+    """Match each base with the stride carried in the corresponding source register."""
+    x, y = register_pair(bases)
+    dx, dy = register_pair(strides)
+    return (x, dx), (y, dy)
 
 
 def _symbols(*fields: Formula) -> None:
@@ -55,6 +65,57 @@ class PackedPanel:
         self, load: LoadPort, *, transpose: Formula | None = None, trim: bool = True, requires: Formula | None = None,
     ) -> PanelRead:
         return PanelRead(self.base, load, self.format, transpose=transpose, trim=trim, requires=requires)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TileDMA:
+    """One row per tile lane. Transfers group as many complete tile rows as fit in a burst."""
+
+    bus: DMA
+    lanes: Formula
+    element: Formula
+    accumulator_bytes: int
+    offset_bits: int
+
+    def __post_init__(self) -> None:
+        if any(type(n) is not int or n <= 0 for n in (self.accumulator_bytes, self.offset_bits)):
+            raise ValueError("expected a positive accumulator width and offset width")
+
+    @property
+    def address_limit(self) -> Formula:
+        return Formula.constant(1) << self.bus.address_bits
+
+    @property
+    def offset_limit(self) -> Formula:
+        return Formula.constant(1) << self.offset_bits
+
+    @property
+    def geometry(self) -> Equations:
+        return Equations(
+            DIM=self.lanes, dma_bytes=Formula.constant(self.bus.max_bytes),
+            addr_bits=Formula.constant(self.bus.address_bits), acc_bytes=Formula.constant(self.accumulator_bytes),
+        )
+
+    @property
+    def bursts(self) -> Equations:
+        v = Symbols()
+        return Equations(
+            block_len=maximum(v.dma_bytes // (v.DIM * self.element), 1),
+            block_len_acc=maximum(v.dma_bytes // (v.DIM * v.acc_bytes), 1),
+        )
+
+    @property
+    def loop_end(self) -> Formula:
+        """Launch equations refer to the address width latched in the geometry."""
+        return 1 << Symbols().addr_bits
+
+    def input(self, base: Formula, *, narrow: Formula | None = None) -> PackedPanel:
+        """A bias panel may switch between input and accumulator widths."""
+        v = Symbols()
+        data = PanelFormat(self.element, v.block_len)
+        if narrow is not None:
+            data = data.select(narrow, PanelFormat(v.acc_bytes, v.block_len_acc))
+        return PackedPanel(base, data)
 
 
 @dataclass(frozen=True)
@@ -222,6 +283,40 @@ class ResidentPanels:
     def bind(self, left: Formula, right: Formula) -> dict[str, Formula]:
         return {str(self.left_base): left, str(self.right_end): right}
 
+    def bind_panels(
+        self, bounds: Fields, local: Fields, *, operands: tuple[Fields, Fields], results: tuple[Fields, Fields],
+        scales: tuple[Fields, Fields], tables: Fields,
+    ) -> LoopInputs:
+        """A × B + D → C. The first word carries padding, the second carries tile counts."""
+        tails, counts = register_words(bounds)
+        if len(tails) != 3 or len(counts) != 3:
+            raise ValueError("expected three pad fields and three tile counts")
+        a, b = panel_pair(*operands)
+        d, c = panel_pair(*results)
+        lhs_scale, rhs_scale = panel_pair(*scales)
+        lhs_table, rhs_table = register_pair(tables)
+        x, y, z = tails
+        tile = self.domain.tile
+        return self.domain.inputs(
+            (counts[0], counts[1], counts[2]), tails=(x % tile, y % tile, z % tile),
+            **self.bind(*register_pair(local)), A=a, B=b, C=c, D=d,
+            A_scale=lhs_scale, B_scale=rhs_scale, A_lut=lhs_table, B_lut=rhs_table,
+        )
+
+    def footprint(
+        self, *, requires: Formula, sums: tuple[str, Formula], complete: Formula,
+        output: Rows, per_tile: Formula, write: Formula, direct: tuple[Formula, ...],
+    ) -> tuple[RowUse, ...]:
+        """Reads need resident panels. Capacity and write bounds also require complete accumulator groups."""
+        memory, rows = sums
+        count = Rows(self.domain.m * self.domain.n * rows)
+        return (
+            *self.reads(requires=requires),
+            RowUse.capacity(memory, count, requires=all_of(requires, complete)),
+            self.domain.write(self.store, start=output, per_tile=per_tile, when=write,
+                              requires=all_of(requires, complete, *direct)),
+        )
+
     def reads(self, *, requires: Formula) -> tuple[RowUse, RowUse]:
         return (
             self.domain.read("lhs", self.store, start=Rows(self.left_base), requires=requires),
@@ -248,6 +343,25 @@ class ScalePlane:
 class PlaneReads:
     equations: Equations
     requests: tuple[ConditionalTransfer, ...]
+    groups: ReductionGroups
+    rows: Formula
+    widths: tuple[Formula, ...]
+
+    @property
+    def sizes(self) -> tuple[Formula, ...]:
+        return tuple(self.rows * width for width in self.widths)
+
+    def covers(self, *window: Formula) -> tuple[Formula, ...]:
+        """Only whole blocks, with no clipped row count or tail, can use an existing scale window."""
+        groups = self.groups
+        grid = groups.domain
+        same = (axis == extent for axis, extent in zip((grid.m, grid.n, grid.k), window, strict=True))
+        return (grid.k % groups.step == 0, self.rows == groups.complete, *same, *(tail == 0 for tail in grid.tails))
+
+    @property
+    def result_size(self) -> Formula:
+        grid = self.groups.domain
+        return grid.m * grid.tile * grid.n * grid.tile // self.groups.elements
 
 
 @dataclass(frozen=True)
@@ -274,6 +388,7 @@ class ReductionGroups:
             raise ValueError("expected a positive beat width")
         equations = Equations({str(rows): port.rows(self.complete)})
         requests = []
+        widths = []
         for plane, extent in ((lhs, self.domain.m), (rhs, self.domain.n)):
             stride = Formula.symbol(f"{plane.base}_stride")
             width = Formula.symbol(f"{plane.base}_row")
@@ -294,4 +409,5 @@ class ReductionGroups:
                 ),
             )
             requests.append(request)
-        return PlaneReads(equations, tuple(requests))
+            widths.append(width)
+        return PlaneReads(equations, tuple(requests), self, rows, tuple(widths))

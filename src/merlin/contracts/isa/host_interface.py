@@ -4,18 +4,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..formulas import Formula, all_of, negate
+from ..formulas import Formula, Symbols, all_of, any_of, negate
 from ..programming import Step
 from ..views import Record
 from .effects import action, footprint, requires
 from .equations import Address, Bytes, Equations, Rows, Transfer
+from .matrix import TileDMA
 from .operands import partial_update
-from .packing import DualReadout, InterleavedRows, PackedTable
+from .packing import DualReadout, InterleavedRows, PackedTable, PitchedPlane, Sideband
+from .paired import PairedTiles
 from .plane_transfer import PlaneGeometry
 from .projections import LoadPort, RowDMA, cases
 from .rocc import Instruction, InstructionCatalog, SourceRegisters
 from .rocc_binding import Fields
 from .row_port import RowBuffer
+from .sequence import Stage
 from .traffic import Traffic
 from .traversal import ProductStages
 
@@ -109,6 +112,25 @@ class Controls:
     settings: tuple[Instruction, ...] = ()
     other: tuple[Instruction, ...] = ()
 
+    @classmethod
+    def on_flush(cls, isa: InstructionCatalog, *, settings: tuple[str, ...], other: tuple[str, ...] = ()) -> Controls:
+        """Use a translation flush for reset. Status reads follow issue-rule order."""
+        reset, status = [], []
+        for (name, form), rule in isa.issue.entries.items():
+            kind = rule.get("issue_effect", {}).get("kind")
+            if kind in ("translation_flush", "counter_access", "queue_vacancy"):
+                op = isa[name]
+                if len(op.payloads) != 1 or form not in (None, op.payloads[0].name):
+                    raise ValueError("an implicit control must occupy one whole instruction")
+                if kind == "translation_flush":
+                    reset.append(op)
+                else:
+                    status.append(name)
+        names = (*settings, *other, *status)
+        if len(reset) != 1 or len({reset[0].name, *names}) != len(names) + 1:
+            raise ValueError("expected a unique flush and distinct status commands")
+        return cls(reset=reset[0], settings=tuple(isa[n] for n in settings), other=tuple(isa[n] for n in (*other, *status)))
+
     def bind(self, bus: BlockPort) -> None:
         bus.commands.group("config", *(bus.command(op) for op in self.settings))
         if self.wait is not None:
@@ -199,6 +221,11 @@ class TileLoad:
     context: dict[str, int]
     copy: tuple[str, ...]
 
+    @classmethod
+    def rows(cls, instruction: Instruction, label: str, dma: TileDMA, *, when: tuple[Formula, ...],
+             context: dict[str, int], copy: tuple[str, ...]) -> TileLoad:
+        return cls(instruction, label, dma.lanes, Bytes(dma.element), when, context, copy)
+
     def bind(self, bus: BlockPort) -> None:
         command = bus.command(self.instruction)
         variants = cases(bus.instructions, self.instruction.name)
@@ -277,6 +304,17 @@ class PlaneLoad:
     instruction: Instruction
     label: str
     direct: tuple[str, ...]
+
+    @staticmethod
+    def pitched(isa: InstructionCatalog, name: str) -> PitchedPlane:
+        """A sequenced plane transfer uses the address, pitch and count of the same direct instruction."""
+        form, = isa[name].payloads
+        layout = form.registers
+        entry = isa.issue.entries.get((name, form.name), isa.issue.entries.get((name, None), {}))
+        rule = entry.get("issue_effect", {})
+        if form.availability in ("disabled", "reserved") or rule.get("kind") != "load_plane":
+            raise ValueError("expected a plane load")
+        return PitchedPlane(layout[rule["base"]], layout[rule["pitch"]], layout[rule["rows"]], address_bits=rule["address_bits"])
 
     def select(self, bus: BlockPort) -> None:
         rule = self.rule(bus)
@@ -459,6 +497,64 @@ class RowStore:
                 bus.command(move),
                 writes=footprint(*self.auxiliary, values=values),
             )
+
+
+@dataclass(frozen=True, kw_only=True)
+class InterleavedStore:
+    """One raw row or two converted beats. A side stream follows converted writes on either path."""
+
+    dma: TileDMA
+    port: Formula
+    pitch: Formula
+    formats: Equations
+    width: Bytes
+    separate: Formula
+    paired: Formula
+    requires: Formula
+    window: Equations
+    sideband: Sideband
+    emit: Formula
+
+    @property
+    def host(self) -> Equations:
+        return Equations(self.formats, apart=self.separate, S=self.pitch)
+
+    @property
+    def direct(self) -> Equations:
+        v = Symbols()
+        return Equations(self.host, self.window, paired=self.paired, P=(1 + v.paired) * v.S)
+
+    @property
+    def rows(self) -> InterleavedRows:
+        return InterleavedRows(self.width, Bytes(Symbols().P))
+
+    def readout(
+        self, instruction: Instruction, *, mirror: Instruction, selector: Formula,
+        raw: str, converted: str, local_when: Formula,
+    ) -> RowStore:
+        v = Symbols()
+        path = DualReadout(
+            select=v.from_acc, rows=v.n, columns=v.c, lanes=self.dma.lanes,
+            max_bytes=self.dma.bus.max_bytes, raw=raw, converted=converted,
+        )
+        local = Equations(Equations(self.formats, S=self.pitch), self.window)
+        return RowStore(
+            instruction, path, self.port, selector, local_when, Bytes(v.S), self.rows, v.paired, v.apart,
+            self.direct, self.requires, auxiliary=(self.sideband.write(all_of(path.select, self.emit)),),
+            mirror=(mirror, local),
+        )
+
+    def tiles(
+        self, grid: PairedTiles, command: str, base: Formula, *, when: Formula, valid: Formula,
+        pitches: tuple[Formula, Formula], paired: Formula, split: Formula, local: tuple[str, Formula, Formula],
+    ) -> Stage:
+        """Loop stores use per-tile tags. A local write can emit side data even with host DMA off."""
+        second = all_of(when, split, Symbols().apart)
+        emit = all_of(any_of(when, local[1]), self.emit)
+        return grid.store(
+            command, base, self.rows.port(paired, second, when=when), pitches=pitches, requires=(self.requires,),
+            local=local, auxiliary=(self.sideband.write(emit),), valid=valid,
+        )
 
 
 @dataclass(frozen=True, kw_only=True)

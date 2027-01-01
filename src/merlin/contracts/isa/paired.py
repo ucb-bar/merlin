@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..formulas import UNKNOWN, Formula, all_of, select
+from ..formulas import UNKNOWN, Formula, all_of, any_of, select
 from ..iteration import Operand
 from ..views import Record
 from .contraction import Panel, PanelPort
@@ -68,6 +68,12 @@ class PairedTiles:
             rows_last=Formula.symbol("rows_full") - self.row_padding,
             last_col_full=self.column_tail + Formula.symbol("pair_pad") == 0,
         )
+
+    def aligned(self, *, skip: Formula) -> Formula:
+        """A folded output needs a whole number of physical column groups, even at a null base."""
+        if self.fold is None:
+            raise ValueError("expected a folded output layout")
+        return any_of(skip, self.fold == 1, self.column_groups % self.fold == 0)
 
     def requests(self, enabled: Formula, *, split: Formula | None = None) -> Formula:
         columns = self.column_groups

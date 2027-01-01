@@ -1,7 +1,7 @@
 """One warp, with integer and floating views of the same register operands."""
 
 from merlin.contracts.architecture import DirectPort, LaneArchitecture, Lanes
-from merlin.contracts.hardware.divergence import BlockLimits, LanePredicate, Warp
+from merlin.contracts.hardware import divergence as simt
 from merlin.contracts.kernels import Kernel
 
 from .config import MuonConfig
@@ -19,16 +19,12 @@ class MuonSoftware(LaneArchitecture[MuonConfig, MuonISA]):
 
     def lanes(self) -> Lanes:
         cfg = self.cfg
-        # Rename.scala reserves x0 and signals overflow on the final counter value.
-        block = BlockLimits(
-            cfg.warps, rename_slots=cfg.physical_registers - 2,
-            barrier_scope="cluster", barrier_ids=16, max_participants=16,
+        block = simt.BlockLimits(
+            cfg.warps, barrier_ids=16, max_participants=16, barrier_scope="cluster", rename_slots=cfg.rename_slots,
         )
-        warp = Warp(
-            cfg.threads, cfg.stack_depth,
-            first="taken", uniform_frame=True,
-            branch="any", leader="first",
-            selection=LanePredicate(bit=0, fallback=True), block=block,
+        warp = simt.Warp(
+            cfg.threads, cfg.stack_depth, block=block, selection=simt.LanePredicate(bit=0, fallback=True),
+            first="taken", leader="first", branch="any", uniform_frame=True,
         )
         floating = Kernel.pointwise(self.isa, FADD_S="add_float32", FSUB_S="sub_float32", FMUL_S="mul_float32")
         return Lanes.threads(warp, WORDS, feedback=True, suffix="_int32", extra=floating)

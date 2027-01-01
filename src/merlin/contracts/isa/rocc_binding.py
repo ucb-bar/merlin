@@ -21,7 +21,8 @@ class Fields:
             if registers.registers is None:
                 raise ValueError(f"{registers.name}: choose one register layout")
             registers = registers.registers
-        self._fields = {item.name for layout in (registers.rs1, registers.rs2) for item in layout or ()}
+        self._words = registers.rs1 or (), registers.rs2 or ()
+        self._fields = {item.name for word in self._words for item in word}
         self._prefix = (scope + "." if scope else "") + (operand + "_" if operand else "")
         self._operand = operand
 
@@ -38,6 +39,22 @@ class Fields:
         if name not in self._fields:
             raise ValueError(f"{name}: no such field in the bound layout")
         return Formula.symbol(self._prefix + field)
+
+
+def register_words(group: Fields) -> tuple[tuple[Formula, ...], tuple[Formula, ...]]:
+    """Read a pair of source words in the order of the declared fields."""
+    first, second = group._words
+    if not first or not second or len(group._fields) != len(first) + len(second):
+        raise ValueError("expected two nonempty words with distinct fields")
+    return tuple(group[f.name] for f in first), tuple(group[f.name] for f in second)
+
+
+def register_pair(group: Fields) -> tuple[Formula, Formula]:
+    """Two scalar ports carried in source register order, independent of their field names."""
+    left, right = group._words
+    if len(left) != 1 or len(right) != 1 or left[0].name == right[0].name:
+        raise ValueError("expected distinct single-field source registers")
+    return group[left[0].name], group[right[0].name]
 
 
 def axis_fields(group: Fields, *names: str) -> dict[str, Formula]:

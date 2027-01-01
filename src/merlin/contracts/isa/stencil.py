@@ -148,6 +148,14 @@ class Stencil:
         if not all(isinstance(n, Formula) for n in self.dimensions.values()):
             raise TypeError("expected symbolic window dimensions")
 
+    def pointwise_stride(self, stride: int) -> Formula:
+        """An unpadded 1×1 sampling step without expansion, pooling or batch interleaving."""
+        sample = self.sampling
+        return all_of(
+            sample.stride == stride, self.weights.side == 1, self.pool.bypass,
+            negate(sample.expand), negate(self.inputs.batch_inner), *sample.unpadded(),
+        )
+
     def visits(self, lanes: int) -> tuple[VisitAxis, ...]:
         """Traverse output groups, filter rows, filter columns and input groups, in that order."""
         if type(lanes) is not int or lanes < 1:

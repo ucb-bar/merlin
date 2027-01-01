@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-from ..formulas import Formula
+from ..formulas import Formula, all_of
 from ..hardware.images import BlockImage
 from ..numerics.blocks import BlockScale, PackedFormat
 from ..programming import SoftwareTarget
@@ -12,12 +12,13 @@ from ..views import Record
 from .effects import action
 from .equations import Equations
 from .host_interface import BlockPort, HostInterface, PlaneLoad, Retained, constrained
+from .matrix import PlaneReads
 from .ports import HostPort
 from .projections import BlockOutputs
 from .rocc import Instruction, InstructionCatalog
 from .row_interface import LocalAddress
 from .row_port import ScalarPort
-from .sequence import Sequencer
+from .sequence import Schedule
 from .traffic import Traffic
 from .traversal import Launches, ProductStages
 
@@ -90,6 +91,19 @@ class PlaneLayout:
     reset: tuple[int, ...] = ()
     writeback: PlaneMirror | None = None
 
+    @classmethod
+    def resident(
+        cls, loads: PlaneReads, *, formats: Equations, tags: tuple[Formula, ...], reset: tuple[int, ...],
+        window: tuple[Formula, Formula, Formula], when: tuple[Formula, ...], preserves: Formula,
+        mirror: Formula, bank: Formula,
+    ) -> PlaneLayout:
+        """Reuse complete resident windows. Write back one scale for each output block."""
+        return cls(
+            formats=formats, tags=tags, reset=reset, sizes=loads.sizes, preserves=preserves,
+            when=all_of(*when, *loads.covers(*window)),
+            writeback=PlaneMirror(when=mirror, bank=bank, size=loads.result_size),
+        )
+
     def bind(self, bus: BlockPort, interface: HostInterface, consumer: str, ports: BlockOutputs) -> Record:
         load, = (item for item in interface.loads if isinstance(item, PlaneLoad))
         rule = load.rule(bus)
@@ -121,7 +135,7 @@ class PlaneLayout:
 class ResidentProduct:
     """Physical layout used for direct resident products in one numerical mode."""
 
-    controller: type[Sequencer]
+    controller: type[Schedule]
     settings: tuple[str, ...]
     when: dict[str, list[int]]
     accumulate: str
@@ -140,7 +154,7 @@ class ResidentProduct:
     planes: PlaneLayout | None = None
 
     def bind(
-        self, bus: BlockPort, traffic: Traffic, others: tuple[type[Sequencer], ...]
+        self, bus: BlockPort, traffic: Traffic, others: tuple[type[Schedule], ...]
     ) -> Launches:
         """Resolve the resident path against its own launch and named setup ports."""
         models = (self.controller, *others)
@@ -190,7 +204,7 @@ class BlockStream:
     image: BlockImage
     conversion: BlockConversion
     product: ResidentProduct
-    other_controllers: tuple[type[Sequencer], ...] = ()
+    other_controllers: tuple[type[Schedule], ...] = ()
     vector: ScalarPort | None = None
     profile: str
     limits: Record

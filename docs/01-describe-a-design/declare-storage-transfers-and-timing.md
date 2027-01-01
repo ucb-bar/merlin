@@ -29,18 +29,16 @@ keeps the DMA limit at the bus width.
 
 ```python
 scratchpad_format = "packed_byte", 8
+scratchpad_mapping = "contiguous_rows"
 accumulator_format = "bf16", BF16
-# The reservation station compares local rows only. Overlapping host bytes require a fence.
+auxiliary = ("scale_memory",)
 dma_unordered = ("load", "store")
 ```
 
-The selected mesh also supplies the scale banks.
-
-```python
-@property
-def managed(self) -> tuple[tuple[str, BankedMemory], ...]:
-    return (("scale_memory", self.cfg.scale_memory),)
-```
+The name in `auxiliary` selects the banks declared in
+[the configuration](../../examples/designs/mx_gemmini/spec/config.py).
+The controller manages the scale store. A program cannot address it as
+another operand scratchpad.
 
 ## Transfers
 
@@ -57,10 +55,10 @@ When an instruction itself touches host memory, describe the bytes with a typed 
 `execution()` says when the effect of a command becomes visible and which resources it holds.
 
 ```python
-def execution(self) -> Execution:
-    return Execution.reserved(
+def execution(self) -> hw.Execution:
+    return hw.Execution.reserved(
         rows=self.rows.transfer(flush="FLUSH", repeat="pixel_repeats"), ingress="rocc_ready_valid",
-        load=RowEvent.WRITTEN, store=RowEvent.DISPATCHED, extensions=("zba", "zbb", "zbs"),
+        load=hw.RowEvent.WRITTEN, store=hw.RowEvent.DISPATCHED, extensions=("zba", "zbb", "zbs"),
         visibility="Bind the final host memory write and its visibility to the software completion event.",
     )
 ```

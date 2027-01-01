@@ -19,15 +19,14 @@ class VtaSoftware(PacketArchitecture[VtaConfig, VtaISA]):
     def storage(self) -> Storage:
         cfg = self.cfg
         elements = cfg.batch * cfg.block
-        weights = cfg.block ** 2
 
-        # hls.tcl splits wide tiles across the row. All slices take one row address.
         def byte_tiles(name: str, capacity: int, lanes: int) -> Memory:
+            # HLS splits byte tiles across the row. All slices share one address.
             return Memory(name, capacity, lanes, lanes, "byte", banks=1)
 
         return Storage((
             byte_tiles("input", cfg.input_bytes, elements),
-            byte_tiles("weight", cfg.weight_bytes, weights),
+            byte_tiles("weight", cfg.weight_bytes, cfg.block ** 2),
             Memory("acc", cfg.acc_bytes, 4 * elements, elements, "word"),
             byte_tiles("output", cfg.acc_bytes // 4, elements),
             Memory("microcode", cfg.uop_bytes, 4, 1, "word"),
@@ -38,29 +37,24 @@ class VtaSoftware(PacketArchitecture[VtaConfig, VtaISA]):
             "tile_update", product(self.cfg), "GEMM", inputs=("input", "weight", "acc"), output="acc",
             writeback=WRITEBACK, program=PRODUCT,
         )
-        lanes = tuple(
-            Kernel(
-                eq.op, eq, "ALU", inputs=("acc", "acc"), output="acc",
-                writeback=ARITHMETIC, program=lane_update(function),
-            )
+        lanes = (
+            Kernel(eq.op, eq, "ALU", inputs=("acc", "acc"), output="acc",
+                   writeback=ARITHMETIC, program=lane_update(function))
             for function, eq in arithmetic(self.cfg).items()
         )
         return Compute(indexed=(update, *lanes))
 
 
-# Each micro-op addresses (accumulator, input, weight), with outer then inner offsets.
+# A micro-op stores the destination first. GEMM consumes it last as the running sum.
 PRODUCT = AddressProgram(
     "microcode", VtaEncoding.addresses, "begin", "end",
-    operands=("src", "weight", "dst"),
-    loops=(("outer", ("dst_outer", "src_outer", "weight_outer")),
-           ("inner", ("dst_inner", "src_inner", "weight_inner"))),
+    loops=VtaEncoding.addresses.strides("outer", "inner"), operands=("src", "weight", "dst"),
 )
 
 
 def lane_update(function: int) -> AddressProgram:
     return AddressProgram(
         "microcode", VtaEncoding.pair, "begin", "end",
-        operands=("dst", "src"), select=("function", function),
-        broadcast=Broadcast("src", "use_immediate", "immediate_bits", bits=16, signed=True, reads_row=True),
-        loops=(("outer", ("dst_outer", "src_outer")), ("inner", ("dst_inner", "src_inner"))),
+        loops=VtaEncoding.pair.strides("outer", "inner"), operands=("dst", "src"), select=("function", function),
+        broadcast=Broadcast("src", "use_immediate", "immediate_bits", bits=VtaEncoding.immediate_bits, signed=True, reads_row=True),
     )

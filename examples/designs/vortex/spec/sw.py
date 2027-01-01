@@ -1,12 +1,7 @@
 """One SIMT engine. SIMD width and logical thread count are independent."""
 
 from merlin.contracts.architecture import DirectPort, LaneArchitecture, Lanes
-from merlin.contracts.hardware.divergence import (
-    BlockLimits,
-    LanePredicate,
-    SharedPool,
-    Warp,
-)
+from merlin.contracts.hardware import divergence as simt
 from merlin.contracts.hardware.lanes import SIMD
 
 from .config import VortexConfig
@@ -22,11 +17,10 @@ class VortexSoftware(LaneArchitecture[VortexConfig, VortexISA]):
     def lanes(self) -> Lanes:
         cfg = self.cfg
         assert cfg.shared_bytes is not None and cfg.lanes is not None
-        shared = SharedPool(cfg.shared_bytes, alignment=cfg.shared_alignment)
-        block = BlockLimits(cfg.warps, cfg.barrier_slots, max_participants=cfg.warps, shared=shared)
-        warp = Warp(
-            cfg.threads, cfg.stack_depth, block=block,
-            simd=SIMD(cfg.lanes), selection=LanePredicate(bit=0, fallback=True),
-            first="smaller", leader="last",
+        shared = simt.SharedPool(cfg.shared_bytes, alignment=cfg.shared_alignment)
+        block = simt.BlockLimits(cfg.warps, cfg.barrier_slots, max_participants=cfg.warps, shared=shared)
+        warp = simt.Warp(
+            cfg.threads, cfg.stack_depth, block=block, selection=simt.LanePredicate(bit=0, fallback=True),
+            first="smaller", leader="last", simd=SIMD(cfg.lanes),
         )
         return Lanes.threads(warp, WORDS, feedback=True)

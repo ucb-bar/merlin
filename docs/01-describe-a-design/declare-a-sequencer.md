@@ -33,10 +33,17 @@ loop = self.matrix
 scales = loop.setting(op.LOOP_WS_CONFIG_SCALES, port="bind_scales")
 loop.setting(op.LOOP_WS_CONFIG_SCALE_STRIDES, port="bind_scale_strides")
 luts = loop.setting(op.LOOP_WS_CONFIG_LUTS, port="bind_weight_codebooks")
+self.scales = loop.settings("bind_scales", "bind_scale_strides")
+self.luts = loop.settings("bind_weight_codebooks")
 
-managed = scales.a != 0
+managed = LoopWS.managed(scales.a)
 tables = any_of(luts.a != 0, luts.b != 0)
 loop.require(implies(tables, managed) if cfg.codebook_tables else negate(tables))
+
+loop.setting(op.LOOP_WS_CONFIG_KMIX, "Alternate B address, stride and FP6 mode.")
+mask = loop.setting(op.LOOP_WS_CONFIG_KMASK, f"One low-precision bit per {SCALE_BLOCK} K elements.")
+self.command(op.MX_SCALE_FMT, "Select scale codecs.", availability="disabled", requirement="Scales use fixed E8M0.")
+loop.setting(op.LOOP_WS_CONFIG_KMIX_A, "Alternate A shares the A stride.")
 ```
 
 A profile without tables rejects both addresses unless they are zero.
@@ -55,7 +62,7 @@ the padding field.
 ```python
 whole_rows = bounds.pad_i % cfg.dim == 0
 loop.require(implies(mixed_a, managed))
-loop.require(implies(all_of(mixed_a, negate(skip["A"])), all_of(whole_rows, negate(launch.transpose_a))))
+loop.require(implies(all_of(mixed_a, negate(LoopWS.skip["A"])), all_of(whole_rows, negate(launch.transpose_a))))
 ```
 
 Skipping all five stages prevents entry to the running state.

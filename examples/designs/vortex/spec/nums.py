@@ -1,4 +1,4 @@
-"""Active threads execute independent low-word arithmetic."""
+"""Active threads execute independent low-word integer arithmetic."""
 
 from merlin.contracts.numerics import numerical_contract
 from merlin.contracts.numerics.integer import Int, ThreadMath

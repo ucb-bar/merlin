@@ -176,6 +176,10 @@ class AtlasEncoding:
         fill_pair = fill_word.select(VLI_ALL=0, VLI_ROW=1)
         fill_single = fill_word.with_operands(MReg.destination, immediate).select(VLI_COL=2, VLI_ONE=3)
 
+        # Words sharing a source layout family appear together in the ISA.
+        unary_words = unary, pack, unpack
+        fills = fill_pair, fill_single
+
     transpose_word = RV32I.custom(0x6B, MReg.destination, MReg.source, selectors=(RV32I.funct7,))
     transpose = transpose_word.select(VTRPOSE_XLU=0)
 

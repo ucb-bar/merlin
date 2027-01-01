@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ..numerics.declarations import ScalarArithmetic
+from ..numerics.declarations import BinaryFloat, ScalarArithmetic
 from ..programming import ImmediateRows
 from ..views import Record
 from .controller import immediate_rows
@@ -68,7 +68,10 @@ class ScalarPort:
         format: str,
         arithmetic: ScalarArithmetic,
         live_buffers: int,
+        element: BinaryFloat | None = None,
     ) -> ScalarPort:
+        if element is not None and arithmetic.format != element:
+            raise ValueError("scalar arithmetic disagrees with the row element type")
         instructions = isa.build()
         variants = cases(instructions, command)
         (form,) = (

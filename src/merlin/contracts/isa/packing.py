@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from ..formulas import Formula, all_of, ceil_div, maximum, negate
+from ..numerics.declarations import LUT
 from ..views import Record
 from .effects import footprint
 from .equations import (
@@ -113,6 +114,15 @@ class PackedTable:
         _check_width(self.address_bits)
         if any(type(x) is not int or x <= 0 for x in (self.entries, self.beat_bytes, self.count_bits)):
             raise ValueError("expected a positive table size, beat size and count width")
+
+    @classmethod
+    def banks(
+        cls, lut: LUT, *, full: Formula, half: Formula, beat_bytes: int, count_bits: int, address_bits: int,
+    ) -> tuple[PackedTable, PackedTable]:
+        """Direct loads fill one bank. Optional loads address one half and treat null as absent."""
+        direct = cls(entries=lut.entries, beat_bytes=beat_bytes, count_bits=count_bits, null_disables=False)
+        optional = replace(direct, null_disables=True, address_bits=address_bits)
+        return direct.buffer(tables=full, entry_bits=lut.entry_bits), optional.buffer(tables=half, entry_bits=lut.entry_bits)
 
     def buffer(self, *, tables: Scalar, entry_bits: int) -> PackedTable:
         """Size a storage window by its native encoding. A request may use a different width."""

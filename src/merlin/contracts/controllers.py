@@ -27,6 +27,7 @@ from .isa.host_interface import (
     BlockPort,
     Controls,
     HostInterface,
+    InterleavedStore,
     PlaneLoad,
     Retained,
     RowStore,
@@ -34,7 +35,7 @@ from .isa.host_interface import (
     TileLoad,
 )
 from .isa.launch_rows import RowUse
-from .isa.matrix import Matmul, PackedPanel, PanelRead, ScalePlane
+from .isa.matrix import Matmul, PackedPanel, PanelRead, ScalePlane, TileDMA, panel_pair
 from .isa.packing import (
     DualReadout,
     InterleavedRows,
@@ -44,12 +45,12 @@ from .isa.packing import (
     Sideband,
 )
 from .isa.paired import PairedTiles, PanelFormat
-from .isa.raster import FilterSweep, Raster, RasterProduct
-from .isa.rocc_binding import axis_fields, settings
+from .isa.raster import ChannelsLast, FilterSweep, Raster, RasterProduct
+from .isa.rocc_binding import axis_fields, register_pair, settings
 from .isa.row_interface import LocalAddress, RowInterface
 from .isa.row_port import RowBuffer, ScalarPort
 from .isa.row_products import ScaledRows
-from .isa.sequence import Sequence, Sequencer, Stage, invalidates
+from .isa.sequence import Registers, Schedule, Sequence, Sequencer, Stage, invalidates
 from .isa.spatial import FilterTile, PoolWindow, SpatialTile
 from .isa.stencil import Bias, FilterPlane, ImagePlane, Pooling, Sampling, Stencil
 from .isa.traversal import ProductLoop, ProductStages, TileGrid
@@ -63,6 +64,7 @@ __all__ = [
     "BlockPort",
     "BlockStream",
     "Bytes",
+    "ChannelsLast",
     "Controls",
     "DualReadout",
     "ElementWidths",
@@ -73,6 +75,7 @@ __all__ = [
     "HostInterface",
     "ImagePlane",
     "InterleavedRows",
+    "InterleavedStore",
     "LocalAddress",
     "LoopInputs",
     "Matmul",
@@ -96,6 +99,7 @@ __all__ = [
     "ProductStages",
     "Raster",
     "RasterProduct",
+    "Registers",
     "ResidentProduct",
     "Retained",
     "RowBuffer",
@@ -107,6 +111,7 @@ __all__ = [
     "ScalarPort",
     "ScalePlane",
     "ScaledRows",
+    "Schedule",
     "Sequence",
     "Sequencer",
     "Sideband",
@@ -114,6 +119,7 @@ __all__ = [
     "Stage",
     "Stencil",
     "TableLoad",
+    "TileDMA",
     "TileGrid",
     "TileLoad",
     "TiledProduct",
@@ -123,6 +129,8 @@ __all__ = [
     "axis_fields",
     "footprint",
     "invalidates",
+    "panel_pair",
+    "register_pair",
     "requires",
     "settings",
     "walk",
