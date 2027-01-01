@@ -8,7 +8,6 @@ import pytest
 
 from merlin.contracts.authored import load_target
 from merlin.contracts.formulas import Symbols
-from merlin.contracts.hardware.arbitration import arbitrate
 from merlin.contracts.hardware.placement import RowLayout
 from merlin.contracts.hardware.schedule import (
     Buffer,
@@ -32,37 +31,30 @@ def compiled(*regions):
     return footprints(doc, layouts, set(layouts), design, names={"count", "base", "mask"})["send"]
 
 
-def test_arbiter_and_stalled_lifetimes():
+def test_shared_port_and_buffer_lifetimes():
     units = [Resource("bus"), Resource("compute")]
     a = Issue("a", "bus", 0, 1, 3, uses=("data",))
-    b = Issue("b", "bus", 0, 1, 1)
-    c = Issue("c", "bus", 0, 1, 1)
-    d = Issue("d", "compute", 0, 1, 1, after=("a",), uses=("data",))
-    queues = [[a, b], [c], [d]]
-    fixed = arbitrate(units, queues, policy="priority")
-    assert [(i.name, i.start) for i in fixed.issues] == [("a", 0), ("b", 1), ("c", 2), ("d", 3)]
-    run = arbitrate(units, queues, policy="round_robin", blocked={"bus": {0}}, holds={"a": {1, 3}})
-    assert [(i.name, i.start) for i in run.issues] == [("a", 1), ("c", 3), ("b", 4), ("d", 6)]
-    layout = place({"ram": RowLayout(4)}, units, run.issues, [Buffer("data", "ram", 4)])
-    assert layout.lifetimes["data"] == range(1, 7)
-    with pytest.raises(TimeoutError):
-        arbitrate(units, queues, policy="round_robin", budget=2)
-    with pytest.raises(ValueError, match="hold outside"):
-        arbitrate(units, queues, policy="priority", holds={"b": {0}})
+    b = Issue("b", "bus", 1, 1, 2)
+    d = Issue("d", "compute", 3, 1, 4, after=("a",), uses=("data",))
+    layout = place({"ram": RowLayout(4)}, units, [a, b, d], [Buffer("data", "ram", 4)])
+    assert layout.lifetimes["data"] == range(4)
+    with pytest.raises(ValueError, match="bus is busy"):
+        place({"ram": RowLayout(4)}, units, [a, replace(b, start=0)], [Buffer("data", "ram", 4)])
+    with pytest.raises(ValueError, match="no preceding completion"):
+        place({"ram": RowLayout(4)}, units, [a, replace(d, start=2)], [Buffer("data", "ram", 4)])
 
 
-def test_atomic_grants_and_product_timing():
-    # A blocked secondary resource must not reserve the primary.
-    uses_both = Issue("both", "a", 0, 1, 2, also=(Reservation("b", 2),))
-    run = arbitrate([Resource("a"), Resource("b")], [[uses_both], [Issue("one", "a", 0, 1, 1)]],
-                    policy="priority", blocked={"b": {0}})
-    assert [op.name for op in run.issues] == ["one", "both"]
+def test_secondary_reservation_and_product_spacing():
+    units = [Resource("a"), Resource("b")]
+    both = Issue("both", "a", 0, 1, 2, also=(Reservation("b", 2),))
+    place({}, units, [both, Issue("one", "a", 1, 1, 2)], ())
+    with pytest.raises(ValueError, match="b is busy"):
+        place({}, units, [both, Issue("one", "b", 1, 1, 2)], ())
     target = load_target(Path("examples/designs/atlas/spec"))
     for unit in target.dot:
-        stream = [unit.product_issue(str(i), 0) for i in range(7)]
-        issued = arbitrate(target.issue_resources, [stream], policy="priority").issues
-        assert [op.start for op in issued] == [32 * i for i in range(7)]
-        target.place(issued, ())
+        target.place([unit.product_issue(str(i), 32 * i) for i in range(7)], ())
+        with pytest.raises(ValueError, match="busy"):
+            target.place([unit.product_issue(str(i), 31 * i) for i in range(2)], ())
 
 
 def test_bank_order_is_independent_of_decoder_priority():
