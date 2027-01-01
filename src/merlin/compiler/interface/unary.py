@@ -26,7 +26,6 @@ from merlin.contracts.numerics.declarations import BF16_LUT
 from merlin.contracts.numerics.elementwise import (
     EXACT,
     NODES,
-    PREDICATES,
     ROWS,
     UNARY,
     table_operation,
@@ -169,6 +168,6 @@ def verified_values(module, designs):
         return frozenset()
     ops = tuple(ir.entry_function(module).body.block.ops)
     return frozenset(value for design in selected for row in regions(design, ops)
-                     if row["parameters"]["elementwise"]["operation"] not in PREDICATES
+                     if "operands" not in row["parameters"]["elementwise"]
                      for index in row["ops"] for op in ops[index].walk()
                      for value in (*op.operands, *op.results))

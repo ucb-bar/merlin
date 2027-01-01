@@ -1,15 +1,18 @@
-"""Discover non-product regions before pointwise fusion: strict BF16 lanes, saturating byte sums and byte pools."""
+"""Discover non-product regions before pointwise fusion: operations on each element, strict BF16 lanes, byte sums and byte pools."""
 
 from dataclasses import asdict
 
-from xdsl.dialects import func, tensor
+from xdsl.dialects import arith, func, tensor
 from xdsl.dialects.builtin import Float8E4M3FNType, TensorType, bf16, i8, i32
 from xdsl.dialects.linalg.ops import GenericOp
 from xdsl.ir import Block, Region
 
 from merlin.compiler.interface import InterfaceError
-from merlin.compiler.interface.elementwise import complete, mapping, recognize
-from merlin.compiler.interface.moves import SETUP
+from merlin.compiler.interface.elementwise import declaration, mapping, pointwise, strict
+from merlin.compiler.interface.moves import SETUP, casts
+from merlin.contracts.numerics.elementwise import direct
+
+from .contraction import float_products
 
 
 def dependencies(root):
@@ -37,6 +40,8 @@ def dependencies(root):
         elif isinstance(value.type, TensorType) and value.type.element_type in (bf16, i8, Float8E4M3FNType(), *cells):
             inputs.append(value)
             continue
+        elif casts(owner, arith.ExtFOp):
+            selected = setup
         elif isinstance(owner, GenericOp):
             selected = members
         else:
@@ -73,10 +78,39 @@ def computation(root, positions, *, shared_setup=False):
     return sources, tuple(sorted(members, key=positions.__getitem__)), Region(block)
 
 
+def _matches(design, block):
+    """The mappings that take a body, each with what it computes there.
+
+    The operations that the mappings declare are looked for in a body that applies one operation to each element. The mapping with
+    the fewest operands comes first, so a ReLU goes before a maximum with zero, and then the one whose instruction holds the
+    number. Any other body is compared as a whole."""
+    rows, found = design.software["elementwise_mappings"], []
+    declared = {name: declaration(design, name)[1]["operations"] for name in rows}
+    try:
+        lanes = pointwise(block, set().union(*declared.values()))
+        candidates = [(name, lanes[operation]) for name, operations in declared.items()
+                      for operation in operations if operation in lanes]
+        candidates.sort(key=lambda row: (len(row[1].operands), direct(rows[row[0]]["instruction"])))
+    except InterfaceError:
+        lane = strict(block) if _strict(block.last_op.operands[0].type) else None
+        candidates = [(name, lane) for name in rows if lane is not None]
+    for name, lane in candidates:
+        try:
+            mapping(design, name, lane)
+            found.append((name, lane))
+        except InterfaceError:
+            continue
+    return found
+
+
+def _strict(kind):
+    """Whether bodies with this result are compared as a whole: those of bytes, and the rows and tables of a tile."""
+    return kind.element_type == i8 or len(kind.get_shape()) == 2
+
+
 def regions(design, ops, *, limit=None):
     """Return matching regions in operation order, up to the optional limit."""
-    mappings = design.software.get("elementwise_mappings", {})
-    if not mappings:
+    if not design.software.get("elementwise_mappings"):
         return []
     positions = {op: index for index, op in enumerate(ops)}
     matches = []
@@ -84,19 +118,14 @@ def regions(design, ops, *, limit=None):
         if (not isinstance(root, GenericOp) or len(root.results) != 1 or not root.results[0].uses
                 or not isinstance(typ := root.results[0].type, TensorType)
                 or typ.element_type not in (bf16, Float8E4M3FNType(), i8, i32)
-                or typ.element_type != i8 and len(typ.get_shape()) != 2):
+                or typ.element_type != bf16 and not _strict(typ)):
             continue
         try:
             _, members, body = computation(root, positions)
-            decoded = recognize(body.block)
+            found = _matches(design, body.block)
         except InterfaceError:
             continue
-        for name in mappings:
-            lane = complete(design, name, decoded)
-            try:
-                mapping(design, name, lane)
-            except InterfaceError:
-                continue
+        for name, lane in found:
             matches.append({"ops": [positions[op] for op in members], "mapping": name,
                             "exit": str(typ.element_type),
                             "parameters": {"elementwise": asdict(lane) | {"shape": list(lane.shape)}},
@@ -108,8 +137,11 @@ def regions(design, ops, *, limit=None):
 
 
 def preserved(function, designs):
-    """Preserve design matches even when the current backend cannot emit them yet."""
-    if not designs:
-        return set()
-    ops = tuple(function.body.block.ops)
-    return {id(ops[i]) for design in designs for region in regions(design, ops) for i in region["ops"]}
+    """Preserve design matches even when the current backend cannot emit them yet, and the loops that widen what they read.
+    What stays on the host is fused after placement."""
+    ops, kept = tuple(function.body.block.ops), set()
+    for design in designs:
+        for region in regions(design, ops) + float_products(design, ops):
+            members = [ops[i] for i in region["ops"]]
+            kept.update(members, (value.owner for op in members for value in op.operands if casts(value.owner, arith.ExtFOp)))
+    return {id(op) for op in kept}

@@ -9,14 +9,18 @@ The phases run in this order, always:
 phase           what it does                                                    decided by
 ==============  ==============================================================  ===============
 intake          admit and prepare the bundle (``merlin.compiler.frontend``)      Merlin
+round           the sums of a matmul are rounded where its unit rounds them     Merlin, from the design
 normalize       exact cleanup every program receives (``merlin.compiler.normalize``)  Merlin
 transform       exact library passes from ``TRANSFORMS``                        the plan: which, order, options
 cleanup         unread values, duplicate work and loop-invariant host scalars   Merlin
 place           legal alternatives per site, per unit                           Merlin (legality), the plan (choice)
 materialize     each placed region becomes a dispatch; residency intent         Merlin
 emit            the interface rules (``merlin.compiler.interface.verify``)             Merlin
-check           independent interpreter: bit-exact with the prepared program    Merlin
+check           independent interpreter: bit-exact with the rounded program     Merlin
 ==============  ==============================================================  ===============
+
+Only ``round`` changes numbers. Its outputs are compared with those of PyTorch, within a tolerance. All later phases keep every
+bit of the program that it returns, which is the prepared one if nothing was rounded.
 
 A plan (``merlin.plan``) is data an agent experiment or a person writes; it cannot add a
 phase, skip one, or choose an alternative that legality did not offer::
@@ -34,7 +38,7 @@ import json
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -49,7 +53,7 @@ if TYPE_CHECKING:
     from merlin.compiler.schedule.program import ProgramSchedule
 
 SCHEMA = "merlin.plan"
-PHASES = ("intake", "normalize", "transform", "cleanup", "place", "materialize", "emit", "check")
+PHASES = ("intake", "round", "normalize", "transform", "cleanup", "place", "materialize", "emit", "check")
 CHECKS = ("final", "each", "none")
 
 
@@ -89,7 +93,7 @@ def _layout_opportunities(module, designs, *, trace_origins):
 
     from merlin.common.digest import canonical_sha256
     from merlin.contracts.numerics.elementwise import SUM
-    from merlin.compiler.discovery.contraction import dispatch_candidates
+    from merlin.compiler.discovery.contraction import dispatch_candidates, float_products
     from merlin.compiler.discovery.convolution_window import direct_regions
     from merlin.compiler.discovery.elementwise import regions as lanes
 
@@ -99,7 +103,8 @@ def _layout_opportunities(module, designs, *, trace_origins):
     counts = Counter()
     for design in designs:
         dots = dispatch_candidates(design, ops, regions_only=True, limit=None)["regions"]
-        for region in chain(dots, direct_regions(design, ops, dots), lanes(design, ops)):
+        for region in chain(dots, direct_regions(design, ops, dots), lanes(design, ops),
+                            float_products(design, ops)):
             params = region["parameters"]
             if "direct_convolution" in params:
                 kind = "direct_convolution"
@@ -107,10 +112,12 @@ def _layout_opportunities(module, designs, *, trace_origins):
             elif "elementwise" in params:
                 geometry = params["elementwise"]
                 kind = geometry["operation"]
-                if kind == SUM:
-                    # Saturating sums apply the same scalar law at each
-                    # position, including after a common permutation.
+                if kind == SUM or "operands" in geometry:
+                    # Saturating sums and plain operations apply the same scalar
+                    # law at each position, including after a common permutation.
                     geometry = geometry | {"shape": sorted(geometry["shape"])}
+            elif "transposed" in params:
+                kind, geometry = "float_product", {}
             else:
                 continue
             root = ops[region["ops"][0]]
@@ -290,7 +297,10 @@ def _run(
 
 def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before=None,
           evaluate_bound=None) -> dict[str, Any]:
-    """``text`` (on the normalized signature) against the prepared program, bit for bit."""
+    """``text`` (on the normalized signature) against the prepared program, bit for bit.
+
+    A program with a bound tile also has to give the words of PyTorch, unless :func:`round_sums` changed it.
+    """
     from merlin.compiler.normalize.check import _arguments, read_conversions
     from merlin.verification.tile import answers_source_tiles_only
 
@@ -303,17 +313,17 @@ def check(bundle_dir: Path, prepared: Any, normalized: Any, text: str, *, before
 
         golden = load_program(bundle_dir, prepared.name, io_only=True)
         arguments = golden.arguments
+        captured = prepared.prepared_sha256 == hashlib.sha256(prepared.prepared_text.encode()).hexdigest()
     options = {"dialects": prepared.dialects, "evaluate_bound": evaluate_bound}
     before = before or _run(prepared.prepared_text, arguments, **options)
     after = _run(text, normalized.bind(arguments), tile_runs=(tile_runs := Counter()), share_runs=share_runs, **options)
     if evaluate_bound is None:
-        outputs = [bool(np.array_equal(a, b, equal_nan=np.issubdtype(np.asarray(a).dtype, np.floating)))
-                   for a, b in zip(before[0], after[0], strict=True)]
+        outputs = [bool(np.array_equal(a, b, equal_nan=True)) for a, b in zip(before[0], after[0], strict=True)]
         against_golden = None
     else:
         outputs = [exact_words(a, b) for a, b in zip(before[0], after[0], strict=True)]
         against_golden = [exact_words(a, b) and exact_words(a, c)
-                          for a, b, c in zip(golden.goldens, before[0], after[0], strict=True)]
+                          for a, b, c in zip(golden.goldens, before[0], after[0], strict=True)] if captured else None
     read = read_conversions(prepared.prepared_text, dialects=prepared.dialects) if before[1] else set()
     differing = sorted(k for k in read | (set(after[1]) & set(before[1]))
                        if k not in after[1] or not np.array_equal(before[1][k], after[1][k]))
@@ -416,10 +426,11 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
           check_level: str = "final", keep_stages: bool = False, dispatch_runner=None, tile_recipe=None,
           elements: frozenset[str] = frozenset(), tile_mappings=None, dialects=(), storage_type=None,
           supports_region=None, structured=False, outlined=None) -> list[Lowered]:
-    """Run every phase on every program of ``bundle``; raises on a refusal or a failed check."""
+    """Run every phase on every program of ``bundle``; raises on a refusal or a failed check. An as-authored program may have
+    ``elements`` and the short floats that the designs declare."""
     from merlin.api import _bundle
     from merlin.compiler.frontend import prepare
-    from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, verified_contract_values
+    from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, float_elements, verified_contract_values
 
     if outlined is None:
         outlined = not structured
@@ -439,7 +450,7 @@ def lower(bundle: Any, designs: list[Any], plan: dict[str, Any] | str | Path | N
     def verify_tiles(module):
         return verified_contract_values(module, designs, tile_recipe)
 
-    programs = prepare(bundle, elements=elements, verify_tiles=verify_tiles,
+    programs = prepare(bundle, elements=float_elements(bundle, designs).union(elements), verify_tiles=verify_tiles,
                        dialects=dialects, storage_type=storage_type)
     intake_s = time.perf_counter() - start
     if tile_mappings is not None:
@@ -477,6 +488,32 @@ def _drop_argument_identities(function):
     function.arg_attrs = ArrayAttr([DictionaryAttr(entry) for entry in kept]) if any(kept) else None
 
 
+def round_sums(prepared, bundle, designs, supports_region, *, check_level, evaluate_bound):
+    """The program that the later phases keep bit for bit, its outputs if they were computed, and a record of what was rounded."""
+    from merlin.compiler.interface.tiles import product_formats
+    from merlin.compiler.normalize.narrowing import round_before_bias
+
+    products = map(ir.float_product, ir.entry_function(prepared.module).body.block.ops)
+    if not any(map(product_formats, designs)) or not any(products):
+        return prepared, None, {}
+    module = prepared.module.clone()
+    if not (count := round_before_bias(ir.entry_function(module), designs, supports_region)):
+        return prepared, None, {}
+    module.verify()
+    text = ir.print_generic(module)
+    record = {"sums": count, "sha256": hashlib.sha256(text.encode()).hexdigest()}
+    prepared, outputs = replace(prepared, prepared_text=text, module=module), None
+    if check_level != "none":
+        from merlin.verification.numerical import load_program, same_outputs
+
+        data = load_program(bundle.path, prepared.name, io_only=True)
+        outputs = _run(text, data.arguments, dialects=prepared.dialects, evaluate_bound=evaluate_bound)
+        record["against_pytorch"] = report = same_outputs(data.goldens, outputs[0])
+        if not report["ok"]:
+            raise ValueError(f"{prepared.name}: the program with rounded sums is too far from PyTorch: {report}")
+    return prepared, outputs, {"rounded": record}
+
+
 def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, keep_stages,
                     dispatch_runner, tile_recipe, dialects, outlined, supports_region=None,
                     structured=False) -> list[Lowered]:
@@ -507,6 +544,9 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         elementwise_designs = [design for design in designs if outlined and design.name in units]
         # A plan may ask that a fused or shared operation names every site that came into it.
         trace_origins = plan["placement"].get("trace_origins", False)
+        prepared, reference, rounded = round_sums(prepared, bundle, elementwise_designs, supports_region,
+                                                  check_level=check_level, evaluate_bound=evaluate_bound)
+        lap("round")
         normalized = normalize(prepared, trace_origins=trace_origins, elementwise_designs=elementwise_designs,
                                supports_region=supports_region)
         lap("normalize")
@@ -516,7 +556,6 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         from merlin.compiler.global_opt.layout.propagation import LayoutBudgetExceeded
 
         applied, checks = [], []
-        reference = None
         input_sha256 = normalized.sha256
         live = live_contractions(ir.entry_function(module)) if plan["transforms"] else None
         opportunities = (_layout_opportunities(module, elementwise_designs, trace_origins=trace_origins)
@@ -674,7 +713,7 @@ def _lower_programs(programs, bundle, designs, plan, *, intake_s, check_level, k
         record: dict[str, Any] = {
             "schema": "merlin.lowering", "program": prepared.name, "bundle": str(bundle.path) if bundle else None,
             "phases": list(PHASES), "plan_sha256": digest(plan), "units": placement.units,
-            "normalized": normalized.record(), "transforms": applied, "cleanup": cleanup,
+            **rounded, "normalized": normalized.record(), "transforms": applied, "cleanup": cleanup,
             "interface": {"sha256": hashlib.sha256(text.encode()).hexdigest(), **census},
             "placement": {k: v for k, v in placed.items() if k != "sites"},
         }

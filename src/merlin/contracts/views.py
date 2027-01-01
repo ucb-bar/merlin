@@ -39,6 +39,7 @@ class Numerics(_View):
 class Acceptance(TypedDict):
     kind: Literal["exact_integer", "unresolved"]
     scope: str
+    device_errors: NotRequired[dict]
 
 
 class Application(_View):

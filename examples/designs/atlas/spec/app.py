@@ -6,6 +6,7 @@ from merlin.contracts.applications import (
     Phase,
     Tensor,
     attention,
+    device_errors,
     pending_accuracy,
     workloads,
 )
@@ -36,7 +37,15 @@ def application() -> Application:
             probe,
             dot_relu_add(),
         ),
-        acceptance=pending_accuracy("Supply output-quality limits before application admission."),
+        acceptance=pending_accuracy("Supply output-quality limits before application admission.") | {
+            "device_errors": device_errors(
+                {"mxu0_matmul": 0.5} | dict.fromkeys((
+                    "mxu1_matmul", "bias", "subtract", "scale", "exp", "reciprocal", "square", "sqrt", "tanh", "sin",
+                    "cos"), 2.0**-4),
+                scope=("Matrix products of FP8 numbers with a BF16 result, and BF16 lanes. The limit of mxu0_matmul is "
+                       "provisional: the array counts subnormal FP8 operands as zero, so weights below 2**-6 are lost. A mel "
+                       "filter bank of width 32 has an error of up to 0.34, other modules stay below 2**-4.")),
+        },
         unresolved=(("Model checkpoint revisions, evaluation datasets and whole-model qualification remain "
                      "separate from these matrix test cases."),),
     )

@@ -4,7 +4,7 @@ With a plan you select optional passes and choose among the alternatives that pl
 
 ## Write a plan
 
-Every program passes through eight fixed phases ([pipeline](../../src/merlin/compiler/pipeline/__init__.py)). Two of them read the plan: the transform phase runs the passes you name, and placement follows your preferences. Without a plan, Merlin runs no optional pass and takes the largest legal region for each site.
+Every program passes through nine fixed phases ([pipeline](../../src/merlin/compiler/pipeline/__init__.py)). Two of them read the plan: the transform phase runs the passes you name, and placement follows your preferences. Without a plan, Merlin runs no optional pass and takes the largest legal region for each site.
 
 From the repository root, save this plan and lower the same INT8 model as in [Lower a program](README.md).
 

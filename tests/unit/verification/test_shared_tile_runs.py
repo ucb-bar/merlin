@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from merlin.common.digest import sha256_text
 from merlin.common.placed_ir import PLACEMENT
 from merlin.verification import reference
 from merlin.verification.tile import evaluator
@@ -228,7 +229,7 @@ def test_an_evaluator_that_can_answer_a_call_or_its_body_shares_no_run(monkeypat
     assert expected[2] == {"alone": calls} and expected[0][5] != run(text, arguments)[0][5]
     golden = SimpleNamespace(arguments=arguments, goldens=[np.frombuffer(value, np.int32).reshape(2, 3) for value in expected[0]])
     monkeypatch.setattr(numerical, "load_program", lambda *_, **__: golden)
-    prepared = SimpleNamespace(name="forward", dialects=(), prepared_text=text)
+    prepared = SimpleNamespace(name="forward", dialects=(), prepared_text=text, prepared_sha256=sha256_text(text))
     normalized = SimpleNamespace(bind=lambda arguments: arguments)
     report = pipeline.check(None, prepared, normalized, text, evaluate_bound=evaluate_bound)
     assert report["ok"] and "tile_runs" not in report

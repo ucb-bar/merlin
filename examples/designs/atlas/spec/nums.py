@@ -202,7 +202,7 @@ TABLES = BF16_LUT.references(
 # every NaN result, including negative NaNs, and preserve signed zeros.
 NAN = 0x7fc0
 ELEMENTWISE = dict(
-    relu=lane_function("clear_negative_bf16", "relu", "result"),
+    relu=lane_function("relu", "relu", "result"),
     pack_fp8=lane_function("scaled_e4m3_rne", "pack", "operand"),
     peak=lane("row_max_total_broadcast"),
     sum=lane("row_sum_f32_tree_broadcast", rounding="nearest_even", nan=NAN),

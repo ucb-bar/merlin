@@ -16,9 +16,14 @@ from merlin.common.digest import (
     write_pretty_json,
 )
 from merlin.compiler.frontend import ir, open_bundle, prepare
+from merlin.compiler.interface.elementwise import Pointwise, declaration
+from merlin.compiler.interface.structured import FloatProduct
 from merlin.compiler.interface.tiles import RECIPE, RECIPE_SET, source_tiles
+from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
 from merlin.compiler.pipeline import lower, write
+from merlin.compiler.placement.outlined import dispatches
 from merlin.compiler.schedule.program import dispatch_steps
+from merlin.contracts.applications import accepted_device_error
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.oot.repository.forms import forms_of
 from merlin.oot.repository.hooks import HookRefusal, recipe_of
@@ -31,6 +36,7 @@ from merlin.verification.numerical import (
     load_program,
     rewrite_equivalence,
 )
+from merlin.verification.tile_numerics import evaluate, matrix_product
 
 
 def _arguments(values):
@@ -88,21 +94,17 @@ def _output(actual, golden, policy, tile=None):
     actual, golden = np.asarray(actual), np.asarray(golden)
     if actual.dtype != golden.dtype or actual.shape != golden.shape:
         return {"words_equal": False, **compare(actual, golden, policy)}
-    # Widen only for distance metrics. Retain the original bits including NaN payloads and signed zero.
+    # The words also show NaN payloads and signed zero.
     words = np.dtype(f"V{golden.itemsize}")
     different = int(np.count_nonzero(actual.view(words) != golden.view(words)))
-    if golden.dtype.name in {"bfloat16", "float8_e4m3fn", "float8_e5m2"}:
-        actual, expected = actual.astype(np.float32), golden.astype(np.float32)
-    else:
-        expected = golden
-    distances = compare(actual, expected, policy)
+    distances = compare(actual, golden, policy)
     del distances["ok"]
     if "rel_l2" in distances:
         if tile and different:
             distances["tile"] = list(tile)
-            distances["tile_rel_l2"] = _tile_error(actual, expected, tile)
-        unusual = ~(np.isfinite(actual) & np.isfinite(expected))
-        distances["same_nonfinite"] = bool(np.array_equal(actual[unusual], expected[unusual], equal_nan=True))
+            distances["tile_rel_l2"] = _tile_error(actual, golden, tile)
+        unusual = ~(np.isfinite(actual) & np.isfinite(golden))
+        distances["same_nonfinite"] = bool(np.array_equal(actual[unusual], golden[unusual], equal_nan=True))
     return {**distances, "dtype": str(golden.dtype),
             "different_words": different, "words_equal": different == 0}
 
@@ -157,7 +159,71 @@ def _source(single, program, elements, row, design):
     row.update(rewrite=rewrite, outputs=checks, exact=all(c["words_equal"] for c in checks))
 
 
-def _check(bundle, program, design, elements, folder, row, recipe, backend, covers):
+def _device_result(design, call, operands):
+    """The words that the design computes for a placed float computation, and its tile. None if the body itself has them."""
+    name = call.mapping
+    if call.is_elementwise:
+        computed = call.elementwise(design)
+        if not isinstance(computed, Pointwise):
+            return None
+        declared, arithmetic = declaration(design, name)
+        words = [np.uint16(computed.immediate_bits) if index is None else operands[index].view(np.uint16)
+                 for index in computed.operands]
+        lanes = [np.broadcast_to(value, computed.shape).reshape(-1, 1) for value in words]
+        result = evaluate(design.numerics, arithmetic | {"operations": [computed.operation]}, lanes, lanes[0].shape)
+        return result, (declared["max_rows"], declared["columns"])
+    if call.is_move or call.is_tile or call.is_region or not isinstance(product := call.projections()[0], FloatProduct):
+        return None
+    left, right = (np.ascontiguousarray(operands[index]).view(np.uint8) for index in product.operands)
+    if product.transposed:
+        right = right.swapaxes(-1, -2)
+    pairs = zip(*(value.reshape(-1, *value.shape[-2:]) for value in (left, right)), strict=True)
+    return np.stack([matrix_product(design, name, *pair) for pair in pairs]), design.software["mappings"][name]["tile"][:2]
+
+
+def device_outputs(design, module, arguments):
+    """The outputs of a placed program with the arithmetic of the device, and whether that differs from what a body says."""
+    placed, rounded = {call.call: call for call in dispatches(module)}, []
+
+    def compute(op, _index, results, env):
+        call = placed.get(op)
+        if found := call and _device_result(design, call, [env[id(value)] for value in op.operands]):
+            rounded.append(call)
+            return [found[0].astype("<u2").view(results[0].dtype).reshape(results[0].shape)]
+
+    return reference.evaluate(module, arguments, substitute=compute), bool(rounded)
+
+
+def _device_arithmetic(design, result, data, dialects):
+    """Compute every placed float computation as the device does it, and compare that with the operations of the program on the
+    same operands. The numbers come from the spec, not from a simulator. A mapping without a limit in app.py has to be exact."""
+    module = reference.parse(result.text, dialects=dialects)
+    placed = {call.call: call for call in dispatches(module)}
+    rows = []
+
+    def compute(op, _index, results, env):
+        call = placed.get(op)
+        found = call and _device_result(design, call, [env[id(value)] for value in op.operands])
+        if not found:
+            return
+        (words, tile), wanted, limit = found, results[0], accepted_device_error(design, call.mapping)
+        error = _output(words.astype("<u2").view(wanted.dtype).reshape(wanted.shape), wanted, FloatPolicy(), tile)
+        rows.append({"mapping": call.mapping, "sites": list(call.sites), "maximum": limit, **error,
+                     "ok": error["same_nonfinite"] and error.get("tile_rel_l2", 0.0) <= limit})
+
+    layouts = map(WeightLayout.from_record, result.record["normalized"]["weight_layouts"])
+    reference.evaluate(module, bind_layouts(list(layouts), data.arguments), substitute=compute)
+    return rows
+
+
+def _only(product, design, admits):
+    """Admit no product but the ones of this mapping, so placement cannot choose another unit for it."""
+    others = design.software["mappings"].keys() - {product}
+    return lambda region: region["mapping"] not in others and (
+        region.get("kind") != "region" if admits is None else admits(region))
+
+
+def _check(bundle, program, design, elements, folder, row, recipe, backend, covers, product):
     single = replace(bundle, programs=(program,))
     if recipe is None:
         _source(single, program, elements, row, design)
@@ -165,6 +231,8 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
     options = backend.options(row) if backend else {}
     options.update(elements=elements, keep_stages=True, check_level="final",
                    outlined=backend is None or backend.compiler.outlined_dispatches)
+    if product is not None:
+        options["supports_region"] = _only(product, design, options.get("supports_region"))
     if covers:
         options = search_options(options)
     result, = lower(single, [design], **options)
@@ -178,6 +246,9 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
         if not words or len(words) != len(program.results):
             raise ValueError("bound program lacks a reference check for every output")
         row.update(exact=all(words), outputs=[{"words_equal": ok} for ok in words])
+    if device_arithmetic := _device_arithmetic(
+            design, result, load_program(bundle.path, program.name, io_only=True), bundle.dialects):
+        row["device_arithmetic"] = device_arithmetic
     result.record["bundle"] = None  # The report binds the manifest, independent of the local path.
     write([result], folder, options.get("plan"))
     if result.program_schedule is None:
@@ -209,32 +280,38 @@ def _check(bundle, program, design, elements, folder, row, recipe, backend, cove
         candidates=sorted({alt["mapping"] for site in sites for alt in site["alternatives"]
                            if alt["unit"] == design.name}),
         placements=dict(placements),
+        host_reasons=sorted({site["why"] for site in sites if site["placed"] == "host"}),
     )
 
 
 def _passes(row, tolerance):
     if "refusal" in row or not row["interface_check"]["ok"] or not row.get("rewrite", {"ok": True})["ok"]:
         return False
+    if not all(error["ok"] for error in row.get("device_arithmetic", ())):
+        return False
     return all(c["words_equal"] or (tolerance > 0 and c.get("rel_l2", 1) <= tolerance
                and c.get("tile_rel_l2", 0) <= tolerance
                and c["cosine"] >= 1 - tolerance**2 / 2 and c["same_nonfinite"]) for c in row["outputs"])
 
 
-def _build(out, bundle, design, elements, recipe, backend, covers):
+def _build(out, bundle, design, elements, recipe, backend, covers, product):
     rows = _index(bundle)
     for i, program in enumerate(bundle.programs):
         row = rows[program.name]
         row.update(directory=f"cases/{i}")
         try:
-            _check(bundle, program, design, elements, out / row["directory"], row, recipe, backend, covers)
+            _check(bundle, program, design, elements, out / row["directory"], row, recipe, backend, covers, product)
         except (ValueError, reference.ReferenceError, NotImplementedError) as error:
             row["refusal"] = f"{type(error).__name__}: {error}"
     write_pretty_json(out / "programs.json", rows)
 
 
 def qualify(design, bundle_path, out, *, against=(), elements=(), tolerance=0.0, repository=None, requests=None,
-            required_forms=None, required_schedules=None, covers=0):
-    """Check independent as-authored cases and expose reuse across benchmark splits."""
+            required_forms=None, required_schedules=None, covers=0, product=None):
+    """Check independent as-authored cases and expose reuse across benchmark splits.
+
+    With ``product``, only this matmul mapping takes the products of the programs.
+    """
     if required_schedules and (not requests or not required_schedules.keys() <= requests.keys()):
         raise ValueError("expected a placement request for every required schedule")
     if required_forms and (not requests or not required_forms.keys() <= requests.keys()):
@@ -283,9 +360,10 @@ def qualify(design, bundle_path, out, *, against=(), elements=(), tolerance=0.0,
                                     ignore=lambda path, names: {"__pycache__"}),
         "packages": {name: version(name) for name in ("numpy", "xdsl", "ml_dtypes")},
         "elements": sorted(elements), "covers": covers, "admission": backend.identity if backend else None,
+        **({"product": product} if product is not None else {}),
     }
     entry = cache.memo("tests", "pre-oot", identity,
-                       lambda folder: _build(folder, bundle, design, elements, recipe, backend, covers))
+                       lambda folder: _build(folder, bundle, design, elements, recipe, backend, covers, product))
     cache.materialize(entry, out)
     rows = json.loads((out / "programs.json").read_text())
     previous = defaultdict(list)

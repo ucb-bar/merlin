@@ -5,6 +5,7 @@ from dataclasses import replace
 from merlin.contracts.applications import (
     Capture,
     RotaryScaling,
+    device_errors,
     pending_accuracy,
     workloads,
 )
@@ -64,7 +65,9 @@ def application() -> Application:
         acceptance=pending_accuracy(
             "Exact BF16 kernel bits require the selected independent golden. "
             "Whole-model perplexity acceptance remains unbound."
-        ),
+        ) | {"device_errors": device_errors(
+            dict.fromkeys(("projection", "vpu_scalar", "exp", "reciprocal", "rsqrt"), 2.0**-4),
+            scope="FP8 matrix products with a BF16 result and every block scale at one, and BF16 lanes.")},
         unresolved=(
             "FP32 mathematical workload definitions do not establish equivalence to the MX quantized implementation.",
             "No native FP4/FP6/FP8 numerical test is generated without an independently checked MX arithmetic evaluator.",

@@ -650,10 +650,10 @@ class ImmediateRows:
         if not self.opcodes or len(set(self.opcodes.values())) != len(self.opcodes):
             raise ValueError("each scalar operation needs its own code")
 
-    def bind(self, record: Record, *, mapping: str, semantics: str, arithmetic: ScalarArithmetic,
-             format_name: str, memory: str, columns: int, tile_rows: int) -> None:
+    def mapping(self, instructions: list[Record], memory: Memory, *, semantics: str, arithmetic: ScalarArithmetic,
+                tile_rows: int) -> Record:
         """Check the selected payload and bound live tiles by both field widths and physical capacity."""
-        forms = [form for row in record["isa"]["instructions"] if row["id"] == self.command
+        forms = [form for row in instructions if row["id"] == self.command
                  for form in row.get("payloads", ()) if form["name"] == self.payload]
         if len(forms) != 1:
             raise ValueError(f"expected one {self.command}.{self.payload} payload")
@@ -680,27 +680,20 @@ class ImmediateRows:
             raise ValueError("operation codes disagree with the selected arithmetic or selector")
         if field(self.register, self.immediate)["width"] != arithmetic.format.bits:
             raise ValueError("immediate and element widths disagree")
-        store = record["sw"]["memories"][memory]
-        row_bytes = store["address_unit"]["bytes"]
-        if (columns * arithmetic.format.bits != 8 * row_bytes or store["bytes"] % row_bytes
-                or type(tile_rows) is not int or tile_rows <= 0):
+        row_bytes = memory.address_unit
+        columns, remainder = divmod(8 * row_bytes, arithmetic.format.bits)
+        if remainder or columns < 1 or memory.bytes % row_bytes or type(tile_rows) is not int or tile_rows <= 0:
             raise ValueError("vector lanes must occupy one addressable row")
-        capacity = min(store["bytes"] // row_bytes, *(1 + maximum(self.row_count[0], name) for name in self.addresses))
-        if not store["banks"] or capacity % (store["banks"] * tile_rows):
+        capacity = min(memory.bytes // row_bytes, *(1 + maximum(self.row_count[0], name) for name in self.addresses))
+        if not memory.banks or capacity % (memory.banks * tile_rows):
             raise ValueError("banks must contain whole addressable tiles")
         count = min(maximum(*self.row_count), capacity // (tile_rows * self.live_buffers) * tile_rows)
         if count < 1:
             raise ValueError("live buffers do not fit in local storage")
-        ops = record["nums"].get("elementwise", {})
-        mappings = record["sw"].get("elementwise_mappings", {})
-        if mapping in mappings or semantics in ops:
-            raise ValueError("duplicate elementwise binding")
-        op = {"format": format_name, "rounding": arithmetic.rounding, "operations": list(arithmetic.operations)}
-        instruction = {"id": self.command, "payload": self.payload, "register": self.register, "selector": self.selector,
-                           "immediate": self.immediate, "rows": list(self.row_count), "opcodes": self.opcodes}
-        bound = {"semantics": semantics, "columns": columns, "max_rows": count, "instruction": instruction}
-        record["nums"]["elementwise"] = {**ops, semantics: op}
-        record["sw"]["elementwise_mappings"] = {**mappings, mapping: bound}
+        return {"semantics": semantics, "columns": columns, "max_rows": count, "instruction": {
+            "id": self.command, "payload": self.payload, "register": self.register, "selector": self.selector,
+            "immediate": self.immediate, "rows": list(self.row_count), "opcodes": self.opcodes}}
+
 
 ConfigT = TypeVar("ConfigT")
 CatalogT = TypeVar("CatalogT")

@@ -75,15 +75,17 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
-from merlin.api import load_bundle
+from merlin.api import load_bundle, prepare
 from merlin.compiler.frontend import Bundle
 from merlin.compiler.normalize.weights import WeightLayout, bind_layouts
 from merlin.common import cache, cpu_pool
 from merlin.common.digest import sha256_file, sha256_text
+from merlin.contracts import load_design
 from merlin.oot.engines import (
     DEFAULT_FIDELITY,
     MARKER,
@@ -97,7 +99,7 @@ from merlin.oot.engines import (
     read_result,
     select,
 )
-from merlin.oot.grading.input import compile_case
+from merlin.oot.grading.input import compile_case, design_path
 from merlin.oot.grading.measurement import FRESH_ENV as FRESH_ENV, fresh, genuine_cycles
 from merlin.oot.grading.probe import (
     ABIS,
@@ -110,23 +112,24 @@ from merlin.oot.grading.probe import (
     kinds_for,
 )
 from merlin.oot.repository.composition import resolve
+from merlin.oot.repository.forms import supports_region
 from merlin.oot.repository.manifest import PLACED_INPUTS, load
 from merlin.runtime import rv64_stack
 from merlin.runtime.abi import Param, prototype, signature
 from merlin.runtime.artifact import link_input
 from merlin.runtime.host_phase import HostProfile
+from merlin.runtime.output_checks import float_check, float_limits, float_literal
 from merlin.runtime.toolchain import Tools
 from merlin.verification import reference
-from merlin.verification.numerical import load_program
+from merlin.verification.numerical import is_float, load_program
 
 LoadIO = Callable[[], tuple[list[np.ndarray], list[np.ndarray]]]
 
 ABI = ABIS[0]
-FLOATS = ("f32", "f64")
 
 
-def _interface_inputs(capture, program, interface, text, inputs):
-    """Reproduce normalization's weight binding for a saved placed interface."""
+def interface_inputs(capture, program, interface, text, inputs, design, manifest):
+    """Reproduce normalization's weight binding for a placed interface saved for the compiler of ``manifest``."""
     receipt = Path(interface).with_name("lowering.json")
     if not receipt.is_file():
         return inputs
@@ -136,20 +139,23 @@ def _interface_inputs(capture, program, interface, text, inputs):
     layouts = lowering["normalized"]["weight_layouts"]
     if not layouts:
         return inputs
-    from merlin.compiler.frontend.prepare import prepare_program
     from merlin.compiler.normalize import normalize
+    from merlin.compiler.pipeline import round_sums
 
-    prepared = prepare_program(capture.program(program), capture.format, dialects=capture.dialects)
-    normalized = normalize(prepared)
+    designs = [design] if manifest.outlined_dispatches else []
+    supported = partial(supports_region, manifest)
+    prepared, = prepare(replace(capture, programs=(capture.program(program),)), design=design)
+    prepared, *_ = round_sums(prepared, capture, designs, supported, check_level="none", evaluate_bound=None)
+    normalized = normalize(prepared, elementwise_designs=designs, supports_region=supported)
     if (lowering["normalized"]["prepared_sha256"] != normalized.prepared_sha256
             or layouts != normalized.record()["weight_layouts"]):
         raise ValueError("weight layouts differ from the captured program")
     return normalized.bind(inputs)
 
 
-def run_interfaces(repo, bundle, program, variants, out, *, engine, sims=None, exact_float=False, timeout_s=300):
+def run_interfaces(repo, bundle, program, variants, out, *, engine, design=None, sims=None, exact_float=False, timeout_s=300):
     """Compile and execute named interfaces on the same captured inputs and goldens."""
-    repo, out = Path(repo), Path(out)
+    repo, out = Path(repo), Path(out).resolve()
     if not variants or any(name in ("", ".", "..") or Path(name).name != name for name in variants):
         raise ValueError("interface variants must have local directory names")
     capture = bundle if isinstance(bundle, Bundle) else load_bundle(bundle)
@@ -159,12 +165,13 @@ def run_interfaces(repo, bundle, program, variants, out, *, engine, sims=None, e
     chain = resolve(repo)
     target = chain.manifest.target
     choice = select(target, engine=engine, tools=tools, sims=sims)
+    selected = load_design(design_path(target, design))
     arms = {}
     out.mkdir(parents=True, exist_ok=False)
     for name, interface in variants.items():
         text = Path(interface).read_text()
-        inputs = _interface_inputs(capture, program, interface, text, tensors.arguments)
-        case = Program(program, text, {}, bundle=capture, interface=True, exact_float=exact_float)
+        inputs = interface_inputs(capture, program, interface, text, tensors.arguments, selected, chain.manifest)
+        case = Program(program, text, {}, design=design, bundle=capture, interface=True, exact_float=exact_float)
         result = _one(repo, chain.manifest.compile, chain, case, 0, 0, out / name,
                       tools=tools, engine=choice.engine, target=target, timeout_s=timeout_s, jail=None,
                       env=tools.compile_env(), isa=None, inputs=inputs, goldens=tensors.goldens)
@@ -191,13 +198,13 @@ def inputs_for(params: list[Param], seed: int, index: int, *, bound: int = 2**20
     for p in params:
         if p.output:
             continue
-        if p.element in FLOATS:
-            arrays.append(rng.standard_normal(size=p.shape).astype(reference.storage_dtype(p.element)))
+        if is_float(kind := reference.storage_dtype(p.element)):
+            arrays.append(rng.standard_normal(size=p.shape).astype(kind))
             continue
         if p.element == "i1":
             arrays.append(rng.integers(0, 2, size=p.shape).astype(bool))
             continue
-        info = np.iinfo(reference.storage_dtype(p.element))
+        info = np.iinfo(kind)
         low, high = max(info.min, -bound), min(info.max, bound)
         arrays.append(rng.integers(low, high, size=p.shape, endpoint=True, dtype=info.dtype))
     return arrays
@@ -216,9 +223,7 @@ def program_inputs(program: Program, params: list[Param], target: str, env, seed
     if program.family == "dispatch_region":
         return inputs_for(params, seed, index, bound=2**64)
     if program.mapping is not None:
-        from merlin.contracts import load_design
         from merlin.contracts.dialects.virtual import sample_virtual_tile
-        from merlin.oot.grading.input import design_path
 
         design = load_design(design_path(target, program.design, env))
         operands = sample_virtual_tile(design, program.mapping, np.random.default_rng([seed, index]))
@@ -325,21 +330,12 @@ FLOAT_CHECK = """  {{
 """
 
 
-def _float_literal(value: float, ctype: str) -> str:
-    suffix = "f" if ctype == "float" else ""
-    if math.isnan(value):
-        return f"__builtin_nan{suffix}(\"\")"
-    if math.isinf(value):
-        return f"{'-' if value < 0 else ''}__builtin_inf{suffix}()"
-    return value.hex() + suffix
-
-
 def _literals(ctype: str, values: np.ndarray) -> str:
     values = np.asarray(values)
     if values.dtype.kind == "V":  # a storage-only float (bf16, f8E4M3FN): the C ABI carries its raw words
         values = values.view(f"<u{values.dtype.itemsize}")
     if values.dtype.kind == "f":  # hexadecimal literals: exact, whatever the value
-        numbers = [_float_literal(float(v), ctype) for v in values.ravel()]
+        numbers = [float_literal(float(v), ctype) for v in values.ravel()]
     else:
         numbers = [str(int(v)) for v in values.ravel()]
     return ",\n  ".join(", ".join(numbers[i : i + 24]) for i in range(0, len(numbers), 24))
@@ -371,13 +367,11 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
     """The C source that calls ``forward`` on ``inputs`` and compares its outputs with ``expected``.
 
     Integer outputs must match element for element; floating outputs as whole-phase grading compares
-    them (:func:`merlin.oot.grading.phase.float_check`: exact, or within ``merlin.verification``'s float
+    them (:func:`merlin.runtime.output_checks.float_check`: exact, or within ``merlin.verification``'s float
     policy), since a compiler that follows the IR may still sum or fuse in another order. ``exact_float``
-    drops that allowance.
+    drops that allowance. A BF16 or FP8 output starts as the complement of its golden, which that check
+    looks for, because the sentinel of the other types can be an ordinary number there.
     """
-    from merlin.oot.grading.phase import float_check
-    from merlin.verification.numerical import FloatPolicy
-
     arrays, checks, held, zoned = [], [], [], []
 
     def guarded(kind, param, value, fill, const=""):
@@ -390,10 +384,15 @@ def harness(name: str, params: list[Param], inputs: list[np.ndarray], expected: 
         held.append((p.name, _stored(p, x)))
     for p, want in zip([p for p in params if p.output], expected, strict=True):
         arrays.append(_array(p.ctype, f"{p.name}_expected", want))
+        kind = np.dtype(reference.storage_dtype(p.element))
+        limits = None if exact_float else float_limits(kind)
         # A sentinel, not zeros, so a forward() that writes nothing cannot pass on an all-zero result.
-        guarded("result", p, want, f"[0 ... {p.size - 1}] = ({p.ctype}){UNWRITTEN:#x}")
-        if p.element in FLOATS and not exact_float:
-            check = float_check(p.name, np.asarray(want, reference.storage_dtype(p.element)), FloatPolicy())
+        fill = f"[0 ... {p.size - 1}] = ({p.ctype}){UNWRITTEN:#x}"
+        if limits and kind.kind == "V":
+            fill = _literals(p.ctype, ~np.asarray(want, kind).view(f"<u{kind.itemsize}"))
+        guarded("result", p, want, fill)
+        if limits:
+            check = float_check(p.name, np.asarray(want, kind), limits)
             checks.append(FLOAT_CHECK.format(check=check, name=p.name, marker=MARKER))
         else:
             checks.append(CHECK.format(size=p.size, name=p.name, marker=MARKER))
@@ -955,7 +954,6 @@ def _grading_artifact(directory, record, count, tools, repo):
 
 def _peak_cycles(text: str, design: Path) -> int | None:
     from merlin.compiler.frontend import ir
-    from merlin.contracts import load_design
 
     work = sum(math.prod(ir.matrix_shape(op)) for op in ir.parse(text).walk() if ir.integer_contraction(op))
     peak = load_design(design).peak_multiplications()
@@ -1017,7 +1015,6 @@ def _compile_and_link(repo, command, plan, program: Program, index: int, seed: i
         outcome.detail = f"link: {error}"
         return outcome, None
     from merlin.oot.grading import forbidden
-    from merlin.oot.grading.input import design_path
 
     design = design_path(target, program.design, env)
     if problem := forbidden.check_binary(elf, forbidden.load(target, design), timeout_s=timeout_s):

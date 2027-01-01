@@ -14,9 +14,9 @@ Bind the table with `self.tile_equations`. The binding checks the register
 order, the encoded operands used by retained settings and the numerical
 rule for each operation. A bitwise copy needs no rounding rule.
 
-A command with a selector can use the same equations. The right operand
-in [MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa.py) is a scalar
-field. In [Atlas](../../examples/designs/atlas/spec/isa.py) it is another
+A command with a selector can use the same equations. The right operand of
+these two in [MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa.py) is a
+scalar field. In [Atlas](../../examples/designs/atlas/spec/isa.py) it is another
 register pair.
 
 ```python
@@ -36,7 +36,9 @@ VMUL_BF16 = dst.write(lhs * rhs, "Lane product.")
 The enclosing command supplies the row range and guards. `select_tile`
 matches by mnemonic and follows selector order. A missing equation leaves a
 selector undescribed. A misspelled mnemonic or missing numerical rule is an
-error. A scalar on the right of `+` or `*` addresses every lane. Check
+error. An equation that holds only for some values of another field takes
+them as a condition, for example `when=row_length == 1`. A scalar on the
+right of `+` or `*` addresses every lane. Check
 [rounding and tables](share-lookup-tables.md#pinned-lookup-tables) separately.
 
 ## Instructions with a common operand layout

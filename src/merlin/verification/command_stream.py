@@ -19,6 +19,7 @@ from merlin.contracts.isa.operands import (
 )
 from merlin.contracts.isa.plane_transfer import PlaneTransfer
 from merlin.contracts.isa.stream import read_conflict, stream_rules
+from merlin.contracts.isa.transitions import Controllers
 from merlin.contracts.model import Design
 from merlin.contracts.views import Record
 
@@ -233,6 +234,7 @@ class Machine:
         self.then = {key.partition(".")[0]: form["then"] for key, (_, form) in self.commands.items() if form.get("then")}
         self.previous, self.between = None, []  # the instruction issued last; moves since, when another must complete it
         self.setters = {name: key for key, (name, form) in self.commands.items() if is_setting(form)}
+        self.controllers, self.looping = Controllers(design.isa), False
         self.inputs, self.output, self.last, self.memory, self.result, self.terms = inputs, output, {}, {}, {}, 0
 
     def key(self, value):
@@ -472,6 +474,7 @@ class Machine:
         if command not in self.commands:
             raise Abstained(f"{command} is not described")
         name, form = self.commands[command]
+        self.launch(command.partition(".")[0], this)
         this = {**self.fixed[command.partition(".")[0]], **this}
         for field, most in self.maximum[command].items():
             if this[field] > most:
@@ -548,6 +551,27 @@ class Machine:
                     row, x, y = conflict
                     raise Abstained(f"output row {row} may overwrite unread block ({x}, {y})")
         return effects
+
+    def launch(self, instruction, this):
+        """Give the launch of a hardware loop the settings of the slot that it takes.
+
+        A software model has only one slot, so a setting that differs from the one sent last is refused."""
+        rule = self.controllers.rules.get(self.controllers.owner.get(instruction, instruction), {})
+        self.looping = rule.get("kind") == "launch"
+        if not self.looping:
+            return
+        try:
+            step = self.controllers.issue(0, instruction, this)
+        except ValueError as error:
+            raise Refuted(str(error)) from None
+        for form, key in self.setters.items() if step["action"] == "launch" else ():
+            if (setting := key.partition(".")[0]) not in rule["configured_by"]:
+                continue
+            taken = {k.partition(".")[2]: v for k, v in step["values"].items() if k.startswith(f"{setting}.")}
+            sent, self.last[(form,)] = self.last.get((form,), {}), taken
+            if stale := next((k for k, v in taken.items() if sent.get(k, v) != v), None):
+                raise Refuted(f"{instruction} takes {stale}={taken[stale]:#x} of {setting} from slot {step['slot']}, not the "
+                              f"{sent[stale]:#x} sent last: send every setting before each launch")
 
     def say(self, test, this):
         """The fields that a test looks at, with their values."""
@@ -736,10 +760,10 @@ class Machine:
                 self.memory[place.name, row, lane * place.parts + p] = value if place.parts == 1 else ("part", p, value)
 
     def host_row(self, direction, place, format, rows, columns):
-        """Element size and row stride in bytes, after checking the data mover's limits."""
+        """Element size and row stride in bytes, after checking the data mover's limits. A hardware loop splits its rows itself."""
         size, ((name, mover),) = self.bits[place.format or format] // 8, self.movers.items()
         limit = mover[direction]
-        if size * columns > limit["max_row_bytes"]:
+        if size * columns > limit["max_row_bytes"] and not self.looping:
             raise Refuted(f"moves {size * columns} bytes in one row; {name} allows {limit['max_row_bytes']}")
         for what, value, unit in (("address", place.at, limit["address_multiple"]), ("size", size * columns, limit["size_multiple"])):
             if value % unit:

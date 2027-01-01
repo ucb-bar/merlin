@@ -18,13 +18,13 @@ PINS = ("unit", "mapping", "design_sha256", "contract_sha256")
 
 
 def _placed_raw_product(dispatch, mappings):
+    from merlin.compiler.interface.structured import Product
+
     mapping = dispatch.mapping
     if (dispatch.schedule or dispatch.retained_operand or mapping not in mappings
             or dispatch.is_elementwise or dispatch.is_region):
         raise ValueError("tile import requires one raw placed product")
-    products = dispatch.projections()
-    if (len(products) != 1 or products[0].operands != (0, 1) or products[0].scale is not None
-            or products[0].bias is not None or products[0].relu):
+    if dispatch.projections() != [Product((0, 1), None, False)]:
         raise ValueError("tile import requires a raw product in ABI order")
     return mapping
 

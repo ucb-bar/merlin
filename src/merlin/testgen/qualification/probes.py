@@ -6,7 +6,7 @@ from pathlib import Path
 from merlin.common.digest import canonical_sha256, write_pretty_json
 from merlin.contracts.dialects.virtual import virtual_tile_signatures
 from merlin.contracts.numerics.arithmetic import bounded_signed_dot, floating
-from merlin.contracts.numerics.elementwise import BINARY, PREDICATES
+from merlin.contracts.numerics.elementwise import BINARY, PREDICATES, direct
 from merlin.testgen.qualification.operations import catalog, operations
 
 
@@ -33,10 +33,13 @@ def _window(channels, filters):
 
 
 def plan(design, *, connected=False, shapes_from=None, max_macs=16_777_216):
-    """Nominate source programs. Placement checks rounding, geometry and instructions."""
+    """Nominate source programs. Placement decides which of them the design takes."""
     probes, missing, skipped = {}, {}, {}
     signatures = virtual_tile_signatures(design)
     shapes = model_shapes(shapes_from) if shapes_from else {}
+    lanes = design.software.get("elementwise_mappings", {})
+    numbers = {op for row in lanes.values() if not direct(row.get("instruction", {}))
+               for op in design.numerics["elementwise"][row["semantics"]]["operations"]}
     for name, operation in operations(design):
         if operation.family == "product":
             signature = signatures.get(name)
@@ -70,13 +73,16 @@ def plan(design, *, connected=False, shapes_from=None, max_macs=16_777_216):
             missing[name] = "no matching binary tensor probe"
             continue
         limit, columns = operation.geometry
+        tensors = direct(lanes[name]["instruction"])
         for op in sorted(BINARY.intersection(operation.operations)):
+            literal = op in PREDICATES and not (tensors and op in numbers)
             for rows in (limit, limit + 1):
-                probes.setdefault((op, rows, columns), []).append(name)
-                if op in PREDICATES:
+                if tensors:
+                    probes.setdefault((op, rows, columns), []).append(name)
+                if literal:
                     for kind in ("small", "large"):
                         probes.setdefault((op + "_" + kind, rows, columns), []).append(name)
-            if connected and op in PREDICATES:
+            if connected and literal:
                 probes.setdefault((op + "_chain", limit, columns), []).append(name)
     cases = {}
     for (op, *dims), names in sorted(probes.items()):

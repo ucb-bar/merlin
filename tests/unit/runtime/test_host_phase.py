@@ -1,3 +1,4 @@
+import ctypes
 import json
 import re
 import shutil
@@ -477,12 +478,48 @@ module {
     assert "bf" not in subprocess.check_output([symbols, "-u", artifact], text=True)
 
 
+def test_fp8_casts_round_once_and_give_the_codes_of_pytorch(tmp_path, cc):
+    torch = pytest.importorskip("torch")
+    codes = torch.arange(256, dtype=torch.uint8).view(torch.float8_e4m3fn)
+    numbers = codes.float()
+    halfway = (numbers[:-1] + numbers[1:]) / 2
+    beside = [torch.nextafter(halfway, torch.tensor(end)) for end in (torch.inf, -torch.inf)]
+    wide = torch.cat([numbers, halfway, *beside, torch.tensor([464, 465, -480, 1e30, torch.inf, -torch.inf, 1e-40])])
+    brain = torch.arange(-1 << 15, 1 << 15, dtype=torch.int16).view(torch.bfloat16)
+    triple = subprocess.check_output([cc, "-dumpmachine"], text=True).strip()
+    profile = HostProfile(target_triple=triple, object_flags=("-relocation-model=pic",), expand_bf16=True)
+    for cast, x, start, end, kind in (
+        ("truncf", wide, "f32", "f8E4M3FN", torch.float8_e4m3fn), ("truncf", brain, "bf16", "f8E4M3FN", torch.float8_e4m3fn),
+        ("extf", codes, "f8E4M3FN", "f32", torch.float32), ("extf", codes, "f8E4M3FN", "bf16", torch.bfloat16),
+        ("fptosi", codes[numbers.abs() < 128], "f8E4M3FN", "i8", torch.int8),
+    ):
+        directory = tmp_path / f"{start}-{end}"
+        directory.mkdir()
+        source, result = f"tensor<{len(x)}x{start}>", f"tensor<{len(x)}x{end}>"
+        (directory / "source.mlir").write_text(f"""module {{
+          func.func @forward(%x: {source}) -> {result} {{
+            %empty = tensor.empty() : {result}
+            %y = linalg.map {{ arith.{cast} }} ins(%x : {source}) outs(%empty : {result})
+            return %y : {result}
+          }}
+        }}""")
+        try:
+            artifact = compile_host(directory / "source.mlir", directory, 2, 60, profile=profile)
+        except ToolNotFound as error:
+            pytest.skip(str(error))
+        subprocess.run([cc, "-shared", artifact, "-o", directory / "host.so"], check=True)
+        actual, expected = torch.empty(len(x), dtype=kind), x.to(kind)
+        ctypes.CDLL(str(directory / "host.so")).forward(*(ctypes.c_void_p(t.data_ptr()) for t in (x, actual)))
+        same = actual.view(torch.uint8) == expected.view(torch.uint8) if actual.itemsize == 1 else actual == expected
+        assert torch.all(same | actual.isnan() & expected.isnan()), (start, end)
+
+
 def test_bf16_moves_keep_their_words():
     moved = """
   llvm.mlir.global private constant @__constant_4xbf16(dense<1.0> : tensor<4xbf16>) : !llvm.array<4 x bf16>
   %7 = llvm.mlir.addressof @__constant_4xbf16 : !llvm.ptr
   %0 = llvm.mlir.constant(0x7FC0 : bf16) : bf16
-  %1 = llvm.mlir.constant(-3.140630e+00 : bf16) : bf16
+  %1 = llvm.mlir.constant(-3.140630e+00 : bf16) {prov.module = "0"} : bf16
   %2 = llvm.load %p : !llvm.ptr -> bf16
   %5 = llvm.select %c, %0, %2 : i1, bf16
   %6 = llvm.bitcast %w : i16 to bf16
@@ -494,7 +531,7 @@ def test_bf16_moves_keep_their_words():
   llvm.mlir.global private constant @__constant_4xbf16(dense<1.0> : tensor<4xbf16>) : !llvm.array<4 x bf16>
   %7 = llvm.mlir.addressof @__constant_4xbf16 : !llvm.ptr
   %0 = llvm.mlir.constant(32704 : i16) : i16
-  %1 = llvm.mlir.constant(-16311 : i16) : i16
+  %1 = llvm.mlir.constant(-16311 : i16) {prov.module = "0"} : i16
   %2 = llvm.load %p : !llvm.ptr -> i16
   %5 = llvm.select %c, %0, %2 : i1, i16
   %6 = llvm.bitcast %w : i16 to i16

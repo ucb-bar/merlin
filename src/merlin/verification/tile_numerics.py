@@ -219,3 +219,32 @@ def product(design, mapping, lhs, rhs, seed):
         raise Abstained("expected byte-encoded tile operands")
     raw = evaluate_virtual_tile(design, mapping, lhs.astype("u1").tobytes(), rhs.T.astype("u1").tobytes(), *seeds)
     return np.frombuffer(raw, dtype="<u2").reshape(lhs.shape[0], rhs.shape[1])
+
+
+def matrix_product(design, mapping, lhs, rhs):
+    """The BF16 words of an FP8 product of any size, [m, k] by [k, n], cut into the tiles of the mapping.
+
+    Zeros fill up the last tiles, and the sums continue over k from tile to tile. Every block scale is one.
+    """
+    import numpy as np
+    from merlin.contracts.dialects.virtual import evaluate_panels, virtual_tile_signatures
+
+    if (signature := virtual_tile_signatures(design).get(mapping)) is None:
+        raise Abstained(f"{mapping} has no checked tile arithmetic")
+    (m, n, k), rows, columns = signature.mnk, len(lhs), rhs.shape[1]
+    depth = -len(rhs) % k
+    lhs, rhs = np.pad(lhs, ((0, -rows % m), (0, depth))), np.pad(rhs, ((0, depth), (0, -columns % n)))
+    words = np.empty((len(lhs), rhs.shape[1]), "<u2")
+
+    def panel(left, right):
+        if signature.lane_precision:
+            one = design.numerics["policy"]["operand_scale"]["bias"]
+            left, right = (np.pad(tile, pad, constant_values=one) for tile, pad in (
+                (left, ((0, 0), (0, 1))), (right, ((0, 1), (0, 0)))))
+        return left.tobytes(), (right.T if signature.transposed else right).tobytes()
+
+    for i in range(0, len(lhs), m):
+        for j in range(0, rhs.shape[1], n):
+            panels = (panel(lhs[i:i + m, s:s + k], rhs[s:s + k, j:j + n]) for s in range(0, len(rhs), k))
+            words[i:i + m, j:j + n] = np.frombuffer(evaluate_panels(design, mapping, panels), "<u2").reshape(m, n)
+    return words[:rows, :columns]

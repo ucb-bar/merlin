@@ -30,9 +30,13 @@ def _bundle(bundle: Bundle | str | Path, *, dialects=()) -> Bundle:
     return bundle if isinstance(bundle, Bundle) else open_bundle(bundle, dialects=dialects)
 
 
-def prepare(bundle: Bundle | str | Path) -> list[FrontendProgram]:
-    """Check and prepare every program; raises ``FrontendRefusal`` for a program that breaks a rule."""
-    return _prepare(_bundle(bundle))
+def prepare(bundle: Bundle | str | Path, *, design: Any = None) -> list[FrontendProgram]:
+    """Check and prepare every program; raises ``FrontendRefusal`` for a program that breaks a rule.
+    An as-authored program may also have tensors of the short floats that ``design`` declares."""
+    from merlin.compiler.interface.tiles import float_elements
+
+    bundle = _bundle(bundle)
+    return _prepare(bundle, elements=float_elements(bundle, [design] if design else []))
 
 
 def normalize(bundle: Bundle | str | Path, *, check: bool = False) -> list[Any]:

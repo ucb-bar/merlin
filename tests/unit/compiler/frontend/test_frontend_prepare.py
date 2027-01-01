@@ -106,6 +106,28 @@ def test_as_authored_bf16_bundle_can_be_prepared_and_replayed(authored_bundle):
     np.testing.assert_array_equal(actual.view(np.uint16), words)
 
 
+@pytest.mark.parametrize("element, target, admitted", [
+    ("bf16", "mx_gemmini", True), ("f16", "mx_gemmini", False), ("bf16", "gemmini", False),
+])
+def test_a_program_may_have_the_short_floats_that_its_design_declares(authored_bundle, element, target, admitted):
+    from merlin import api
+    from merlin.compiler.pipeline import lower
+    from merlin.contracts import load_design
+    from merlin.oot import designs
+
+    design = load_design(designs.root() / target / "spec")
+    kind = f"tensor<1x{element}>"
+    bundle = authored_bundle(f"builtin.module {{ func.func @forward(%x: {kind}) -> {kind} {{ func.return %x : {kind} }} }}",
+                             {"x": (np.array([0x3F80], "<u2"), element)}, [(np.array([0x3F80], "<u2"), element)])
+    if admitted:
+        assert api.prepare(bundle, design=design)
+        assert lower(bundle, [design])
+        assert api.prepare(FIXTURES / "fp32", design=design)
+    else:
+        with pytest.raises(FrontendRefusal, match="element types outside"):
+            api.prepare(bundle, design=design)
+
+
 @pytest.mark.parametrize("element,admitted", [("f32", True), ("i32", False)])
 def test_a_float_remainder_is_admitted_as_an_arith_operation(authored_bundle, element, admitted):
     values = np.array([5.5, -5.5], np.float32 if element == "f32" else np.int32)

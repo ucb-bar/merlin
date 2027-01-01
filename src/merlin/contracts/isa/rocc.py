@@ -239,7 +239,8 @@ class Instruction:
             if not function.__doc__:
                 raise ValueError(f"{self.name}: describe the instruction effect")
             effects = behavior(function, bank=bank, setting=setting, then=then)
-            self.payloads.append(Form(name or function.__name__, function.__doc__, registers, effects,
+            effect = " ".join(function.__doc__.split())
+            self.payloads.append(Form(name or function.__name__, effect, registers, effects,
                                       requirement=requirement))
         return add
 

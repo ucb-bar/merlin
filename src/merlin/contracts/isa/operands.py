@@ -99,7 +99,7 @@ class Operand:
     def __setitem__(self, everything, value): self.write(value)
 
 
-def matches(operand: Operand, **values: int) -> Value:
+def matches(operand: Operand | Setting, **values: int) -> Value:
     """True when each named field has the given value."""
     return Value("all", *([getattr(operand, name), value] for name, value in values.items()))
 
@@ -183,9 +183,9 @@ class Tile:
     def __sub__(self, other): return Result("sub", self, other)
     def __mul__(self, other): return Result("muls" if isinstance(other, Value) else "mul", self, other)
 
-    def write(self, value: Tile | Result, description: str) -> TileWrite:
-        """Declare a register equation. A tile alone is a bit-preserving move."""
-        return TileWrite(self, Result("move", value) if isinstance(value, Tile) else value, description)
+    def write(self, value: Tile | Result, description: str, *, when: Value | bool = True) -> TileWrite:
+        """Declare a register equation, valid only ``when`` a condition holds. A tile alone is a bit-preserving move."""
+        return TileWrite(self, Result("move", value) if isinstance(value, Tile) else value, description, when)
 
     def __setitem__(self, everything, value):
         _way.write(self, value)
@@ -219,6 +219,7 @@ class TileWrite:
     destination: Tile
     value: Result
     description: str
+    when: Value | bool = True
 
     @property
     def operation(self) -> str:
@@ -236,6 +237,7 @@ class TileWrite:
         result = Result(value.op, *value.reads, format=value.format, identity=value.identity, numerical=numerical)
 
         def write() -> None:
+            assume(self.when)
             self.destination[:] = result
 
         return write

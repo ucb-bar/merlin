@@ -5,9 +5,12 @@ from dataclasses import asdict
 from itertools import product
 from math import prod
 
+from xdsl.dialects import arith
 from xdsl.ir.affine import AffineExpr
 
 from merlin.compiler.frontend import ir
+from merlin.compiler.interface.moves import casts, swaps
+from merlin.compiler.interface.tiles import product_formats
 from merlin.contracts.numerics.arithmetic import signed_bounds, signed_dot_derivation
 from merlin.contracts.numerics.readout import SCALED, GroupedScale, column_scale, scale_values
 
@@ -283,6 +286,50 @@ def _unserved_contraction(op):
     if ir.integer_reduction(op) or op.name in ("linalg.matmul", "linalg.batch_matmul"):
         return "noncanonical_integer_contraction"
     return None
+
+
+def float_factors(root, *, transposed):
+    """The narrow factors of a float product. With ``transposed``, the second one is taken before its transpose."""
+    lhs, rhs = (value.owner.inputs[0] for value in root.inputs)
+    return lhs, rhs.owner.inputs[0] if transposed else rhs
+
+
+def factor_loops(root, *, transposed):
+    """The operations between a float product and its narrow factors."""
+    loops = [value.owner for value in root.inputs]
+    return {*loops, loops[1].inputs[0].owner} if transposed else {*loops}
+
+
+def rounded_product(root):
+    """A float product, and the operation that rounds its FP32 sums if there is one."""
+    uses = [use.operation for use in root.results[0].uses]
+    rounds = (len(uses) == 1 and uses[0].parent is root.parent and casts(uses[0], arith.TruncFOp)
+              and ir.element_type(root.results[0].type) == "f32")
+    return [root, *uses] if rounds else [root]
+
+
+def float_products(design, ops):
+    """The matrix products whose formats are those of a float matmul mapping. The factors are widened just before the product,
+    and the sums are rounded at most once."""
+    declared, positions, matches = product_formats(design), {op: i for i, op in enumerate(ops)}, []
+    for root in ops if declared else ():
+        if not ir.float_product(root) or not all(casts(value.owner, arith.ExtFOp) for value in root.inputs):
+            continue
+        members, factors = rounded_product(root), float_factors(root, transposed=False)
+        result = members[-1].results[0].type
+        formats = {value.type.element_type for value in factors}, result.element_type
+        for name, (operand, rounded) in declared.items():
+            if formats != ({operand}, rounded):
+                continue
+            parameters = {"transposed": design.software["mappings"][name]["transpose_weights"] and swaps(factors[1].owner)
+                          and factors[0] is not factors[1]}
+            if len(result.get_shape()) == 3:
+                parameters["batch"] = result.get_shape()[0]
+            matches.append({"ops": [positions[op] for op in members], "mapping": name, "exit": str(rounded),
+                            "parameters": parameters,
+                            "original_sites": list(dict.fromkeys(attr.data for op in members
+                                if (attr := op.attributes.get("prov.region_id")) is not None))})
+    return matches
 
 
 def dispatch_candidates(design, ops, *, limit, regions_only):

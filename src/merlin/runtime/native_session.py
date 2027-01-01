@@ -21,13 +21,13 @@ from merlin.compiler.frontend.bundle import stored_element
 from merlin.compiler.normalize.weights import STORED
 from merlin.oot.engines import MARKER, STACK_OVERRUN_EXIT
 from merlin.runtime import rv64_stack
-from merlin.verification.numerical import FloatPolicy, read_npz, read_safetensors
+from merlin.verification.numerical import read_npz, read_safetensors
 from merlin.verification.reference import storage_dtype
 
 from .abi import Param, returns_descriptors
 from .packing import WeightPack, bindings
 from .artifact import ARTIFACT_SUFFIXES
-from .output_checks import FLOAT_CTYPES, float_check, word_check, word_prepare
+from .output_checks import float_check, float_limits, word_check, word_prepare
 from .toolchain import Tools, host_link_inputs
 
 if TYPE_CHECKING:
@@ -268,8 +268,8 @@ def _session_checks(program, goldens, stream, embedded, final_output):
         _embed_argument(stream, embedded, {}, name + "_expected", value, reusable=False)
         prepare.append(f"  unsigned char *const {name} = {final_output(program.name, index)};")
         prepare.append(word_prepare(name, value.nbytes))
-        if value.dtype in FLOAT_CTYPES:
-            checks.append(float_check(name, value, FloatPolicy()))
+        if limits := float_limits(value.dtype):
+            checks.append(float_check(name, value, limits))
         else:
             checks.append(word_check(name, index, value.size, value.itemsize))
     checks.append(f'  printf("{MARKER} cycles=%lu mismatches=%ld\\n", elapsed, bad);')

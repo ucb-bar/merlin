@@ -15,6 +15,8 @@ Merlin fills in the placeholders. `{input}` is the [placed program](../05-lower-
 
 `accepts` in the manifest lists the dispatch forms your compiler lowers, such as `dispatch` for a bare product or `dispatch_bias_relu_scale` for one that absorbs the whole quantized epilogue. Merlin hands the compiler no other form ([forms.py](../../src/merlin/oot/repository/forms.py)).
 
+A `dispatch` of a design with FP8 products widens both factors to FP32, multiplies them and rounds the sums to the format of the result. If the mapping loads the weight by its other axis, the dispatch takes it as it is stored and transposes it inside. A `dispatch_elementwise` applies one operation, such as an addition or a ReLU, to each element of tensors of **any** rank and size. The compiler splits both into the tiles of the unit.
+
 ## The receipt
 
 The compiler writes the IR of each level and a receipt, **`compile.json`**. This one comes from the [transfer example](../08-compiler-optimizations/count-the-transfers-of-a-dispatch.md), shortened:

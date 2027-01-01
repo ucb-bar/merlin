@@ -8,6 +8,7 @@ import numpy as np
 from merlin.api import load_bundle, prepare
 from merlin.common.digest import sha256_file
 from merlin.common.text import portable_name
+from merlin.contracts import load_design
 from merlin.oot.engines import Job, Outcome, select
 from merlin.oot.grading import forbidden, measurement, phase, run
 from merlin.oot.grading.input import design_path
@@ -84,10 +85,11 @@ def read_case(directory):
     return spec, bundle, dict(repeats=repeats, inputs=constants, input_sequences=sequences, goldens=goldens)
 
 
-def _objects(repo, tools, bundle, compilation, verdict):
+def _objects(repo, tools, bundle, compilation, verdict, design):
     """Use precisely the checked phase objects and the public argument ABI from whole-phase grading."""
     objects = []
-    for i, (program, prepared, case) in enumerate(zip(bundle.programs, prepare(bundle), verdict["programs"], strict=True)):
+    captured = prepare(bundle, design=load_design(design))
+    for i, (program, prepared, case) in enumerate(zip(bundle.programs, captured, verdict["programs"], strict=True)):
         if program.name != case["name"] or prepared.prepared_sha256 != case["prepared_sha256"]:
             raise ValueError("session phase differs from its compile receipt")
         directory = compilation / f"phase-{i}" / "compile"
@@ -127,7 +129,7 @@ def grade(repo, directory, *, timeout_s=18000, out=None, link_only=False):
         if (verdict["bundle_sha256"] != spec["bundle_sha256"] or not verdict["metrics"]["compile_only"]
                 or measurement.compiler_identity(repo) != compiler):
             raise ValueError("session compiler or capture changed during qualification")
-        phases = _objects(repo, tools, bundle, compilation, verdict)
+        phases = _objects(repo, tools, bundle, compilation, verdict, design)
         for i in range(len(phases)):
             # Each of these scratch files duplicates a full set of weights.
             for name in ("capture.bin", "forward.elf"):

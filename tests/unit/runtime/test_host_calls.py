@@ -61,6 +61,27 @@ def test_host_bufferization_preserves_a_broadcast_nested_reduction(tmp_path):
     assert not any(ir.op_name(op) == "scf.for" for op in broadcast.walk())
 
 
+def test_host_code_rounds_to_fp8_without_the_type(tmp_path):
+    """LLVM has no conversion to FP8, so the host code computes the byte itself."""
+    try:
+        llvm_tool("mlir-opt")
+    except ToolNotFound as error:
+        pytest.skip(f"needs the LLVM and MLIR tools that third_party/build-llvm.sh builds (set MERLIN_MLIR_INSTALL): {error}")
+    final, _ = bufferize(ir.parse("""
+    func.func @forward(%x: tensor<4xf32>) -> tensor<4xf8E4M3FN> {
+      %e = tensor.empty() : tensor<4xf8E4M3FN>
+      %y = linalg.generic {indexing_maps = [affine_map<(i) -> (i)>, affine_map<(i) -> (i)>], iterator_types = ["parallel"]}
+          ins(%x : tensor<4xf32>) outs(%e : tensor<4xf8E4M3FN>) {
+      ^bb0(%n: f32, %u: f8E4M3FN):
+        %r = arith.truncf %n : f32 to f8E4M3FN
+        linalg.yield %r : f8E4M3FN
+      } -> tensor<4xf8E4M3FN>
+      return %y : tensor<4xf8E4M3FN>
+    }
+    """), tmp_path / "host.mlir", tmp_path)
+    assert "f8E4M3FN" not in final.read_text()
+
+
 def test_pitched_copy_keeps_overlapping_views_in_order():
     from xdsl.dialects import memref
     from merlin.compiler.global_opt.host_views import lower_pitched_copies

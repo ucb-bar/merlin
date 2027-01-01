@@ -42,4 +42,8 @@ A file with a toolchain must also set `target_triple` and three keys beside `too
 
 The host compiler evaluates an FP32 exponential in FP64 and rounds the result back to FP32 ([host_math.py](../../src/merlin/runtime/host_math.py)). Evaluated in FP32, the result can fall on the other side of a halfway point and move a later **quantization** by one code.
 
+## FP8 casts
+
+LLVM has no FP8 type. The host compiler computes a cast from or to FP8 (E4M3) with FP32 and integer operations, and rounds once. The codes are those of PyTorch: a number that is too large for the format becomes NaN.
+
 Next: [Generate a static C driver](generate-a-static-c-driver.md)

@@ -1,4 +1,4 @@
-"""MX products, lane precision and the layout of packed operands and results."""
+"""MX products, lane precision, the vector unit and the layout of packed operands and results."""
 
 from dataclasses import dataclass, replace
 from types import MappingProxyType
@@ -17,7 +17,14 @@ from merlin.contracts.formulas import (
 from merlin.contracts.isa.equations import Equations
 from merlin.contracts.isa.rocc_binding import Fields
 from merlin.contracts.numerics.blocks import E8M0, PackedFormat, PackedLayout
-from merlin.contracts.numerics.declarations import LUT, Float, ScalarArithmetic
+from merlin.contracts.numerics.declarations import (
+    BF16_LUT,
+    LUT,
+    Float,
+    ScalarArithmetic,
+    lane,
+)
+from merlin.contracts.numerics.dot import direct_lanes
 from merlin.contracts.numerics.scaled import (
     BlockProduct,
     BlockRounding,
@@ -124,10 +131,30 @@ SELECTED = DOT.select(PROJECTION)
 
 
 # VpuMath.scala rounds a * 1 + b and a * b once to BF16, preserving subnormals.
-# Only ADDS and MULS have qualified effects here. The VPU reuses Atlas exp,
-# reciprocal and sqrt coefficients. MX zeros exp(x <= -128) and reciprocal underflow.
+# The VPU reuses Atlas exp, reciprocal and sqrt coefficients. MX zeros exp(x <= -128)
+# and reciprocal underflow. sources.json says where the tables come from.
 VPU = ScalarArithmetic(format=BF16, rounding="nearest_even", operations=("add", "multiply"))
-DIRECT = VPU.lanes(adds="add", muls="multiply")
+HARDFLOAT_NAN = 0x7FC0
+
+#: One rule per operation on rows of BF16 lanes. A reduction fills its row with the result.
+ELEMENTWISE = dict(
+    scalar_bf16=VPU.record("bf16"),
+    **{name: lane(name, format="bf16", rounding="nearest_even", nan=HARDFLOAT_NAN)
+       for name in ("add", "subtract", "multiply")},
+    maximum=lane("maximum", format="bf16"),
+    row_maximum=lane("row_max_total_broadcast", format="bf16"),
+    row_sum=lane("row_sum_f32_tree_broadcast", format="bf16", rounding="nearest_even", nan=HARDFLOAT_NAN),
+    **BF16_LUT.references(
+        format="bf16",
+        exp="bef18c66d85d243adcc00e195886204f658a09641e9ead73bfa1bf87eea2caa8",
+        reciprocal="3afcfb6444f4cfb1294539129d5e7f33028e83d74b41e39be2daff552ddd3bb3",
+        rsqrt="7badbc5277c26e3ef3329c52dbfcfd35000ef98bdeb69ceba98a3da7b3873db4",
+    ),
+)
+DIRECT = VPU.lanes(adds="add", muls="multiply") | direct_lanes(
+    ELEMENTWISE, "add", "maximum", "exp", "reciprocal", "rsqrt", "row_sum",
+    sub="subtract", mul="multiply", row_max="row_maximum",
+)
 
 
 @dataclass(frozen=True)
@@ -257,6 +284,7 @@ def numerics(dim: int = CONFIG.dim, projection: PackedFormat = SELECTED) -> Nume
         "mx_gemmini", dim, projection, vector=BF16, zero_seed=(DOT.direct,),
         study=decoder_study(FP8_SINGLE, FP4_QUAD), raw_readout=RAW,
         lane_bits=BF16.bits, extra_formats={"reference": FP32, "packed_byte": unsigned(8), "scale_byte": unsigned(8)},
+        elementwise=ELEMENTWISE,
         unresolved=(
             "Lane-storage bits are a 16-bit container, not a uniform floating-point arithmetic format.",
             (

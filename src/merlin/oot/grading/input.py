@@ -83,7 +83,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
                     text = ir.print_generic(module)
                     schedule = scheduling.build(module)
                     adapter = _phase_provenance(lowered.text, text, source="input.placed.mlir", packs=packs)
-            config = _context(controls, design, path, text, recipe, prepared.dialects,
+            config = compile_context(controls, design, path, text, recipe, prepared.dialects,
                               schedule=schedule.text if schedule else None)
         except (OSError, ValueError, ParseError, VerifyException) as exc:
             return f"interface lowering: {exc}"
@@ -117,7 +117,8 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
                 if manifest.outlined_dispatches or (jail is not None and program.bundle):
                     path = design_path(manifest.target, program.design, env)
                     recipe = hooks.recipe_of(program.bundle.path) if program.bundle else None
-                    settings = _context(controls or hooks.load(repo, manifest), load_design(path), path, text, recipe, dialects)
+                    settings = compile_context(controls or hooks.load(repo, manifest), load_design(path), path, text,
+                                               recipe, dialects)
                     context = source.parent / "context.json"
                     context.write_text(json.dumps(settings) + "\n")
                     values["context"] = str(context)
@@ -182,7 +183,7 @@ def compile_case(invoke, command, repo, plan, program, source, out, timeout_s, j
     return error
 
 
-def _context(controls, design, path, text, recipe, dialects, *, schedule=None):
+def compile_context(controls, design, path, text, recipe, dialects, *, schedule=None):
     dispatches = program_schedule = None
     if controls.manifest.outlined_dispatches:
         from merlin.oot.placement import PlacedProgram

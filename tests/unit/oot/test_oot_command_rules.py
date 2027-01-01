@@ -49,7 +49,7 @@ def test_a_command_that_the_spec_does_not_describe_is_a_problem():
     assert "cannot be decided" in loaded(*unknown)
 
 
-CONFIG, MVIN, MVOUT, COMPUTE, PRELOAD = 0, 2, 3, 4, 6
+CONFIG, MVIN, MVOUT, COMPUTE, PRELOAD, MX_LUT_DISABLE = 0, 2, 3, 4, 6, 30
 OVERWRITE, ADD = 1 << 31, 3 << 30
 WAIT = {"op": "fence", "pc": 0}
 
@@ -113,6 +113,11 @@ def test_a_load_and_a_product_do_not_add_into_two_banks_at_once(design):
     narrow = reads(64, narrow=1)
     assert mixed in loaded(narrow, move(MVIN, ADD | bank - 32, cols=64), *product(ADD | bank - 112))
     assert loaded(narrow, move(MVIN, ADD | bank - 32, cols=32), *product(ADD | bank - 112)) is None
+
+
+def test_a_command_that_only_turns_a_flag_off_is_safe():
+    mx = command_rules.declared("mx_gemmini", designs.root() / "mx_gemmini")
+    assert problem([move(MX_LUT_DISABLE, 0), WAIT], mx) is None
 
 
 def test_a_memory_without_declared_banks_has_one_adder_to_wait_for():

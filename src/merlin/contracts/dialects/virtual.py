@@ -390,6 +390,18 @@ def evaluate_virtual_tile(design, mapping, left: bytes, right: bytes, *seed: byt
     return evaluate(left, right, *configuration, *seed, **_domain(signature))
 
 
+def evaluate_panels(design, mapping, panels) -> bytes:
+    """Compute one output tile over successive panels of k. The sums continue from panel to panel."""
+    signature = virtual_tile_signatures(design)[mapping]
+    m, n, _ = signature.mnk
+    if signature.lane_precision:
+        return mx_block.mx_fp8_panels(panels, m, n, signature.lane_precision)
+    sums = bytes(m * n * 2)
+    for left, right in panels:
+        sums = evaluate_virtual_tile(design, mapping, left, right, sums)
+    return sums
+
+
 def sample_virtual_tile(design, mapping, rng):
     """Sample operands for a block-scaled tile, or return None to keep the caller's input policy.
 

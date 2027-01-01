@@ -5,11 +5,14 @@ import shutil
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from merlin.api import load_bundle, prepare
 from merlin.infra.artifacts import file_sha256
 from merlin.verification import reference
-from merlin.verification.numerical import anchored_check, conversion_index, is_quantize, load_program, verify_program
+from merlin.verification.numerical import (
+    anchored_check, conversion_index, is_quantize, load_program, same_outputs, verify_program,
+)
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "frontend"
 ATTENTION = FIXTURES / "attention-int8"
@@ -48,3 +51,18 @@ def _policy():
     from merlin.verification.numerical import FloatPolicy
 
     return FloatPolicy()
+
+
+@pytest.mark.parametrize("element", ["f8E4M3FN", "bf16"])
+def test_floating_outputs_may_differ_a_little(element):
+    """NumPy does not count the short floats as floating."""
+    numbers = np.append(np.linspace(1, 100, 63), np.nan).astype(reference.storage_dtype(element))
+    near, far = (numbers * np.asarray(factor, numbers.dtype) for factor in (1.125 if element == "f8E4M3FN" else 1.01, 2))
+    near = np.where(np.arange(64) % 16, numbers, near)
+    lost = np.where(np.arange(64) == 3, np.asarray(np.nan, numbers.dtype), numbers)
+    assert [same_outputs([numbers], [other])["ok"] for other in (numbers, near, far, lost)] == [True, True, False, False]
+
+
+def test_one_different_integer_is_refused():
+    integers = np.arange(1000, dtype=np.int32)
+    assert not same_outputs([integers, integers], [np.where(integers == 999, 998, integers), integers])["ok"]

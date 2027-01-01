@@ -50,6 +50,7 @@ from merlin.oot.grading.run import (
 )
 from merlin.oot.repository.composition import resolve
 from merlin.oot.repository.manifest import load
+from merlin.runtime.output_checks import c_number, float_limits
 from merlin.verification import reference
 
 MARKER = "merlin-oot-offload"
@@ -116,12 +117,11 @@ def harness(name: str, params: list[Param], inputs: list, expected: list, masks=
         fill = f"{{[0 ... {p.size - 1}] = ({p.ctype}){UNWRITTEN:#x}}}"
         arrays.append(f"{p.ctype} {p.name}[{p.size}] __attribute__((aligned(64))) = {fill};\n")
         test = f"{p.name}[i] == {p.name}_expected[i]"
-        if want.dtype.kind == "f":
+        if limits := float_limits(want.dtype):
             # Conservatively credit near-equal host values against the same relative tolerance.
-            from merlin.verification.numerical import FloatPolicy
-
-            delta = f"((double){p.name}[i] - {p.name}_expected[i])"
-            test = f"{delta} * {delta} <= {FloatPolicy().max_rel_l2 ** 2} * {p.name}_expected[i] * {p.name}_expected[i]"
+            _, declared, read = c_number(want.dtype)
+            values = f"double x = {read.format(p.name)}, y = {read.format(p.name + '_expected')};"
+            test = f"({{\n{declared}    {values} (x - y) * (x - y) <= {limits.max_rel_l2 ** 2} * y * y; }})"
         counts.append(COUNT.format(size=p.size, name=p.name, test=test, output=OUTPUT, index=len(counts)))
     return HARNESS.format(name=name, prototype=prototype(params), arrays="\n".join(arrays),
                           call=", ".join(p.name for p in params), counts="".join(counts), marker=MARKER,
@@ -343,7 +343,8 @@ def _verify(repo, command, plan, program: Program, index: int, seed: int, dest: 
             "elements": [m.size for m in masks],
         }
         result.witnesses.append(row)
-        elf = link(directory, "normal", run.harness(program.name, params, inputs, expected))
+        elf = link(directory, "normal", run.harness(program.name, params, inputs, expected,
+                                                    exact_float=program.exact_float))
         outcome = run.Outcome(
             program.name,
             program.family,
@@ -426,14 +427,9 @@ def witnesses(program, target, env, seed, index, *, attempts=16):
                    else reference.without_products(module, inputs))
         masks = []
         for actual, removed in zip(expected, control, strict=True):
-            if actual.dtype.kind == "f":
-                from merlin.verification.numerical import FloatPolicy
-
-                masks.append(
-                    np.isfinite(actual)
-                    & np.isfinite(removed)
-                    & ~np.isclose(actual, removed, rtol=FloatPolicy().max_rel_l2, atol=0)
-                )
+            if limits := float_limits(actual.dtype):
+                x, y = actual.astype(np.float64), removed.astype(np.float64)
+                masks.append(np.isfinite(x) & np.isfinite(y) & ~np.isclose(x, y, rtol=limits.max_rel_l2, atol=0))
             else:
                 masks.append(np.not_equal(actual, removed))
         key = tuple(value.tobytes() for value in inputs)

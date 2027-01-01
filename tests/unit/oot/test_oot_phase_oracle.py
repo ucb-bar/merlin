@@ -1,6 +1,6 @@
 """Whole-phase grading compares float outputs under merlin.verification's float policy, in the harness's C.
 
-The C from :func:`merlin.oot.grading.phase.float_check` is compiled for the host here (skipped without a C
+The C from :func:`merlin.runtime.output_checks.float_check` is compiled for the host here (skipped without a C
 compiler) and must agree with :func:`merlin.verification.numerical.compare` on every case.
 """
 
@@ -10,8 +10,9 @@ import subprocess
 import numpy as np
 import pytest
 
-from merlin.oot.grading.phase import float_check
-from merlin.verification.numerical import FloatPolicy, compare
+from merlin.runtime.output_checks import float_check
+from merlin.verification.numerical import REWRITTEN, FloatPolicy, compare
+from merlin.verification.reference import storage_dtype
 
 CC = shutil.which("cc") or shutil.which("gcc")
 pytestmark = pytest.mark.skipif(CC is None, reason="no host C compiler")
@@ -47,6 +48,14 @@ def test_the_harness_agrees_with_the_verification_policy(case, dtype, tmp_path):
     expected = np.random.default_rng(3).normal(size=(4, 8)).astype(dtype)
     actual = CASES[case](expected)
     assert _harness_says(actual, expected, tmp_path) == compare(actual, expected, FloatPolicy())["ok"]
+
+
+@pytest.mark.parametrize("element", ["bf16", "f8E4M3FN"])
+def test_a_short_float_is_compared_by_its_number(element, tmp_path):
+    """The sign of a number near zero changes its word a lot and the tensor hardly at all."""
+    expected = np.array([2.0**-6, 1, 2, 3], storage_dtype(element))
+    for factors, ok in (([-1, 1, 1, 1], True), ([1, 1, 1, -1], False)):
+        assert _harness_says(expected * np.array(factors, expected.dtype), expected, tmp_path, REWRITTEN) is ok
 
 
 def test_non_finite_values_must_match_in_place(tmp_path):

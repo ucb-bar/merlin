@@ -19,11 +19,16 @@ from merlin.contracts.isa import decode
 from merlin.contracts.isa.policy import forbidden
 from merlin.oot.engines import NotMeasured
 from merlin.oot.grading import probe
-from merlin.oot.grading.run import tally, unmeasured
+from merlin.oot.grading.input import compile_context
+from merlin.oot.grading.run import interface_inputs, tally, unmeasured
+from merlin.oot.placement import PlacedProgram
 from merlin.oot.repository import hooks
 from merlin.oot.repository.manifest import load
 from merlin.runtime.device_image import emit_image_call, load_image
-from merlin.verification.numerical import load_arguments, load_program
+from merlin.runtime.output_checks import float_limits
+from merlin.testgen.qualification.panel import device_outputs
+from merlin.verification import reference
+from merlin.verification.numerical import FloatPolicy, compare, load_arguments, load_program
 
 INPUTS = {name: f"MERLIN_IMAGE_{name.upper()}" for name in ("panel", "checker", "runner")}
 IMAGE_PANEL = "merlin.oot.image_panel.v1"
@@ -157,10 +162,14 @@ def write_panel(schema, design_path, cases, destination, **metadata):
 def grade(repo, panel, design_path, adapter, runner, out, *, baseline=None, interlocked=False, timeout=120):
     panel = Path(panel).resolve()
     record, cases = load_panel(panel)
+    design, manifest = load_design(design_path), load(repo)
 
-    def inputs(bundle, program):
-        load_bundle(bundle).program(program)
-        return load_program(bundle, program, io_only=True), hooks.recipe_of(bundle)
+    def inputs(interface, bundle, program):
+        capture = load_bundle(bundle)
+        capture.program(program)
+        data = load_program(bundle, program, io_only=True)
+        data.arguments = interface_inputs(capture, program, interface, interface.read_text(), data.arguments, design, manifest)
+        return data, hooks.recipe_of(bundle)
 
     return grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, inputs,
                        baseline=baseline, interlocked=interlocked, timeout=timeout)
@@ -193,47 +202,51 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
                  *((Path(baseline).parent,) if baseline else ()),
                  *(path for interface, bundle, _ in cases.values() for path in (interface, bundle)))
     results = {}
+
+    def execute(text, recipe, arguments, goldens, destination):
+        """Compile one device image in the sandbox and check the bytes that it returns."""
+        context = compile_context(controls, design, design_path, text, recipe, ())
+        with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
+            work = Path(scratch)
+            source = work / "input.mlir"
+            source.write_text(text)
+            settings = work / "context.json"
+            write_pretty_json(settings, context)
+            built = work / "build" / "compiled"
+            with cpu_pool.slot(label=f"compile {destination.name} image"):
+                probe.compile(repo, source, built, context=settings, design=design_path, timeout_s=timeout, sandbox=True,
+                              deny=protected, scratch=built.parent)
+            copied = destination / "compiled"
+            shutil.copytree(built, copied, symlinks=True)
+        receipt = copied / "compile.json"
+        pinned = destination / "input.mlir"
+        pinned.write_text(text)
+        signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=design)
+        image = load_image(receipt, design)
+        if len(image.code) % 4:
+            raise ValueError("a device image must contain complete 32-bit words")
+        for index, (word,) in enumerate(struct.iter_unpack("<I", image.code)):
+            instruction, _ = decode(design.isa["instructions"], word)
+            if instruction in prohibited:
+                raise ValueError(f"word {index}: {prohibited[instruction].why()}")
+        with cpu_pool.slot(label=f"simulate {destination.name} image"):
+            try:
+                return module.check(image, [value.tobytes() for value in arguments], [value.tobytes() for value in goldens],
+                                    destination / "execution", runner=runner, runner_sha256=runner_sha256,
+                                    interlocked=interlocked, timeout=timeout, design=design, signature=signature)
+            except subprocess.TimeoutExpired as exc:
+                return {"passed": None, "summary": str(NotMeasured(runner.name, exc.timeout)), "cycles": None}
+
     for name, (interface, bundle, program) in cases.items():
         destination = out / name
         destination.mkdir()
         try:
-            data, recipe = inputs(bundle, program)
-            context = hooks.context(controls, recipe=recipe, designs={design.name: str(design_path)})
-            with tempfile.TemporaryDirectory(prefix="merlin-image-grade-") as scratch:
-                work = Path(scratch)
-                source = work / "input.mlir"
-                if manifest.outlined_dispatches:
-                    placed = outlined.adapt_tile_panel(ir.parse(interface.read_text()), design)
-                    source.write_text(ir.print_generic(placed))
-                else:
-                    source.write_bytes(interface.read_bytes())
-                settings = work / "context.json"
-                write_pretty_json(settings, context)
-                built = work / "build" / "compiled"
-                with cpu_pool.slot(label=f"compile {name} image"):
-                    probe.compile(repo, source, built, context=settings, design=design_path, timeout_s=timeout, sandbox=True,
-                                  deny=protected, scratch=built.parent)
-                copied = destination / "compiled"
-                shutil.copytree(built, copied, symlinks=True)
-                receipt = copied / "compile.json"
-                pinned = destination / "input.mlir"
-                shutil.copyfile(source, pinned)
-                signature = emit_image_call(pinned, receipt, destination / "linked.mlir", design=design)
-                image = load_image(receipt, design)
-                if len(image.code) % 4:
-                    raise ValueError("a device image must contain complete 32-bit words")
-                for index, (word,) in enumerate(struct.iter_unpack("<I", image.code)):
-                    instruction, _ = decode(design.isa["instructions"], word)
-                    if instruction in prohibited:
-                        raise ValueError(f"word {index}: {prohibited[instruction].why()}")
-            with cpu_pool.slot(label=f"simulate {name} image"):
-                try:
-                    results[name] = module.check(image, [value.tobytes() for value in data.arguments],
-                                                 [value.tobytes() for value in data.goldens], destination / "execution",
-                                                 runner=runner, runner_sha256=runner_sha256, interlocked=interlocked,
-                                                 timeout=timeout, design=design, signature=signature)
-                except subprocess.TimeoutExpired as exc:
-                    results[name] = {"passed": None, "summary": str(NotMeasured(runner.name, exc.timeout)), "cycles": None}
+            data, recipe = inputs(interface, bundle, program)
+            if manifest.outlined_dispatches:
+                placed = PlacedProgram(outlined.adapt_tile_panel(ir.parse(interface.read_text()), design), design)
+                results[name] = _run_placed(placed, design, data, recipe, destination, execute)
+            else:
+                results[name] = execute(interface.read_text(), recipe, data.arguments, data.goldens, destination)
         except (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.TimeoutExpired) as exc:
             results[name] = {"passed": False, "summary": str(exc), "cycles": None}
     verdict = result_record(panel, adapter, runner_sha256, results, interlocked=interlocked)
@@ -241,6 +254,56 @@ def grade_cases(repo, panel, design_path, adapter, runner, out, record, cases, i
         verdict["metrics"]["speedup"] = _speedup(json.loads(Path(baseline).read_text()), verdict)
     write_pretty_json(out / "verification.json", verdict)
     return verdict
+
+
+def _run_placed(placed, design, data, recipe, destination, execute):
+    """Run adjacent device calls as one image, and the host operations between them on the reference interpreter.
+
+    An image has to return the bytes that the spec gives for its inputs, and the program goes on with them. The outputs of the
+    program are compared with the capture: within :func:`float_limits` if the device rounded a float, else byte for byte.
+    """
+    images, rounded = {}, set()
+
+    def run(symbol, program, values):
+        expected, rounds = device_outputs(design, program.module, values)
+        rounded.add(rounds)
+        folder = destination / symbol
+        folder.mkdir()
+        images[symbol] = execute(ir.print_generic(program.module), recipe, values, expected, folder)
+        return expected
+
+    def call(op, env):
+        if op.name != "func.call":
+            return None
+        symbol, values = op.callee.root_reference.data, [env[id(value)] for value in op.operands]
+        if symbol in hosts:
+            return reference.evaluate(reference.parse(hosts[symbol]), values)
+        return run(symbol, PlacedProgram(slices[symbol], design), values)
+
+    groups = []
+    for row in placed.dispatches:
+        if groups and row.call.prev_op is groups[-1][-1].call:
+            groups[-1].append(row)
+        else:
+            groups.append([row])
+    if not groups:
+        raise ValueError("the program has no dispatch for a device image")
+    if len(ir.entry_function(placed.module).body.block.ops) == len(groups[0]) + 1:
+        outputs = run("image_0", placed, data.arguments)
+    else:
+        order = iter(range(len(placed.dispatches)))
+        selection = {tuple(next(order) for _ in group): f"image_{i}" for i, group in enumerate(groups)}
+        graph, slices, hosts = placed.image_graph(selection)
+        outputs = reference.evaluate(reference.parse(graph), data.arguments, evaluate_bound=call)
+    problems = [f"{symbol}: {row['summary']}" for symbol, row in images.items() if not row["passed"]]
+    for index, (found, wanted) in enumerate(zip(outputs, data.goldens, strict=True)):
+        limits = float_limits(wanted.dtype) if True in rounded else None
+        row = compare(found, wanted, limits or FloatPolicy())
+        if found.tobytes() != wanted.tobytes() and not (limits and row["ok"]):
+            problems.append(f"output {index} differs from the capture: {row}")
+    passed = None if any(row["passed"] is None for row in images.values()) else not problems
+    return {"passed": passed, "summary": "; ".join(problems) or f"{len(images)} device images exact",
+            "cycles": sum(row["cycles"] for row in images.values()) if passed else None, "images": images}
 
 
 def result_record(panel, adapter, runner_sha256, results, *, interlocked):

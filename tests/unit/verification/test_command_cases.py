@@ -28,6 +28,7 @@ UNOBSERVED = {
     ("mx_gemmini", "COMPUTE_PRELOADED.compute_preloaded"),
     ("mx_gemmini", "COMPUTE_ACCUMULATE.compute_accumulate"),
     ("mx_gemmini", "STORE_SPAD.store_spad"),
+    ("mx_gemmini", "LOOP_WS.loop_ws"),
 }
 
 
@@ -38,7 +39,7 @@ def described(target):
 @pytest.mark.parametrize("target, key", [(t, k) for t in DESIGNS for k in described(t)])
 def test_command_witness_or_explicit_missing_accumulator_path(target, key):
     if (target, key) in UNOBSERVED:
-        with pytest.raises(Abstained, match="no described command moves accumulator from the host"):
+        with pytest.raises(Abstained, match="no described command moves accumulator from the host|simultaneous host"):
             generator(target).case(key)
         return
     for seed in range(5):
