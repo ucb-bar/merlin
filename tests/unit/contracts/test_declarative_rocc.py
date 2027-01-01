@@ -10,9 +10,9 @@ from merlin.contracts.isa.rocc import (
     Command,
     InstructionCatalog,
     SourceRegisters,
-    TileRegisters,
     bits,
     family,
+    registers,
     whole,
     word,
 )
@@ -63,33 +63,58 @@ def test_preloaded_tiles_can_fill_register_gaps():
     assert rectangle[-1] == bits("height", 15, 12, maximum=7)
     with pytest.raises(ValueError, match="unnamed"):
         Rectangle.height.record()
-    base = TileRegisters(host=whole("pointer"), move=rectangle, mesh=rectangle)
-    extended = base.preload.extend(rs2=(bits("plane", 7, 4),))
+    preload = registers(preload=Rectangle, destination=Rectangle)
+    extended = preload.extend(rs2=(bits("plane", 7, 4),))
     assert [f.name for f in extended.rs2] == ["destination_slot", "plane", "destination_height"]
-    assert len(base.preload.rs2) == 2
-    assert base.compute["a_slot"].width == base.move_out["source_slot"].width == 4
+    assert len(preload.rs2) == 2
+    move = registers(pointer=whole, source=Rectangle)
+    assert move.rs1 == whole("pointer") and move["source_slot"].width == 4
+    assert registers(pad=(bits("i", 3, 0),)).rs1 == (bits("pad_i", 3, 0),)
     with pytest.raises(ValueError, match="overlapping"):
-        base.move_in.extend(rs2=(bits("stride", 12, 4),))
+        move.extend(rs2=(bits("stride", 12, 4),))
+    with pytest.raises(ValueError, match="one or two"):
+        registers(a=Slot, b=Slot, c=Slot)
+
+    class Tagged(Rectangle):
+        plane = bits(7, 4)
+
+    # A subclass fills a gap. The register still lists its fields from bit zero upward.
+    assert [f.name for f in registers(a=Tagged).rs1] == ["a_slot", "a_plane", "a_height"]
 
 
 def test_absent_comparison_follows_the_selected_mesh_fields():
     for width in (3, 7):
-        slot = (bits("slot", width - 1, 0), bits("bank", 9), bits("height", 15, 12))
-        tiles = TileRegisters(host=whole("pointer"), move=slot, mesh=slot, absent=0x3FF)
-        address = tiles.compare(row="slot", select="bank", tags=())
-        assert word(0x2B, local=address).local.bind({})["garbage"] == {"_slot": (1 << width) - 1, "_bank": 1}
-        with pytest.raises(ValueError, match="height"):
-            tiles.compare(row="slot", select="bank", tags=("height",))
+        class Slot(BitLayout):
+            slot = bits(width - 1, 0)
+            bank = bits(9)
+            height = bits(15, 12)
+            absent = 0x3FF
+            compare = slot, bank
+
+        local = word(0x2B, local=Slot).local.bind({})
+        assert (local["row"], local["select"]) == ("_slot", "_bank")
+        assert local["garbage"] == {"_slot": (1 << width) - 1, "_bank": 1}
+        for change in ({"compare": (Slot.slot, Slot.height, Slot.bank)}, {"compare": (Slot.slot, bits(8))},
+                       {"compare": (Slot.slot, Slot.slot)}, {"compare": (Slot.slot,)}, {"absent": None}):
+            with pytest.raises(ValueError, match="absent address|memory select"):
+                word(0x2B, local=type("Changed", (Slot,), change))
 
 
 def test_mesh_sentinel_follows_the_extended_layout_only():
-    slot = (bits("slot", 3, 0),)
-    base = TileRegisters(host=whole("pointer"), move=slot, mesh=slot, absent=0xFF)
+    class Slot(BitLayout):
+        slot = bits(3, 0)
+
+    class Mesh(Slot):
+        absent = 0xFF
+
+    preload = registers(preload=Mesh, destination=Mesh)
+    with pytest.raises(ValueError, match="same absent address"):
+        registers(preload=Mesh, destination=Slot)
 
     class Layout:
         rocc = word(0x0B, xlen=32)
-        COPY = Command(2, base.move_in, description="Transfer.")
-        KEEP = Command(3, base.preload.extend(rs1=(bits("page", 12),)), description="Keep.")
+        COPY = Command(2, registers(pointer=whole, destination=Slot), description="Transfer.")
+        KEEP = Command(3, preload.extend(rs1=(bits("page", 12),)), description="Keep.")
 
     class Catalog(InstructionCatalog, encoding=Layout):
         padding = Padding()
@@ -101,7 +126,7 @@ def test_mesh_sentinel_follows_the_extended_layout_only():
     copy, keep = Catalog().build()
     assert "all_ones" not in copy["payloads"][0]["registers"][1]["padding"]
     assert [r["padding"]["all_ones"] for r in keep["payloads"][0]["registers"]] == [0xFF, 0xFF]
-    Layout.KEEP.registers = base.preload.extend(rs2=(bits("index", 7, 4),))
+    Layout.KEEP.registers = preload.extend(rs2=(bits("index", 7, 4),))
     with pytest.raises(ValueError, match="sentinel"):
         Catalog().build()
 
@@ -115,7 +140,7 @@ def sampler(xlen):
             gain = SourceRegisters.selected(kind, 0, rs1=(bits("channel", 2),), rs2=whole("factor"))
             reset = SourceRegisters.selected(kind, 1, rs1=(), rs2=None)
 
-        SETTINGS = Command(11, forms=Modes)
+        SETTINGS = Command(11, Modes)
 
         class Inputs:
             voltage = SourceRegisters(rs1=whole("sample_level"))

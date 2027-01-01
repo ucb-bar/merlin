@@ -5,8 +5,8 @@ to high. An omitted register is unused. The ISA defines command behavior.
 """
 
 from merlin.contracts.isa import rocc as layout
-from merlin.contracts.isa.fields import BitLayout
-from merlin.contracts.isa.rocc import Command, SourceRegisters, bits, packed, whole
+from merlin.contracts.isa.fields import BitLayout, bits, packed
+from merlin.contracts.isa.rocc import Command, SourceRegisters, registers, whole
 
 from .config import CONFIG as cfg
 from .config import POOL_BITS, ROCC_OPCODE, XLEN
@@ -26,10 +26,14 @@ class LocalAddress(BitLayout):
     accumulate     = bits(30)
     is_accumulator = bits(31)
 
+    # The comparator ignores the normalization command.
+    compare = row, garbage, read_full, accumulate, is_accumulator
+
 
 class MeshTile(LocalAddress):
     columns = bits(32, width=COUNT_BITS, maximum=cfg.mesh_dim)
     rows    = bits(48, width=COUNT_BITS, maximum=cfg.mesh_dim)
+    absent  = 0xFFFFFFFF
 
 
 class TransferTile(LocalAddress):
@@ -37,15 +41,16 @@ class TransferTile(LocalAddress):
     rows    = MeshTile.rows
 
 
+MoveIn  = registers(host_address=whole, destination=TransferTile)
+MoveOut = registers(host_address=whole, source=TransferTile)
+Compute = registers(a=MeshTile, b=MeshTile)
+Preload = registers(preload=MeshTile, destination=MeshTile)
+
+
 class GemminiEncoding:
     """A RoCC word selects a command. CONFIG also checks the low two bits of rs1."""
 
-    base = layout.TileRegisters(
-        host=whole("host_address"), move=TransferTile.fields(), mesh=MeshTile.fields(), absent=0xFFFFFFFF,
-    )
-    # The comparator ignores the normalization command.
-    local = base.compare(row="row", select="is_accumulator", tags=("garbage", "read_full", "accumulate"))
-    rocc = layout.word(ROCC_OPCODE, xlen=XLEN, local=local)
+    rocc = layout.word(ROCC_OPCODE, xlen=XLEN, local=MeshTile)
 
     class Config:
         selector = bits("config_type", 1, 0)
@@ -87,21 +92,21 @@ class GemminiEncoding:
             rs2=packed(qb=32, qc=32),
         )
 
-    CONFIG = Command(0, rtl="CONFIG_CMD", forms=Config)
+    CONFIG = Command(0, Config, rtl="CONFIG_CMD")
 
-    MVIN2      = Command(1, base.move_in, rtl="LOAD2_CMD")
-    MVIN       = Command(2, base.move_in, rtl="LOAD_CMD")
-    MVIN3      = Command(14, base.move_in, rtl="LOAD3_CMD")
-    MVOUT      = Command(3, base.move_out, rtl="STORE_CMD")
+    MVIN2      = Command(1, MoveIn, rtl="LOAD2_CMD")
+    MVIN       = Command(2, MoveIn, rtl="LOAD_CMD")
+    MVIN3      = Command(14, MoveIn, rtl="LOAD3_CMD")
+    MVOUT      = Command(3, MoveOut, rtl="STORE_CMD")
     STORE_SPAD = Command(
         23, rtl="STORE_SPAD_CMD",
-        rs1=(*layout.prefixed("destination", LocalAddress.fields()), bits("stride", 63, 32, unit="scratchpad_row")),
-        rs2=base.move_out.rs2,
+        rs1=(*registers(destination=LocalAddress).fields, bits("stride", 63, 32, unit="scratchpad_row")),
+        rs2=MoveOut.rs2,
     )
 
-    COMPUTE_PRELOADED  = Command(4, base.compute, rtl="COMPUTE_AND_FLIP_CMD")
-    COMPUTE_ACCUMULATE = Command(5, base.compute, rtl="COMPUTE_AND_STAY_CMD")
-    PRELOAD            = Command(6, base.preload, rtl="PRELOAD_CMD")
+    COMPUTE_PRELOADED  = Command(4, Compute, rtl="COMPUTE_AND_FLIP_CMD")
+    COMPUTE_ACCUMULATE = Command(5, Compute, rtl="COMPUTE_AND_STAY_CMD")
+    PRELOAD            = Command(6, Preload, rtl="PRELOAD_CMD")
 
     class MatrixLoop:
         """Hardware-controlled matrix or residual loop. B's end is exclusive."""
@@ -120,8 +125,7 @@ class GemminiEncoding:
             rs2=(*control, bits("c_scratchpad_address", 63, 32)),
         )
         LOOP_WS_CONFIG_BOUNDS = Command(
-            9, port="bounds", description="Set matrix tile counts and padding.",
-            rs1=layout.prefixed("pad", counts), rs2=layout.prefixed("max", counts),
+            9, registers(pad=counts, max=counts), port="bounds", description="Set matrix tile counts and padding.",
         )
         LOOP_WS_CONFIG_ADDRS_AB   = Command.pair(10, "a_address", "b_address", port="operands")
         LOOP_WS_CONFIG_ADDRS_DC   = Command.pair(11, "d_address", "c_address", port="result")

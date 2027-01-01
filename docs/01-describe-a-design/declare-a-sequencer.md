@@ -11,8 +11,7 @@ padding for the corresponding tile count in `rs2`.
 
 ```python
 LOOP_WS_CONFIG_BOUNDS = Command(
-    9, port="bounds", description="Set matrix tile counts and padding.",
-    rs1=layout.prefixed("pad", counts), rs2=layout.prefixed("max", counts),
+    9, registers(pad=counts, max=counts), port="bounds", description="Set matrix tile counts and padding.",
 )
 ```
 

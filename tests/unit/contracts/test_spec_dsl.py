@@ -19,13 +19,14 @@ from merlin.contracts.isa.equations import Bytes, LoopInputs, Rows
 from merlin.contracts.isa.operands import InstructionCase, Operand, trace
 from merlin.contracts.isa.rocc import (
     Command,
-    ConfiguredEncoding,
     Form,
     Instruction,
     SourceRegisters,
+    family,
     packed,
     word,
 )
+from merlin.contracts.isa.rocc import InstructionCatalog as CommandCatalog
 from merlin.contracts.isa.rocc_binding import RoCCBinding
 from merlin.contracts.isa.row_port import RowBuffer, ScalarPort
 from merlin.contracts.isa.rv32 import InstructionCatalog, RV32Arithmetic
@@ -126,19 +127,33 @@ def test_annotated_ports_and_invalid_metadata():
 
 
 def test_command_names_and_integer_subset():
-    class Encoding(ConfiguredEncoding):
-        SET = Command(0, rtl="LATCH")
+    def encoding(lanes):
+        class Encoding:
+            rocc = word(0x0B)
+            SET = Command(0, rs1=packed(lanes=lanes), rtl="LATCH")
 
-        def __init__(self):
-            self.SHIFT = Command(1)
+            class Loop:
+                SHIFT = Command(1, SourceRegisters(), description="Shift.")
 
-    encoding = Encoding()
-    assert encoding.SHIFT.name == "SHIFT"
-    assert str(encoding.SET.state.mode) == "LATCH.mode"
-    with pytest.raises(ValueError, match="duplicate command"):
-        encoding.SET = Command(2)
-    with pytest.raises(ValueError, match="duplicate command"):
-        encoding.SHIFT = Command(3)
+        return Encoding
+
+    class Catalog(CommandCatalog, encoding=encoding):
+        configuration = 3
+
+        @family
+        def commands(self, op):
+            self.command.fields(op.Loop)
+            self.command(op.SET, "Set the lane count.")
+
+    for lanes, isa in ((3, Catalog()), (5, Catalog(5))):
+        assert isa.configuration == lanes
+        assert str(isa.encoding.SET.state.mode) == "LATCH.mode"
+        assert isa.encoding.SET.registers["lanes"].width == lanes
+        assert [op.name for op in isa.instructions] == ["SET", "SHIFT"]
+    with pytest.raises(ValueError, match="one uppercase mnemonic"):
+        class Repeated:
+            COPY = Command(2)
+            MOVE = COPY
     catalog = InstructionCatalog()
     catalog.integer_arithmetic(RV32Arithmetic)
     rows = catalog.build()

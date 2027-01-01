@@ -161,6 +161,8 @@ def _check_catalog(path: Path, tree: ast.Module) -> str:
         if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module == "isa_encoding"
         for item in node.names
     ]
+    if encoding not in layouts and "encoding" in layouts:
+        encoding = "encoding"  # A function of the configuration returns the class.
     if encoding not in layouts:
         raise ValueError(f"{path}: import {encoding} from .isa_encoding")
     methods = [node for node in catalog.body if isinstance(node, ast.FunctionDef)]
@@ -350,8 +352,9 @@ def _check_views(root: Path, files: tuple[bytes, ...]) -> str:
     views = {name: _view(root / name, source) for name, source in zip(ENTRY_POINTS, files, strict=True)}
     prefix = _check_catalog(root / "isa.py", views["isa.py"])
     for file, suffix in (("config.py", "Config"), ("isa_encoding.py", "Encoding")):
-        classes = [node.name for node in views[file].body
-                   if isinstance(node, ast.ClassDef) and node.name.endswith(suffix)]
+        body = [*views[file].body, *(item for node in views[file].body if isinstance(node, ast.FunctionDef)
+                                     and node.name == suffix.lower() for item in node.body)]
+        classes = [node.name for node in body if isinstance(node, ast.ClassDef) and node.name.endswith(suffix)]
         if classes != [prefix + suffix]:
             raise ValueError(f"{root / file}: expected one {prefix}{suffix} class")
     config = views["config.py"]

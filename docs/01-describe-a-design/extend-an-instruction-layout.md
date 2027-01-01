@@ -2,45 +2,52 @@
 
 ## Extending a layout
 
-[MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa_encoding.py) starts from
-the same `TileRegisters` interface. It uses the existing move-in and compute
-layouts. The three chunk bits follow the DMA row count. They begin at
-bit 52, 53, 54 or 55 on a 4, 8, 16 or 32 lane mesh, respectively.
-The compute operand holds one tile, while DMA can move two.
+[MX-Gemmini](../../examples/designs/mx_gemmini/spec/isa_encoding.py) declares
+the same address and tiles. Its fields grow with the selected mesh, so a function
+of the configuration returns the encoding. The compute operand holds one tile,
+while DMA can move two.
 
 ```python
-move_rows = (2 * cfg.dim).bit_length()
-move_cols = max(cfg.dma.max_bytes, cfg.dim).bit_length()
 side = cfg.dim.bit_length()
+move_rows = (2 * cfg.dim).bit_length()
+move_columns = max(cfg.dma.max_bytes, cfg.dim).bit_length()
 ```
 
-```python
-self.base = layout.TileRegisters(
-    host=whole("host_address"), move=TransferTile.fields(), mesh=MeshTile.fields(), absent=0xFFFFFFFF,
-)
+PRELOAD has free bits above the tile. MX stores the scale indices there. A
+subclass adds them to the operand.
 
-self.move_out = self.base.move_out.extend(
+```python
+class Weights(MeshTile):
+    tile_k = bits(63, 55)
+
+class Result(MeshTile):
+    tile_j = bits(47, 39)
+    tile_i = bits(63, 55)
+```
+
+The three chunk bits of a store follow the DMA row count. They begin at
+bit 52, 53, 54 or 55 on a 4, 8, 16 or 32 lane mesh, respectively. `extend`
+adds fields that keep their own names.
+
+```python
+MoveIn  = registers(host_address=whole, destination=TransferTile)
+MoveOut = registers(host_address=whole, source=TransferTile).extend(
     rs2=packed(mx_chunk_id=3, reuse_tiled=1, offset=48 + move_rows),
 )
-# A flat program leaving these zero reuses tile (0, 0, 0)'s scales.
-self.preload = self.base.preload.extend(
-    rs1=(bits("preload_tile_k", 63, 55),),
-    rs2=(bits("destination_tile_j", 47, 39), bits("destination_tile_i", 63, 55)),
-)
+Compute = registers(a=MeshTile, b=MeshTile)
 ```
 
-The command list makes the extension visible. `base` is the tile
-interface above. Only the store and preload need the added bits.
+The command list makes the extension visible.
 
 ```python
-self.MVIN2  = Command(1, base.move_in, rtl="LOAD2_CMD")
-self.MVIN   = Command(2, base.move_in, rtl="LOAD_CMD")
-self.MVOUT  = Command(3, self.tiles.move_out, rtl="STORE_CMD")
-self.MVIN3  = Command(14, base.move_in, rtl="LOAD3_CMD")
+MVIN2 = Command(1, MoveIn, rtl="LOAD2_CMD")
+MVIN  = Command(2, MoveIn, rtl="LOAD_CMD")
+MVOUT = Command(3, MoveOut, rtl="STORE_CMD")
+MVIN3 = Command(14, MoveIn, rtl="LOAD3_CMD")
 
-self.COMPUTE_PRELOADED  = Command(4, base.compute, rtl="COMPUTE_AND_FLIP_CMD")
-self.COMPUTE_ACCUMULATE = Command(5, base.compute, rtl="COMPUTE_AND_STAY_CMD")
-self.PRELOAD            = Command(6, self.tiles.preload, rtl="PRELOAD_CMD")
+COMPUTE_PRELOADED  = Command(4, Compute, rtl="COMPUTE_AND_FLIP_CMD")
+COMPUTE_ACCUMULATE = Command(5, Compute, rtl="COMPUTE_AND_STAY_CMD")
+PRELOAD            = Command(6, registers(preload=Weights, destination=Result), rtl="PRELOAD_CMD")
 ```
 
 Each design supplies its own geometry. The extension preserves the original
@@ -55,8 +62,7 @@ Gemmini names its upper bounds with a `max_` prefix.
 
 ```python
 LOOP_WS_CONFIG_BOUNDS = Command(
-    9, port="bounds", description="Set matrix tile counts and padding.",
-    rs1=layout.prefixed("pad", counts), rs2=layout.prefixed("max", counts),
+    9, registers(pad=counts, max=counts), port="bounds", description="Set matrix tile counts and padding.",
 )
 ```
 
@@ -65,17 +71,22 @@ the scratchpad row. Bit 10 enables tile reuse. Bit 12 selects one
 lookup table per K block.
 
 ```python
-launch = SourceRegisters(
-    rs1=self.options + halves,
-    rs2=(*self.control, bits("c_spad_row", 63, 32, maximum=scratchpad_rows - 1)),
+half = bits(width=2, maximum=2)
+options = (*packed(accumulate=1, full_c=1, low_d=1), bits("activation", 10, 8, fixed=NO_ACTIVATION))
+control = (
+    *packed(transpose_a=1, transpose_b=1, resadd=1), SKIP.field,
+    *packed(inc_acc_address=1, spad_only=1, reuse_tiled=1, offset=8), bits("lut_per_k_block", 12),
 )
-self.LOOP_WS = Command(
-    8, launch.extend(rs2=(bits("reuse_tiled", 10), bits("lut_per_k_block", 12))),
-    description="Launch the configured weight-stationary loop.",
+counts = packed(i=16, j=16, k=16)
+
+LOOP_WS = Command(
+    8, description="Launch the configured weight-stationary loop.",
+    rs1=options + packed(b_half=half, a_half=half, offset=16),
+    rs2=(*control, bits("c_spad_row", 63, 32, maximum=cfg.scratchpad.rows - 1)),
 )
-self.LOOP_WS_CONFIG_BOUNDS = Command(
-    9, port="bounds", description="Set matrix tile counts and padding.",
-    rs1=layout.prefixed("pad", self.counts), rs2=self.counts,
+LOOP_WS_CONFIG_BOUNDS = Command(
+    9, registers(pad=counts).extend(rs2=counts), port="bounds",
+    description="Set matrix tile counts and padding.",
 )
 ```
 

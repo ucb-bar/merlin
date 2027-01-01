@@ -4,32 +4,35 @@ Keep the **register layout** and selectors in `isa_encoding.py`. Put the effects
 
 ## Commands
 
-[Gemmini](../../examples/designs/gemmini/spec/isa_encoding.py) builds a tile interface
-from the host, move and mesh layouts. Each command names a function code, a
-register layout and an optional RTL alias.
+[Gemmini](../../examples/designs/gemmini/spec/isa_encoding.py) names a function
+code, the operands and an optional RTL alias for each command.
 
 ```python
-base = layout.TileRegisters(
-    host=whole("host_address"), move=TransferTile.fields(), mesh=MeshTile.fields(), absent=0xFFFFFFFF,
-)
-# The comparator ignores the normalization command.
-local = base.compare(row="row", select="is_accumulator", tags=("garbage", "read_full", "accumulate"))
-rocc = layout.word(ROCC_OPCODE, xlen=XLEN, local=local)
+CONFIG = Command(0, Config, rtl="CONFIG_CMD")
 
-CONFIG = Command(0, rtl="CONFIG_CMD")
-
-MVIN2      = Command(1, base.move_in, rtl="LOAD2_CMD")
-MVIN       = Command(2, base.move_in, rtl="LOAD_CMD")
-MVIN3      = Command(14, base.move_in, rtl="LOAD3_CMD")
-MVOUT      = Command(3, base.move_out, rtl="STORE_CMD")
+MVIN2      = Command(1, MoveIn, rtl="LOAD2_CMD")
+MVIN       = Command(2, MoveIn, rtl="LOAD_CMD")
+MVIN3      = Command(14, MoveIn, rtl="LOAD3_CMD")
+MVOUT      = Command(3, MoveOut, rtl="STORE_CMD")
 ```
 
 Both arrays use the same function codes for preload and the two compute operations.
 
 ```python
-COMPUTE_PRELOADED  = Command(4, base.compute, rtl="COMPUTE_AND_FLIP_CMD")
-COMPUTE_ACCUMULATE = Command(5, base.compute, rtl="COMPUTE_AND_STAY_CMD")
-PRELOAD            = Command(6, base.preload, rtl="PRELOAD_CMD")
+COMPUTE_PRELOADED  = Command(4, Compute, rtl="COMPUTE_AND_FLIP_CMD")
+COMPUTE_ACCUMULATE = Command(5, Compute, rtl="COMPUTE_AND_STAY_CMD")
+PRELOAD            = Command(6, Preload, rtl="PRELOAD_CMD")
+```
+
+`registers` lists the operands in hardware order, rs1 and then rs2. Each name
+prefixes the fields of its operand, as in `destination_row`. `whole` is an
+operand that fills its register.
+
+```python
+MoveIn  = registers(host_address=whole, destination=TransferTile)
+MoveOut = registers(host_address=whole, source=TransferTile)
+Compute = registers(a=MeshTile, b=MeshTile)
+Preload = registers(preload=MeshTile, destination=MeshTile)
 ```
 
 ## Fields
@@ -46,10 +49,14 @@ class LocalAddress(BitLayout):
     accumulate     = bits(30)
     is_accumulator = bits(31)
 
+    # The comparator ignores the normalization command.
+    compare = row, garbage, read_full, accumulate, is_accumulator
+
 
 class MeshTile(LocalAddress):
     columns = bits(32, width=COUNT_BITS, maximum=cfg.mesh_dim)
     rows    = bits(48, width=COUNT_BITS, maximum=cfg.mesh_dim)
+    absent  = 0xFFFFFFFF
 
 
 class TransferTile(LocalAddress):
@@ -90,25 +97,18 @@ load = SourceRegisters.selected(selector, 1,
 
 With `padding = Padding()`, unnamed bits are reserved as zero. Gemmini and
 MX-Gemmini also accept an absent local address in either mesh operand.
-The exception belongs to the mesh layout. It follows `compute` and
-`preload` through extensions and leaves **transfer** descriptors unchanged.
+`absent` in `MeshTile` declares that value, so `Compute` and `Preload` accept
+it and transfers do not.
 
-```python
-base = layout.TileRegisters(
-    host=whole("host_address"), move=TransferTile.fields(), mesh=MeshTile.fields(), absent=0xFFFFFFFF,
-)
-```
-
-Only the complete low 32-bit sentinel permits nonzero padding in that
+Only the complete low 32-bit value permits nonzero padding in that
 address. The row and column counts still use their ordinary rules.
 
-The [mesh operand check](../../examples/designs/gemmini/spec/isa.py) tests
-only the row, memory selector and three tags. The row width follows the
-configured memories. The normalization bits do not participate.
+The array tests only the fields in `compare`: the **row** first, then three
+flags, and the **memory select** last. The [mesh operand check](../../examples/designs/gemmini/spec/isa.py)
+uses the same list. The normalization bits do not participate.
 
 ```python
-local = base.compare(row="row", select="is_accumulator", tags=("garbage", "read_full", "accumulate"))
-rocc = layout.word(ROCC_OPCODE, xlen=XLEN, local=local)
+rocc = layout.word(ROCC_OPCODE, xlen=XLEN, local=MeshTile)
 ```
 
 See [a design with one transfer](example-design-with-one-transfer.md#isa_encodingpy) for a complete example using `RV32I.custom` and `select`.

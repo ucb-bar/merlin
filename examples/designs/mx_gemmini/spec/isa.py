@@ -10,12 +10,12 @@ from merlin.contracts.isa.encoding import Padding
 from merlin.contracts.isa.equations import Equations
 from merlin.contracts.isa.issue_rules import disabled
 from merlin.contracts.isa.operands import Payload, Tile, Value, assume, last, own
-from merlin.contracts.isa.rocc import InstructionCatalog, family
+from merlin.contracts.isa.rocc import InstructionCatalog, RoCC, family
 from merlin.contracts.programming import Step
 
 from . import config, isa_encoding, nums
 from .config import PHYSICAL_BITS, SCALE_BLOCK, SCALE_WORD_BYTES, MxGemminiConfig
-from .isa_encoding import FULL_PRECISION, LUT_GROUP_BITS, SKIP, MxGemminiEncoding
+from .isa_encoding import FULL_PRECISION, LUT_GROUP_BITS, SKIP, encoding
 from .nums import BF16, FP6_LUT
 
 ops = nums.VPU.ops
@@ -26,8 +26,8 @@ class ScaleWindow:
     """CONFIG_SCALE_MEM persists until a managed product executes. Its implicit base is zero."""
 
     current = v.CONFIG_SCALE_MEM
-    layout = MxGemminiEncoding.ScaleMemory.configure
-    load = MxGemminiEncoding.ScaleMemory.load_scales
+    layout = isa_encoding.SCALE_WINDOW
+    load = isa_encoding.SCALE_LOAD
     shape = current.i, current.j, current.k
     table_shift = formulas.bits(current.lut_log2_rows, 0, LUT_GROUP_BITS)
     preserves = ~flag.scale_managed & (flag.bf16 | ~flag.CONFIG_SCALE_MEM.resident)
@@ -48,7 +48,7 @@ class Transfers:
     lut_words = formulas.ceil_div(config.LUT_TABLES_PER_BANK * nums.FP6_TABLE.table_bytes, config.LUT_WORD_BYTES)
     operands = ("a_format", "b_format")
     modifiers = ("lut", "alt_format", "weight_alt_xor")
-    settings = MxGemminiEncoding.CONFIG.state
+    settings = v.CONFIG_CMD
     port = settings.store
     unpooled = port.pool_size == 0
     local = ~flag.source_is_accumulator & ~flag.source_garbage & (port.pool_stride == 0) & unpooled
@@ -106,7 +106,7 @@ lhs, rhs, dst = vector(own.src1), vector(own.src2), vector(own.dst)
 immediate = own.immediate
 
 
-class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
+class MxGemminiISA(InstructionCatalog, encoding=encoding):
     """Gemmini command families and MX extensions in the native catalog order."""
 
     configuration: MxGemminiConfig = config.CONFIG
@@ -139,7 +139,7 @@ class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
         norm = disabled("Without a normalizer this payload issues a host store.", effect="Configure normalization statistics.")
 
     @family
-    def transfers(self, op: MxGemminiEncoding) -> None:
+    def transfers(self, op: RoCC) -> None:
         command = self.command
 
         @command.variants(op.MVIN, op.MVIN2, op.MVIN3, bank=last.load)
@@ -162,7 +162,7 @@ class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
             host[:] = source
 
     @family
-    def products(self, op: MxGemminiEncoding) -> None:
+    def products(self, op: RoCC) -> None:
         """Preload names a weight tile, scale indices and a destination. The next product consumes them."""
         cfg = self.configuration
         self.mesh = operands.Registers(1, cfg.dim, cfg.dim, "packed_byte")
@@ -210,12 +210,12 @@ class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
         )
 
     @family
-    def loop_controllers(self, op: MxGemminiEncoding) -> None:
+    def loop_controllers(self, op: RoCC) -> None:
         # Addresses and strides persist across launches. On reuse, the slot
         # loses its scale and codebook bindings and its mixed-K selectors.
         mixed = ("alt", "direct_fp6")
         self.matrix = self.sequencer(
-            op.matrix, launch=op.matrix.LOOP_WS, slots=2,
+            op.MatrixLoop, launch=op.MatrixLoop.LOOP_WS, slots=2,
             progress=LoopWS.progress,
             clear=(
                 op.LOOP_WS_CONFIG_SCALES, op.LOOP_WS_CONFIG_LUTS,
@@ -225,7 +225,7 @@ class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
         )
         self.panels = self.matrix.settings()
 
-        conv = op.convolution
+        conv = op.ConvolutionLoop
         self.convolution = self.sequencer(conv, launch=conv.LOOP_CONV_WS, slots=config.CONV_SLOTS)
         self.issue.emits("LOOP_CONV_WS", "CONFIG.load")
         # LoopConv takes the mode tag from the queue head, even for stores
@@ -235,7 +235,7 @@ class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
         )
 
     @family
-    def scratchpad_commands(self, op: MxGemminiEncoding) -> None:
+    def scratchpad_commands(self, op: RoCC) -> None:
         @self.command.instruction(requirement="Standalone stores are ignored by the MX Spike model.")
         def STORE_SPAD(source: operands.Operand, destination: Local, cmd: Payload) -> None:
             """The BF16 bypass uses the loop's absolute scratchpad row step."""
@@ -253,7 +253,7 @@ class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
 
     # MX extensions to the tile and loop instructions.
     @family
-    def scale_memory(self, op: MxGemminiEncoding) -> None:
+    def scale_memory(self, op: RoCC) -> None:
         cfg = self.configuration
         command = self.command
         command.latch(
@@ -280,7 +280,7 @@ class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
         )
 
     @family
-    def lookup_tables(self, op: MxGemminiEncoding) -> None:
+    def lookup_tables(self, op: RoCC) -> None:
         cfg = self.configuration
         command = self.command
         self.lut_updates: tuple[Step, ...] = ()
@@ -307,7 +307,7 @@ class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
             self.convolution.hold_until_fence(step)
 
     @family
-    def mixed_precision_loop(self, op: MxGemminiEncoding) -> None:
+    def mixed_precision_loop(self, op: RoCC) -> None:
         cfg = self.configuration
         loop = self.matrix
         scales = loop.latch(op.LOOP_WS_CONFIG_SCALES)
@@ -347,7 +347,7 @@ class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
         loop.require(mixed_b, formulas.popcount(mask.low64) + formulas.popcount(mask.high64) <= 16)
 
     @family
-    def control(self, op: MxGemminiEncoding) -> None:
+    def control(self, op: RoCC) -> None:
         command = self.command
         command(op.FLUSH, "Flush translation state.", issue=control.TranslationFlush())
         counters = control.CounterAccess(
@@ -379,7 +379,7 @@ class MxGemminiISA(InstructionCatalog, encoding=MxGemminiEncoding):
         RAMAX = dst.write(ops.row_abs_max(lhs))
 
     @family
-    def vector_commands(self, _op: MxGemminiEncoding) -> None:
+    def vector_commands(self, _op: RoCC) -> None:
         cfg = self.configuration
         spad = cfg.scratchpad
 

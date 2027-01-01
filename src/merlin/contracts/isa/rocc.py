@@ -8,13 +8,13 @@ from dataclasses import KW_ONLY, dataclass, field, replace
 from itertools import pairwise
 from math import lcm
 from types import MappingProxyType
-from typing import TYPE_CHECKING, NamedTuple, Protocol, TypedDict, Unpack
+from typing import TYPE_CHECKING, Any, NamedTuple, TypedDict, Unpack, cast
 
 from ..formulas import Formula, all_of, any_of, implies
 from ..views import Record
 from .effect_expression import Expr
 from .encoding import Padding, encode_payload, validate_modes
-from .fields import OperandField, bits, packed
+from .fields import BitLayout, OperandField, bits, packed
 from .issue_rules import Disabled, Effect, IssueRules
 from .operands import (
     FormBody,
@@ -36,11 +36,10 @@ if TYPE_CHECKING:
     from .rotations import Rotation
 
 __all__ = [
-    "XLEN", "BehaviorOptions", "Body", "Command", "ConfiguredEncoding",
-    "Decorator", "Encoding", "Form", "HostRegister", "Instruction", "InstructionCatalog",
-    "InstructionFamily", "InstructionForm", "Layout", "OperandField", "RoCCCommand",
-    "Sequencer", "SourceRegisters", "TileRegisters", "bits", "command", "family",
-    "packed", "prefixed", "whole", "word",
+    "XLEN", "BehaviorOptions", "Body", "Command", "Decorator", "Form", "HostRegister", "Instruction", "InstructionCatalog",
+    "InstructionFamily", "InstructionForm", "Layout", "OperandField", "RoCC", "RoCCCommand",
+    "Sequencer", "SourceRegisters", "bits", "command", "family", "packed",
+    "registers", "whole", "word",
 ]
 
 Layout = tuple[OperandField, ...]
@@ -48,10 +47,6 @@ Body = Callable[..., None]
 Decorator = Callable[[Body], None]
 
 XLEN = 64  # bits in a source register
-
-
-def prefixed(prefix: str, layout: tuple[OperandField, ...]) -> tuple[OperandField, ...]:
-    return tuple(field.renamed(f"{prefix}_{field.name}") for field in layout)
 
 
 def whole(name: str, *, step: int = 1, minimum: int | None = None,
@@ -166,6 +161,19 @@ class LocalAddress:
     select: str
     compare: tuple[tuple[str, int], ...]
 
+    @classmethod
+    def of(cls, layout: type[BitLayout]) -> LocalAddress:
+        names = {field.renamed(""): field.name for field in layout.fields()}
+        values = {}
+        for span in layout.compare:
+            name, ones = names.get(span), (1 << span.bit_width) - 1
+            if name is None or name in values or layout.absent is None or (layout.absent >> span.offset) & ones != ones:
+                raise ValueError(f"{name or span}: expected a distinct field covered by the absent address")
+            values[name] = ones
+        if len(values) < 2:
+            raise ValueError("compare the row first and the memory select last")
+        return cls(next(iter(values)), next(reversed(values)), tuple(values.items()))
+
     def absent(self, operand: Operand) -> Value:
         return OperandMatch(operand, **dict(self.compare))
 
@@ -177,47 +185,22 @@ class LocalAddress:
         }
 
 
-@dataclass(frozen=True, kw_only=True)
-class TileRegisters:
-    """Register pairs for a preloaded matrix product with host transfers.
-
-    A transfer carries a host pointer and a local rectangle. The array
-    accepts two local descriptors, each sized for a single mesh tile.
-    """
-    host: Layout
-    move: Layout
-    mesh: Layout
-    absent: int | None = None
-
-    def compare(self, *, row: str, select: str, tags: tuple[str, ...] = ()) -> LocalAddress:
-        fields = SourceRegisters(self.mesh)
-        values = {}
-        for name in (row, *tags, select):
-            field = fields[name]
-            ones = (1 << field.bit_width) - 1
-            if (not name.isidentifier() or name in values or self.absent is None
-                    or (self.absent >> field.offset) & ones != ones):
-                raise ValueError(f"{name}: expected a distinct field covered by the absent address")
-            values[name] = ones
-        return LocalAddress(row, select, tuple(values.items()))
-
-    @property
-    def move_in(self) -> SourceRegisters:
-        return SourceRegisters(self.host, prefixed("destination", self.move))
-
-    @property
-    def move_out(self) -> SourceRegisters:
-        return SourceRegisters(self.host, prefixed("source", self.move))
-
-    @property
-    def compute(self) -> SourceRegisters:
-        return SourceRegisters(prefixed("a", self.mesh), prefixed("b", self.mesh), all_ones=self.absent)
-
-    @property
-    def preload(self) -> SourceRegisters:
-        return SourceRegisters(
-            prefixed("preload", self.mesh), prefixed("destination", self.mesh), all_ones=self.absent,
-        )
+def registers(**operands: type[BitLayout] | Layout | Callable[[str], Layout]) -> SourceRegisters:
+    """Name the operands of rs1, then rs2. Each name prefixes its fields, and `whole` takes the full register."""
+    if not 1 <= len(operands) <= 2:
+        raise ValueError("a command reads one or two source registers")
+    layouts: list[Layout] = []
+    for name, operand in operands.items():
+        if operand is whole:
+            layouts.append(whole(name))
+            continue
+        fields = operand if isinstance(operand, tuple) else cast(type[BitLayout], operand).fields()
+        layouts.append(tuple(f.renamed(f"{name}_{f.name}") for f in sorted(fields, key=lambda f: f.offset)))
+    absent = {getattr(operand, "absent", None) for operand in operands.values()}
+    if len(absent) != 1:
+        raise ValueError("both operands need the same absent address")
+    rs1, rs2 = (*layouts, None)[:2]
+    return SourceRegisters(rs1, rs2, all_ones=absent.pop())
 
 
 @dataclass(frozen=True)
@@ -260,7 +243,7 @@ class InstructionForm:
         return ((1 << field.bit_width) - 1) << field.offset | 0x7F, funct << field.offset | self.opcode
 
 
-def word(opcode: int, *, xlen: int = XLEN, local: LocalAddress | None = None) -> InstructionForm:
+def word(opcode: int, *, xlen: int = XLEN, local: type[BitLayout] | None = None) -> InstructionForm:
     """The RISC-V custom word: funct, and rs1, rs2 and rd with the bits that enable them."""
     if type(opcode) is not int or not 0 <= opcode < 128:
         raise ValueError("a RoCC opcode must fit seven bits")
@@ -270,7 +253,7 @@ def word(opcode: int, *, xlen: int = XLEN, local: LocalAddress | None = None) ->
         HostRegister(bits("rd", 11, 7), "write", bits("xd", 14)),
         HostRegister(bits("rs1", 19, 15), "read", bits("xs1", 13)),
         HostRegister(bits("rs2", 24, 20), "read", bits("xs2", 12)),
-    ), xlen=xlen, _local=local)
+    ), xlen=xlen, _local=None if local is None else LocalAddress.of(local))
 
 
 @dataclass(frozen=True)
@@ -410,12 +393,12 @@ class Command:
     Specify rtl only when the physical decoder spells this instruction differently.
     """
 
-    def __init__(self, funct: int, registers: SourceRegisters | None = None, *, rs1: Layout | None = None,
+    def __init__(self, funct: int, registers: SourceRegisters | type | None = None, *, rs1: Layout | None = None,
                  rs2: Layout | None = None, description: str | None = None, reserved: str | None = None,
-                 rtl: str | None = None, port: str | None = None, exported: Mapping[str, str] | None = None,
-                 forms: type | None = None) -> None:
+                 rtl: str | None = None, port: str | None = None, exported: Mapping[str, str] | None = None) -> None:
         if type(funct) is not int or funct < 0:
             raise ValueError("expected a nonnegative function code")
+        forms, registers = (registers, None) if isinstance(registers, type) else (None, registers)
         if rs1 is not None or rs2 is not None:
             if registers is not None:
                 raise ValueError("supply either a layout or named source registers")
@@ -426,7 +409,7 @@ class Command:
             if registers is None or port is None:
                 raise ValueError("only a setup port can relabel exported fields")
             registers = registers._exported(exported)
-        if forms is not None and (not isinstance(forms, type) or registers is not None or port or reserved):
+        if forms is not None and (registers is not None or port or reserved):
             raise ValueError("selected forms require a dedicated register layout")
         self.forms = forms
         self.rtl = rtl
@@ -459,20 +442,12 @@ class Command:
         self.name = name
 
 
-class Encoding(Protocol):
+class RoCC:
+    """Base of an encoding built for one configuration. Its attributes are the commands, in decode order."""
     rocc: InstructionForm
 
-
-class ConfiguredEncoding:
-    """Instance fields have the same mnemonic rules as class-level command descriptors."""
-    rocc: InstructionForm
-
-    def __setattr__(self, name: str, value: object) -> None:
-        if hasattr(self, name) and (isinstance(value, Command) or isinstance(getattr(self, name), Command)):
-            raise ValueError(f"duplicate command {name}")
-        if isinstance(value, Command):
-            value.__set_name__(type(self), name)
-        super().__setattr__(name, value)
+    if TYPE_CHECKING:
+        def __getattr__(self, name: str) -> Any: ...
 
 
 class BehaviorOptions(TypedDict, total=False):
@@ -755,18 +730,19 @@ class Sequencer(InstructionFamily):
 class InstructionCatalog:
     """Instructions in first-match decode order."""
 
-    encoding: Encoding | None = None
-    _layout: type[Encoding] | None = None
+    encoding: RoCC | None = None
+    _layout: Callable[..., Any] | None = None
 
-    def __init_subclass__(cls, *, encoding: type[Encoding] | None = None) -> None:
+    def __init_subclass__(cls, *, encoding: Callable[..., object] | None = None) -> None:
+        """An encoding is a class, or a function that returns one for the selected configuration."""
         cls._layout = encoding
 
-    def __init__(self, cfg: object | None = None, *, encoding: Encoding | None = None) -> None:
+    def __init__(self, cfg: object | None = None, *, encoding: RoCC | None = None) -> None:
         self.issue = IssueRules()
         self.instructions: list[Instruction] = []
         self.sequencers: dict[str, Sequencer] = {}
         self.banked: dict[str, tuple[Instruction, ...]] = {}
-        layout = self._layout
+        layout = type(self)._layout
         if layout is None:
             if cfg is not None:
                 raise ValueError("a configuration requires a declared encoding")
@@ -774,16 +750,16 @@ class InstructionCatalog:
             return
         if encoding is not None:
             raise ValueError("cannot override a declared encoding")
-        make: Callable[..., Encoding] = layout
-        if issubclass(layout, ConfiguredEncoding):
-            if cfg is not None:
-                self.configuration = cfg
-            self.encoding = make(self.configuration)
-        else:
+        if isinstance(layout, type):
             if cfg is not None:
                 raise ValueError("cannot override a fixed encoding")
-            self.encoding = make()
-        self.command = self.family(self.encoding.rocc)
+            selected: RoCC = layout()
+        else:
+            if cfg is not None:
+                self.configuration = cfg
+            selected = layout(self.configuration)
+        self.encoding = selected
+        self.command = self.family(selected.rocc)
         for name, effect in vars(type(self)).items():
             if isinstance(effect, Disabled):
                 self.command(self.command._named(name), effect)
@@ -797,17 +773,7 @@ class InstructionCatalog:
     def _forms(self, command: Command, group: type[Payload]) -> None:
         if command.forms is None:
             raise ValueError(f"{command.name}: expected selected register layouts")
-        layouts = command.forms
-        fields = dict(vars(layouts))
-        if issubclass(layouts, ConfiguredEncoding):
-            if not hasattr(self, "configuration"):
-                raise ValueError(f"{command.name}: expected a configuration for selected payloads")
-            make: Callable[..., ConfiguredEncoding] = layouts
-            configured = vars(make(self.configuration))
-            if fields.keys() & configured.keys():
-                raise ValueError(f"{command.name}: duplicate configured payload")
-            fields.update(configured)
-        selected = {k: v for k, v in fields.items() if isinstance(v, SourceRegisters)}
+        selected = {k: v for k, v in vars(command.forms).items() if isinstance(v, SourceRegisters)}
         if any(v.selector is None for v in selected.values()):
             raise ValueError(f"{command.name}: expected a selector for every payload")
         bodies = {k: v for k, v in vars(group).items() if not k.startswith("_")}
@@ -894,21 +860,17 @@ class InstructionCatalog:
         return aliases
 
     def _commands(self) -> list[Command]:
-        def commands(group: type | Encoding) -> Iterator[Command]:
-            for item in vars(group).values():
+        """Commands in decode order. A nested class groups the commands of one controller."""
+        def commands(group: type) -> Iterator[Command]:
+            for name, item in vars(group).items():
                 if isinstance(item, Command):
                     yield item
-                elif isinstance(item, ConfiguredEncoding) or isinstance(group, ConfiguredEncoding) and isinstance(item, type):
-                    # A configurable word may include fixed or geometry-dependent groups in any order.
-                    yield from (c for c in vars(item).values() if isinstance(c, Command))
-                elif isinstance(item, type) and isinstance(group, type) and item.__qualname__.startswith(group.__qualname__ + "."):
+                elif isinstance(item, type) and not name.startswith("_"):
                     yield from commands(item)
 
         if self.encoding is None:
             raise ValueError("expected a catalog encoding")
-        if isinstance(self.encoding, type):
-            return list(commands(self.encoding))
-        return [*commands(type(self.encoding)), *commands(self.encoding)]
+        return list(commands(self.encoding if isinstance(self.encoding, type) else type(self.encoding)))
 
     def _check_encoding(self) -> None:
         """Every named encoding must be declared once and have a reachable decoder."""

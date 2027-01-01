@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from typing import ClassVar
 
 from ..formulas import Formula, all_of
 from ..formulas import bits as extract
@@ -132,7 +133,13 @@ bits = OperandField.bits
 
 
 class BitLayout:
-    """Field names follow the drawing, in declaration order. Gaps are allowed."""
+    """Field names follow the drawing, in declaration order. Gaps are allowed.
+
+    An operand that a command may omit states its `absent` encoding. `compare` lists what the
+    hardware tests to recognize it: the row first, then the flags, and the memory select last.
+    """
+    absent: ClassVar[int | None] = None
+    compare: ClassVar[tuple[OperandField, ...]] = ()
 
     @classmethod
     def fields(cls) -> tuple[OperandField, ...]:
@@ -140,10 +147,11 @@ class BitLayout:
         declarations = (
             (name, span) for layout in reversed(cls.__mro__)
             if layout is not BitLayout and issubclass(layout, BitLayout)
-            for name, span in vars(layout).items() if not name.startswith("_")
+            for name, span in vars(layout).items()
+            if not name.startswith("_") and (isinstance(span, OperandField) or not hasattr(BitLayout, name))
         )
         for name, span in declarations:
-            if not isinstance(span, OperandField) or span.name:
+            if not isinstance(span, OperandField) or span.name or hasattr(BitLayout, name):
                 raise TypeError(f"{cls.__name__}.{name} requires a bit range")
             for field in result:
                 if name == field.name:
